@@ -3042,6 +3042,7 @@ function OpenCommandPaletteDialog(props: {
       handlePersonalPaletteKeyDown(event, {
         query,
         groups: displayedGroups,
+        highlighted: findHighlightedCommandPaletteItem(displayedGroups, selectedResultValue),
         setQuery,
         executeItem,
       })

@@ -1,20 +1,22 @@
 import type { KeyboardEvent } from "react";
 
+import { dispatchCommandPalette } from "~/commandPaletteStore";
 import type { CommandPaletteGroup } from "~/components/CommandPalette.logic";
+import { openPeek } from "~/personal/peek/peekStore";
 
 type PaletteItem = CommandPaletteGroup["items"][number];
 
 /**
- * The fork's palette keys, checked before upstream's. Returns true when it handled the key.
- * - 1–9, 0 on the open palette jump to that recent thread; Option+digit types the digit instead.
- * - Tab on an empty search switches to commands only (`>`); Tab again switches back to threads.
- * - Ctrl+N and Ctrl+P move down and up.
+ * The fork's palette keys, checked before upstream's; true when handled. Open palette: 1–9, 0 jump
+ * to a recent thread (Option+digit types it), Tab toggles commands-only `>`. Option+Enter peeks at
+ * the highlighted thread. Ctrl+N and Ctrl+P move down and up.
  */
 export function handlePersonalPaletteKeyDown(
   event: KeyboardEvent<HTMLInputElement>,
   input: {
     query: string;
     groups: ReadonlyArray<CommandPaletteGroup>;
+    highlighted: PaletteItem | null;
     setQuery: (query: string) => void;
     executeItem: (item: PaletteItem) => void;
   },
@@ -41,6 +43,14 @@ export function handlePersonalPaletteKeyDown(
       if (!event.repeat) input.executeItem(jump);
       return handled();
     }
+  }
+
+  if (event.key === "Enter" && event.altKey && plain && input.highlighted?.threadRef) {
+    if (!event.repeat) {
+      dispatchCommandPalette({ _tag: "SetOpen", open: false });
+      openPeek(input.highlighted.threadRef);
+    }
+    return handled();
   }
 
   if (

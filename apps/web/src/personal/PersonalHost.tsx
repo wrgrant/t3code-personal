@@ -1,3 +1,4 @@
+import { ThreadPeekHost } from "./peek/ThreadPeekDialog";
 import { QuickThreadDialogHost } from "./quickThread/QuickThreadDialog";
 import { SettleWhenDoneHost } from "./settleWhenDone/SettleWhenDoneHost";
 
@@ -7,6 +8,7 @@ export function PersonalHost() {
     <>
       <QuickThreadDialogHost />
       <SettleWhenDoneHost />
+      <ThreadPeekHost />
     </>
   );
 }

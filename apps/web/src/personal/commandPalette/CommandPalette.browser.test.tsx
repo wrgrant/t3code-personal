@@ -11,6 +11,7 @@ import { useCommandPaletteStore } from "~/commandPaletteStore";
 import { LAST_USED_PROJECT_STORAGE_KEY } from "~/hooks/useHandleNewThread";
 import { removeLocalStorageItem } from "~/hooks/useLocalStorage";
 import { makeThreadFixture } from "~/test-fixtures";
+import { usePeekStore } from "~/personal/peek/peekStore";
 import { useSettleWhenDoneStore } from "~/personal/settleWhenDone/settleWhenDoneStore";
 import type { Project, Thread } from "~/types";
 import { CommandPalette } from "~/components/CommandPalette";
@@ -283,5 +284,27 @@ describe("personal command palette", () => {
     await page.getByRole("combobox").fill(">settle when");
     await page.getByRole("option", { name: /Don't settle when this run finishes/ }).click();
     expect(key in useSettleWhenDoneStore.getState().armed).toBe(false);
+  });
+  it("peeks at the highlighted thread on Option+Enter", async () => {
+    const project = makeProject("Studio");
+    const thread = makeThreadFixture({
+      id: ThreadId.make("peek-target"),
+      environmentId: project.environmentId,
+      projectId: project.id,
+      title: "Render the poster",
+    });
+    usePeekStore.setState({ threadRef: null });
+    setup({ projects: [project], threads: [thread] });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+    openCommandPalette();
+    const search = page.getByRole("combobox");
+    await search.fill("poster");
+    await expect.element(page.getByRole("option", { name: /Render the poster/ })).toBeVisible();
+    await userEvent.keyboard("{Alt>}{Enter}{/Alt}");
+    await expect.element(search).not.toBeInTheDocument();
+    expect(usePeekStore.getState().threadRef).toEqual(
+      scopeThreadRef(thread.environmentId, thread.id),
+    );
+    usePeekStore.setState({ threadRef: null });
   });
 });
