@@ -1,3 +1,4 @@
+import { attentionOnlyRelayState } from "../personal/attentionOnlyPush.ts";
 import type { AgentAwarenessThread } from "../orchestration-v2/ProjectionStore.ts";
 import {
   isListedThreadLineage,
@@ -584,6 +585,7 @@ export const make = Effect.gen(function* () {
         cachedRelayClient = yield* makeRelayClient(relayConfig);
       }
       const relayClient = cachedRelayClient;
+      input = { ...input, state: attentionOnlyRelayState(input.state) };
       const proof = yield* makePublishProof({
         relayIssuer: relayConfig.issuer,
         environmentId,

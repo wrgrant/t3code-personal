@@ -1,3 +1,4 @@
+import { notifiesPersonally } from "~/personal/notifications/attentionOnly";
 import { msg } from "gt-react";
 import { m } from "../i18n/messages";
 import {
@@ -351,7 +352,7 @@ export function startThreadNotifications(
       unsubscribe: () => {},
       gate: createThreadNotificationGate<ThreadId>((threadId, kind) => {
         const state = entry.previous.get(threadId);
-        if (state) present(environmentId, state, kind);
+        if (state && notifiesPersonally(kind)) present(environmentId, state, kind);
       }),
     };
     let threads: ReadonlyArray<OrchestrationV2ThreadShell> | null = null;

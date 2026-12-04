@@ -12,6 +12,13 @@ renders from source, and those files conflict on every upstream sync.
 | `commandPalette` | `CommandPalette.tsx` calls `filterPersonalPaletteGroups` (threads first, numbered recents, attention filters), `handlePersonalPaletteKeyDown` (digits, Tab for commands, Ctrl+N/P) and `personalPalettePlaceholder`, and mounts `ThreadTools`; `CommandPalette.logic.ts` carries the `threadAttention` and `quickJump` item fields              |
 | `settleWhenDone` | `PersonalHost` runs the watcher; `Sidebar.tsx` adds the menu item with `.flatMap(withSettleWhenDoneMenuItem(threadRef))` and claims the choice with `handleSettleWhenDoneChoice`; `CommandPalette.tsx` pushes `useSettleWhenDonePaletteItem`; `QuietRowTrailing` shows the mark                                                                 |
 | `peek`           | `PersonalHost` mounts the dialog and listens for Option-click / Option+Enter on sidebar rows (no upstream edits); `CommandPalette.tsx` passes the highlighted item to `handlePersonalPaletteKeyDown`, which peeks on Option+Enter. The dialog embeds upstream's `ChatView` the way `WorkflowThreadPane` does                                    |
+| `notifications`  | `ThreadNotificationCoordinator.tsx` gates `present` with `notifiesPersonally`: a finished thread never toasts, pops up or chimes; one that needs input still does                                                                                                                                                                               |
+
+The same rule holds outside the web app. `apps/server/src/personal/attentionOnlyPush.ts` (hooked in
+`relay/AgentAwarenessRelay.ts`) publishes a finished thread as the clear state, so phones get no
+"completed" push. `apps/desktop/scripts/personal/launch-command.mjs` (hooked in
+`dev-electron.mjs`) starts dev Electron as its own responsible process, so macOS grants it the
+microphone.
 
 Tests for these features live beside them and are the ones `sync_upstream.py` runs. Upstream's own
 sidebar and palette tests assume upstream's behavior and are not part of the sync check.
