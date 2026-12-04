@@ -1,3 +1,4 @@
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -10,6 +11,7 @@ import { useCommandPaletteStore } from "~/commandPaletteStore";
 import { LAST_USED_PROJECT_STORAGE_KEY } from "~/hooks/useHandleNewThread";
 import { removeLocalStorageItem } from "~/hooks/useLocalStorage";
 import { makeThreadFixture } from "~/test-fixtures";
+import { useSettleWhenDoneStore } from "~/personal/settleWhenDone/settleWhenDoneStore";
 import type { Project, Thread } from "~/types";
 import { CommandPalette } from "~/components/CommandPalette";
 
@@ -258,5 +260,28 @@ describe("personal command palette", () => {
     await expect
       .element(page.getByRole("option", { name: /Settings page polish/ }))
       .not.toBeInTheDocument();
+  });
+  it("arms and disarms settle-when-done for the open thread", async () => {
+    const project = makeProject("Studio");
+    const thread = makeThreadFixture({
+      id: ThreadId.make("settle-later"),
+      environmentId: project.environmentId,
+      projectId: project.id,
+      title: "Ship the export",
+    });
+    useSettleWhenDoneStore.setState({ armed: {} });
+    setup({ projects: [project], threads: [thread], activeThread: thread });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+    const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+
+    openCommandPalette();
+    await page.getByRole("combobox").fill(">settle when");
+    await page.getByRole("option", { name: /^Settle when this run finishes/ }).click();
+    expect(key in useSettleWhenDoneStore.getState().armed).toBe(true);
+
+    openCommandPalette();
+    await page.getByRole("combobox").fill(">settle when");
+    await page.getByRole("option", { name: /Don't settle when this run finishes/ }).click();
+    expect(key in useSettleWhenDoneStore.getState().armed).toBe(false);
   });
 });

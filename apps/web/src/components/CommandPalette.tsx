@@ -1,3 +1,4 @@
+import { useSettleWhenDonePaletteItem } from "~/personal/settleWhenDone/settleWhenDoneActions";
 import {
   filterPersonalPaletteGroups,
   personalPalettePlaceholder,
@@ -613,6 +614,9 @@ function OpenCommandPaletteDialog(props: {
   const currentView = viewStack.at(-1)?.view ?? null;
   const threadToolsOpen = currentView?.groups[0]?.value === THREAD_TOOLS_GROUP;
   const threadTools = useCommandPaletteThreadTools(activeThread ?? null, threadToolsOpen);
+  const settleWhenDoneItem = useSettleWhenDonePaletteItem(
+    activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null,
+  );
   const threadSearchQuery = currentView === null && !isActionsOnly ? deferredQuery : "";
   const [previousThreadSearchQuery, setPreviousThreadSearchQuery] = useState(threadSearchQuery);
   if (previousThreadSearchQuery !== threadSearchQuery) {
@@ -1781,6 +1785,7 @@ function OpenCommandPaletteDialog(props: {
   }
 
   actionItems.push(...currentThreadActionItems);
+  if (settleWhenDoneItem) actionItems.push(settleWhenDoneItem);
   actionItems.push({
     kind: "action",
     value: "action:close-command-palette",

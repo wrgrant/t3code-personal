@@ -1,5 +1,11 @@
 import { msg, T, useGT, useMessages } from "gt-react";
-import { AlarmClockOffIcon, CheckIcon, MessageCircleQuestionIcon, Undo2Icon } from "lucide-react";
+import {
+  AlarmClockOffIcon,
+  CheckCheckIcon,
+  CheckIcon,
+  MessageCircleQuestionIcon,
+  Undo2Icon,
+} from "lucide-react";
 import type {
   MouseEvent as ReactMouseEvent,
   PointerEvent as ReactPointerEvent,
@@ -9,7 +15,8 @@ import type {
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { useNowMinute } from "~/hooks/useNowMinute";
 import { cn } from "~/lib/utils";
-import { formatRelativeTime, parseTimestampDate } from "~/timestampFormat";
+import { useSettleWhenDoneStore } from "~/personal/settleWhenDone/settleWhenDoneStore";
+import { formatRelativeTime } from "~/timestampFormat";
 
 export function ThreadWorkingDot() {
   return (
@@ -20,25 +27,12 @@ export function ThreadWorkingDot() {
   );
 }
 
-/** Age as `2:05h` between one hour and a day, otherwise the sidebar's compact relative time. */
+/** Compact age: minutes, then hours, then days. Exact hours and minutes add width, not meaning. */
 function QuietAgeLabel(props: { timestamp: string | null }) {
   const nowMinute = useNowMinute();
   const m = useMessages();
   if (props.timestamp === null) return null;
-  const nowMs = Date.parse(`${nowMinute}:00.000Z`);
-  const timestamp = parseTimestampDate(props.timestamp);
-  const totalMinutes =
-    timestamp === null ? NaN : Math.floor((nowMs - timestamp.getTime()) / 60_000);
-  if (totalMinutes >= 60 && totalMinutes < 1_440) {
-    const hours = Math.floor(totalMinutes / 60);
-    const minutes = String(totalMinutes % 60).padStart(2, "0");
-    return m(
-      msg({
-        context: "sidebar elapsed hours and minutes, abbreviated",
-      })`${{ hours }}:${{ minutes }}h`,
-    );
-  }
-  const parts = formatRelativeTime(props.timestamp, nowMs, m);
+  const parts = formatRelativeTime(props.timestamp, Date.parse(`${nowMinute}:00.000Z`), m);
   if (parts === null) return "";
   return parts.suffix === null ? m(msg({ context: "relative time" })`now`) : parts.value;
 }
@@ -51,6 +45,7 @@ export type QuietRowActionKind = "settle" | "unsettle" | "unsnooze";
  * gives way to the settle (or un-settle, wake) button on hover.
  */
 export function QuietRowTrailing(props: {
+  threadKey: string;
   hidden: boolean;
   timestamp: string | null;
   needsInput: boolean;
@@ -79,8 +74,23 @@ export function QuietRowTrailing(props: {
         ? AlarmClockOffIcon
         : CheckIcon;
   const working = props.workingLabel !== null;
+  const settlesWhenDone = useSettleWhenDoneStore((state) => props.threadKey in state.armed);
   return (
     <span className={cn("ms-auto flex h-6 shrink-0 items-center gap-1", props.hidden && "hidden")}>
+      {settlesWhenDone ? (
+        <SharedTooltipTrigger
+          render={
+            <span
+              role="img"
+              aria-label={gt`Settles when this run finishes`}
+              className="inline-flex size-3.5 items-center justify-center text-muted-foreground"
+            />
+          }
+          label={gt`Settles when this run finishes`}
+        >
+          <CheckCheckIcon aria-hidden className="size-full" />
+        </SharedTooltipTrigger>
+      ) : null}
       <span
         data-sidebar-age
         className="text-secondary-label text-xs whitespace-nowrap tabular-nums"

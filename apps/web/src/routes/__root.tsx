@@ -65,7 +65,7 @@ import { readProject } from "../state/entities";
 import { getDesktopSnapShotBridge } from "../lib/desktopSnapShot";
 import { isChunkLoadError } from "../lib/chunkReloadGuard";
 import { shouldResumeSnapShotSetupOnStartup } from "../lib/snapShotSetupResume";
-import { QuickThreadDialogHost } from "../personal/quickThread/QuickThreadDialog";
+import { PersonalHost } from "~/personal/PersonalHost";
 
 export const Route = createRootRoute({
   beforeLoad: async ({ location }) => {
@@ -218,7 +218,7 @@ function RootRouteBranch() {
       <ConnectDeviceApprovalCoordinator />
       <AddProjectToMachineDialogHost />
       <UseInAnotherAppDialogHost />
-      <QuickThreadDialogHost />
+      <PersonalHost />
       {import.meta.env.DEV && primaryEnvironmentAuthenticated ? <DevReplayHost /> : null}
     </>
   );

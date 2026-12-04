@@ -1954,6 +1954,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               dragDestination
             ) : quietSidebar ? (
               <QuietRowTrailing
+                threadKey={threadKey}
                 hidden={props.sweepAction !== null}
                 timestamp={
                   variantAction === "unsettle"
