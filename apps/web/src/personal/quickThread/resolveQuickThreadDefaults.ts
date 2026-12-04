@@ -7,7 +7,11 @@ import {
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 
-import { resolveProjectDefaultProviderModelSelection } from "../../providerInstances";
+import {
+  providerInstanceEntriesFor,
+  type ProviderInstanceEntry,
+  resolveProjectDefaultProviderModelSelection,
+} from "../../providerInstances";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readProjects } from "../../state/entities";
 import { environmentServerConfigsAtom } from "../../state/server";
@@ -16,6 +20,8 @@ export interface QuickThreadDefaults {
   readonly projectTitle: string;
   readonly modelSelection: ModelSelection | null;
   readonly runtimeMode: RuntimeMode;
+  /** The project's provider instances and their models, for the model row. */
+  readonly entries: ReadonlyArray<ProviderInstanceEntry>;
 }
 
 /**
@@ -50,5 +56,6 @@ export function resolveQuickThreadDefaults(
     projectTitle: project?.title ?? "",
     modelSelection: resolution.selection,
     runtimeMode: projectSettings.settings.defaultRuntimeMode,
+    entries: providerInstanceEntriesFor(providers, settings, projectRef.projectId),
   };
 }

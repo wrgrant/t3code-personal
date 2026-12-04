@@ -1,18 +1,31 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
+import type { ModelSelection } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { Button } from "~/components/ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "~/components/ui/dialog";
 import { Textarea } from "~/components/ui/textarea";
 import { toastManager } from "~/components/ui/toast";
+import { useComposerDraftStore } from "~/composerDraftStore";
+import { useEnvironmentModelPreferences } from "~/hooks/useSettings";
 import { newMessageId, newThreadId } from "~/lib/utils";
+import { TextFieldSpeechControls, useTextFieldSpeech } from "~/speech/useTextFieldSpeech";
 import { threadEnvironment } from "~/state/threads";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import { DEFAULT_INTERACTION_MODE } from "~/types";
+import { ChoiceRow } from "./ChoiceRow";
+import {
+  effortControl,
+  type QuickModelChoice,
+  rankQuickModels,
+  rememberedOptions,
+  rememberQuickModel,
+  useQuickModelRecents,
+} from "./quickModels";
 import { type QuickThreadDefaults, resolveQuickThreadDefaults } from "./resolveQuickThreadDefaults";
 import {
   closeQuickThread,
@@ -32,25 +45,77 @@ function requestKey(request: QuickThreadRequest) {
   return `${request.projectRef.environmentId}:${request.projectRef.projectId}:${request.text ?? ""}`;
 }
 
+/** Recent model picks, newest first: quick threads, then the composer's last pick, then the defaults. */
+function recentSelections(defaults: QuickThreadDefaults, carry: ModelSelection | null) {
+  const composer = useComposerDraftStore.getState();
+  const stickyActive = composer.stickyActiveProvider
+    ? composer.stickyModelSelectionByProvider[composer.stickyActiveProvider]
+    : undefined;
+  const stickyOptions = (selection: ModelSelection): ModelSelection => ({
+    ...selection,
+    options:
+      selection.options ??
+      composer.stickyOptionsByModelByProvider[selection.instanceId]?.[selection.model] ??
+      [],
+  });
+  return [
+    ...useQuickModelRecents.getState().recent,
+    ...[stickyActive, carry, defaults.modelSelection].flatMap((selection) =>
+      selection ? [stickyOptions(selection)] : [],
+    ),
+  ];
+}
+
 function QuickThreadDialog({ request }: { request: QuickThreadRequest }) {
   const gt = useGT();
   const navigate = useNavigate();
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState(request.text ?? "");
+  const { projectRef } = request;
   const [defaults] = useState<QuickThreadDefaults>(() =>
-    resolveQuickThreadDefaults(request.projectRef, request.carrySelection ?? null),
+    resolveQuickThreadDefaults(projectRef, request.carrySelection ?? null),
   );
+  const [recent] = useState(() => recentSelections(defaults, request.carrySelection ?? null));
+  const favorites = useEnvironmentModelPreferences(projectRef.environmentId).favorites;
+  const choices = rankQuickModels({
+    favorites,
+    entries: defaults.entries,
+    recent,
+    fallback: defaults.modelSelection,
+  });
+  const [picked, setPicked] = useState<{ id: string; options: ModelSelection["options"] } | null>(
+    null,
+  );
+  const choice: QuickModelChoice | null =
+    choices.find((candidate) => candidate.id === picked?.id) ?? choices[0] ?? null;
+  const options = picked?.id === choice?.id ? picked?.options : undefined;
+  const modelOptions = options ?? (choice ? rememberedOptions(choice, recent) : []);
+  const effort = choice ? effortControl(choice, modelOptions) : null;
+  const modelSelection: ModelSelection | null = choice
+    ? { instanceId: choice.instanceId, model: choice.model, options: [...modelOptions] }
+    : defaults.modelSelection;
+
+  const speech = useTextFieldSpeech({
+    environmentId: projectRef.environmentId,
+    projectId: projectRef.projectId,
+    ownerKey: JSON.stringify(["quick-thread", projectRef.environmentId, projectRef.projectId]),
+    text,
+    textareaRef,
+    onTextChange: setText,
+  });
+  const dictating = speech.state.phase !== "idle";
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
   });
-  const { projectRef } = request;
-  const modelSelection = defaults.modelSelection;
-  const canStart = text.trim().length > 0 && modelSelection !== null;
+  const canStart = text.trim().length > 0 && modelSelection !== null && !dictating;
 
   const start = () => {
     if (!canStart) return;
     const prompt = text.trim();
     const threadId = newThreadId();
     const title = deriveThreadTitleSeed({ text: prompt, attachments: [], fallbackLabels: [] });
+    rememberQuickModel(modelSelection);
+    useComposerDraftStore.getState().setStickyModelSelection(modelSelection);
     // Close first: the user is back where they were while the thread starts.
     closeQuickThread();
     void startThreadTurn({
@@ -126,6 +191,7 @@ function QuickThreadDialog({ request }: { request: QuickThreadRequest }) {
             <T>Quick thread</T>
           </DialogTitle>
           <Textarea
+            ref={textareaRef}
             autoFocus
             aria-label={gt`Message`}
             placeholder={gt`Start a thread in ${{ project: defaults.projectTitle }}`}
@@ -138,14 +204,36 @@ function QuickThreadDialog({ request }: { request: QuickThreadRequest }) {
             }}
             className="min-h-24 resize-none"
           />
-          <div className="flex items-center gap-3 text-xs text-muted-foreground">
-            <span className="min-w-0 truncate">
-              {defaults.projectTitle}
-              {modelSelection ? ` · ${modelSelection.model}` : null}
+          {choices.length > 0 ? (
+            <ChoiceRow
+              label={gt`Model`}
+              items={choices}
+              value={choice?.id ?? null}
+              onChange={(id) => setPicked({ id, options: undefined })}
+              onSubmit={start}
+            />
+          ) : null}
+          {choice && effort && effort.levels.length > 1 ? (
+            <ChoiceRow
+              label={gt`Effort`}
+              items={effort.levels}
+              value={effort.current}
+              numbered
+              onChange={(value) => setPicked({ id: choice.id, options: effort.choose(value) })}
+              onSubmit={start}
+            />
+          ) : null}
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <span className="min-w-0 truncate">{defaults.projectTitle}</span>
+            <span className="hidden sm:inline">
+              <T>Tab: model, effort · Enter: start</T>
             </span>
-            <Button type="submit" size="sm" className="ms-auto" disabled={!canStart}>
-              <T>Start</T>
-            </Button>
+            <span className="ms-auto flex items-center gap-1">
+              <TextFieldSpeechControls speech={speech} />
+              <Button type="submit" size="sm" disabled={!canStart}>
+                <T>Start</T>
+              </Button>
+            </span>
           </div>
         </form>
       </DialogPopup>
