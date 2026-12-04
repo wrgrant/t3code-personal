@@ -1,4 +1,7 @@
 import { formatModelSlugName } from "@t3tools/shared/model";
+import { QuietConversationJoin, QuietRowTrailing } from "~/personal/sidebar/QuietRow";
+import { QUIET_SIDEBAR } from "~/personal/sidebar/quietSidebar";
+
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
@@ -258,6 +261,7 @@ const LINE_BADGE_ROOM_CLASS_NAME = "-mr-0.75 pr-0.75";
 function SidebarProviderStack(props: {
   thread: SidebarThreadSummary;
   providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>;
+  quiet: boolean;
 }) {
   const stack = resolveThreadProviderStack(props.thread);
   const currentInstanceId = stack[stack.length - 1]!;
@@ -276,14 +280,17 @@ function SidebarProviderStack(props: {
       acpRegistryIconUrl={currentEntry.acpRegistryIconUrl}
       showBadge={showInstanceBadge}
       size="compact"
-      iconClassName="opacity-60"
+      {...(props.quiet ? {} : { iconClassName: "opacity-60" })}
     />
   );
-  if (stack.length === 1) {
-    return <span className="inline-flex shrink-0 items-center">{current}</span>;
-  }
   return (
-    <span className="inline-flex shrink-0 items-center">
+    <span
+      className={cn(
+        "inline-flex shrink-0 items-center",
+        props.quiet &&
+          "opacity-55 grayscale group-hover/sidebar-row:opacity-100 group-hover/sidebar-row:grayscale-0 group-focus-within/sidebar-row:opacity-100 group-focus-within/sidebar-row:grayscale-0",
+      )}
+    >
       {stack.slice(0, -1).map((instanceId) => {
         const entry = props.providerEntryByInstanceId.get(instanceId);
         if (entry === undefined) return null;
@@ -712,6 +719,7 @@ type SidebarThreadRowProps = {
   readOpensPullRequestsInRightPanel: () => boolean;
   jumpLabel: string | null;
   environmentLabel: string | null;
+  displayEnvironmentInQuietMode?: boolean;
   environmentMachine: EnvironmentMachineKind;
   project: EnvironmentProject | null;
   /** Projects whose icons the row tries, in order, when its own checkout has none. */
@@ -815,6 +823,7 @@ const NO_INTENT_PREFETCH = {
 export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowProps) {
   const gt = useGT();
   const messages = useMessages();
+  const quietSidebar = QUIET_SIDEBAR;
   const {
     isRenaming,
     onCancelRename,
@@ -918,6 +927,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
 
   const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
   const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt });
+  const needsInput =
+    thread.hasPendingUserInput ||
+    thread.pendingSubagentRequest === "user_input" ||
+    status === "input";
   const lastVisitedDate = lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
   const wokeAtDate = props.wokeAt === null ? null : parseTimestampDate(props.wokeAt);
   const isWoke =
@@ -931,6 +944,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     isActive: props.isActive,
     isSelected,
   });
+  const titleRecedes =
+    shouldRecede || (quietSidebar && needsInput && !props.isActive && !isSelected);
   const runStatus =
     status === "preparing" || status === "working"
       ? {
@@ -989,7 +1004,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       ? {
                           label: gt({ context: "thread status" })`Done`,
                           icon: "done" as const,
-                          className: "text-success-foreground",
+                          className: quietSidebar
+                            ? "text-secondary-label"
+                            : "text-success-foreground",
                         }
                       : null;
   const topStatus =
@@ -1158,7 +1175,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     setSnoozeGateClock({ thread, now: new Date(snoozeGateOpensAt).toISOString() });
   }
   const showSnoozeButton =
-    canTriageThread && props.snoozeSupported && canSnooze(thread, { now: snoozeGateNow });
+    canTriageThread &&
+    props.snoozeSupported &&
+    !quietSidebar &&
+    canSnooze(thread, { now: snoozeGateNow });
   // Closing here, not just masking, keeps the menu from reopening when the button returns.
   if (snoozeMenuOpenRaw && !showSnoozeButton) setSnoozeMenuOpen(false);
   const snoozeMenuOpen = snoozeMenuOpenRaw && showSnoozeButton;
@@ -1173,13 +1193,21 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     }
   };
 
+  const joinsConversation =
+    quietSidebar &&
+    variant !== "card" &&
+    props.isActive &&
+    !props.sortable?.isDragging &&
+    !props.preview;
   const rowSurfaceClassName = cn(
     "group/sidebar-row relative w-full cursor-pointer overflow-hidden rounded-md text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
     variantAction === "unsettle" &&
       !props.isActive &&
       "[&:not(:hover):not(:focus-within)_*:not(.live-activity-focus_*)]:text-secondary-label",
     props.isActive
-      ? "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
+      ? joinsConversation
+        ? "bg-sidebar-row-active text-sidebar-foreground light:max-md:ring-1 light:max-md:ring-inset light:max-md:ring-sidebar-border/70 md:rounded-e-none md:bg-background"
+        : "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
       : isSelected || props.sweepAction !== null
         ? "bg-sidebar-row-selected text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
         : hasUnsentDraft
@@ -1262,16 +1290,17 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   ) : (
     <span
       ref={isRegeneratingTitle ? observeVisibleAnimation : undefined}
+      data-quiet-sidebar-title={quietSidebar && variant !== "card" ? "" : undefined}
       className={cn(
         "min-w-0 text-start text-sm transition-opacity motion-reduce:transition-none",
         sidebarRowItemFlexClassName({ id: "title", form: null, key: "title" }, titleStretches),
-        shouldRecede ? "font-normal" : "font-medium",
+        quietSidebar || titleRecedes ? "font-normal" : "font-medium",
         isRegeneratingTitle
           ? "relative truncate text-muted-foreground"
           : variant !== "slim"
             ? cn(
                 titleWraps ? "line-clamp-2 break-words whitespace-normal" : "truncate",
-                shouldRecede
+                titleRecedes
                   ? "text-foreground/75 group-hover/sidebar-row:text-foreground group-focus-visible/sidebar-row:text-foreground"
                   : status === "failed" && !isUnread && !isWoke
                     ? "text-foreground/95"
@@ -1279,7 +1308,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               )
             : cn(
                 "truncate group-focus-within/sidebar-row:text-foreground group-hover/sidebar-row:text-foreground",
-                shouldRecede
+                titleRecedes
                   ? "text-secondary-label"
                   : props.isActive || isWoke || status === "input" || status === "request"
                     ? "text-foreground"
@@ -1406,7 +1435,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     </SharedTooltipTrigger>
   ) : null;
   const showPin =
-    props.isPinned && (!sortable?.isDragging || (props.dragOverPinned && props.dropVerb === null));
+    !quietSidebar &&
+    props.isPinned &&
+    (!sortable?.isDragging || (props.dragOverPinned && props.dropVerb === null));
   const pinIndicator = showPin ? (
     props.pinningSupported && canOperateThread && !sortable?.isDragging ? (
       <SharedTooltipTrigger
@@ -1504,6 +1535,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     <SidebarProviderStack
       thread={thread}
       providerEntryByInstanceId={props.providerEntryByInstanceId}
+      quiet={quietSidebar}
     />
   );
   const activityTime = <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />;
@@ -1587,9 +1619,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const itemNode = (token: SidebarRowToken): ReactNode => {
     switch (token.id) {
       case "projectIcon":
-        return projectFavicon;
+        return quietSidebar ? null : projectFavicon;
       case "projectName":
-        return props.projectDisplayName ? (
+        return !quietSidebar && props.projectDisplayName ? (
           <span
             className={cn(
               "truncate font-normal text-secondary-label text-xs",
@@ -1638,6 +1670,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       case "issues":
         return issueBadge;
       case "agents":
+        if (quietSidebar) return null;
         return (
           <span
             aria-hidden
@@ -1799,7 +1832,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         {...(fileDropHandlers ?? {})}
         className={cn(
           "list-none",
-          !outline && skipOffscreenClassName,
+          joinsConversation
+            ? "relative md:-me-(--sidebar-content-inset) md:pe-(--sidebar-content-inset)"
+            : !outline && skipOffscreenClassName,
           sortable?.isDragging && "relative z-20",
           props.followsGroupDrag && "z-20 bg-sidebar",
           // A dragged row sits at the depth the drop gives it.
@@ -1852,6 +1887,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 multiline
                   ? "flex flex-col justify-center px-2.5 py-1.5"
                   : "flex h-9 items-center gap-2.5 px-2.5",
+                quietSidebar && "pe-0",
+                quietSidebar && !multiline && "gap-2",
                 // Lines titles up with the folder name, past its chevron and icon.
                 outline ? "ps-3" : inFolder && "ps-9",
               )}
@@ -1866,8 +1903,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           }
         >
           {/* `contents` keeps one-line rows a single flex row. */}
-          <div className={multiline ? "flex h-6 min-w-0 items-center gap-2.5" : "contents"}>
-            {inFolder ? null : (
+          <div
+            className={
+              multiline
+                ? cn("flex h-6 min-w-0 items-center", quietSidebar ? "gap-2" : "gap-2.5")
+                : "contents"
+            }
+          >
+            {inFolder || quietSidebar ? null : (
               <span
                 className={cn(
                   "flex shrink-0 items-center transition-opacity",
@@ -1897,6 +1940,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             ) : null}
             {pinIndicator}
             {hostPressureIcon}
+            {quietSidebar && props.displayEnvironmentInQuietMode && props.environmentLabel
+              ? compactEnvironment
+              : null}
             {multiline || !shows("terminals") ? null : terminalStatusIcon}
             {multiline || !shows("issues") ? null : issueBadge}
             {isRegeneratingTitle ? (
@@ -1906,6 +1952,48 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             ) : null}
             {sortable?.isDragging ? (
               dragDestination
+            ) : quietSidebar ? (
+              <QuietRowTrailing
+                hidden={props.sweepAction !== null}
+                timestamp={
+                  variantAction === "unsettle"
+                    ? resolveSettledThreadTimestamp(thread)
+                    : resolveThreadActivityTimestamp(thread)
+                }
+                needsInput={needsInput}
+                status={
+                  topStatus?.icon === "approval" || topStatus?.icon === "request"
+                    ? {
+                        label: topStatus.label,
+                        icon: (
+                          <TopStatusIcon
+                            icon={topStatus.icon}
+                            className={cn("size-4", topStatus.className)}
+                          />
+                        ),
+                      }
+                    : null
+                }
+                jumpHint={jumpHintLabel ? <JumpHintBadge label={jumpHintLabel} /> : null}
+                workingLabel={topStatus?.icon === "working" ? topStatus.label : null}
+                unread={variantAction === "settle" && topStatus?.icon === "done"}
+                action={
+                  canTriageThread &&
+                  !pendingSync &&
+                  (variantAction === "unsnooze" ? props.snoozeSupported : props.settlementSupported)
+                    ? {
+                        kind: variantAction,
+                        run:
+                          variantAction === "unsettle"
+                            ? handleUnsettleClick
+                            : variantAction === "unsnooze"
+                              ? handleUnsnoozeClick
+                              : handleSettleClick,
+                        onPointerDown: handleActionPointerDown,
+                      }
+                    : null
+                }
+              />
             ) : (
               <span
                 className={cn(
@@ -2076,6 +2164,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           </div>
           {multiline ? metaLine : null}
         </ThreadHoverCardTrigger>
+        {joinsConversation ? <QuietConversationJoin /> : null}
       </li>
     );
   }

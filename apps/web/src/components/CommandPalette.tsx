@@ -1,3 +1,13 @@
+import {
+  filterPersonalPaletteGroups,
+  personalPalettePlaceholder,
+} from "~/personal/commandPalette/paletteGroups";
+import { handlePersonalPaletteKeyDown } from "~/personal/commandPalette/paletteKeys";
+import {
+  THREAD_TOOLS_GROUP,
+  useCommandPaletteThreadTools,
+} from "~/personal/commandPalette/ThreadTools";
+
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
@@ -223,7 +233,6 @@ import {
   type CommandPaletteReturnContext,
   type CommandPaletteSubmenuItem,
   type CommandPaletteView,
-  filterCommandPaletteGroups,
   buildNestedSearchItems,
   filterPinnedBrowseEntries,
   getCommandPaletteInputPlaceholder,
@@ -412,7 +421,11 @@ function CommandPaletteDialog(props: {
             ? gt`Search project contents`
             : gt`Command palette`
       }
-      className={cn("overflow-hidden", props.mode === "content" && "h-105")}
+      className={cn(
+        "overflow-hidden",
+        props.mode === "content" && "h-105",
+        props.mode === "command" && "[&:has([aria-keyshortcuts])]:max-h-[min(30rem,82vh)]",
+      )}
       data-command-palette="true"
       data-palette-mode={props.mode}
       data-testid="command-palette"
@@ -598,6 +611,8 @@ function OpenCommandPaletteDialog(props: {
     query: deferredQuery,
   });
   const currentView = viewStack.at(-1)?.view ?? null;
+  const threadToolsOpen = currentView?.groups[0]?.value === THREAD_TOOLS_GROUP;
+  const threadTools = useCommandPaletteThreadTools(activeThread ?? null, threadToolsOpen);
   const threadSearchQuery = currentView === null && !isActionsOnly ? deferredQuery : "";
   const [previousThreadSearchQuery, setPreviousThreadSearchQuery] = useState(threadSearchQuery);
   if (previousThreadSearchQuery !== threadSearchQuery) {
@@ -1722,6 +1737,15 @@ function OpenCommandPaletteDialog(props: {
   if (activeThread !== null) {
     const thread = activeThread;
     actionItems.push({
+      kind: "submenu",
+      value: "action:thread-tools",
+      searchTerms: ["tools", "mcp", "servers", "integrations"],
+      title: gt`Tools in this thread`,
+      icon: <PlugIcon className={ITEM_ICON_CLASS} />,
+      addonIcon: <PlugIcon className={ADDON_ICON_CLASS} />,
+      groups: threadTools.groups,
+    });
+    actionItems.push({
       kind: "action",
       value: "action:restart-agent-session",
       searchTerms: ["restart", "reset", "reload", "agent", "session", "skills", "plugins", "mcp"],
@@ -1757,6 +1781,15 @@ function OpenCommandPaletteDialog(props: {
   }
 
   actionItems.push(...currentThreadActionItems);
+  actionItems.push({
+    kind: "action",
+    value: "action:close-command-palette",
+    searchTerms: ["close", "dismiss", "exit"],
+    searchTitle: gt`Close`,
+    title: gt`Close command palette`,
+    icon: null,
+    run: async () => {},
+  });
 
   actionItems.push({
     kind: "action",
@@ -2033,10 +2066,11 @@ function OpenCommandPaletteDialog(props: {
   const rootGroups = buildRootGroups({ actionItems, recentThreadItems }, messages);
   const sourceSelectionViewValue =
     addProjectEnvironmentId === null ? null : `sources:${addProjectEnvironmentId}`;
-  const activeGroups =
-    addProjectEnvironmentId !== null &&
-    currentView !== null &&
-    currentView.groups[0]?.value === sourceSelectionViewValue
+  const activeGroups = threadToolsOpen
+    ? threadTools.groups
+    : addProjectEnvironmentId !== null &&
+        currentView !== null &&
+        currentView.groups[0]?.value === sourceSelectionViewValue
       ? buildAddProjectSourceGroups(
           addProjectEnvironmentId,
           buildPaletteRemoteSourceReadiness(sourceControlDiscovery.data, messages),
@@ -2064,12 +2098,12 @@ function OpenCommandPaletteDialog(props: {
 
   const isLinkedThreadSearch =
     linkedThreadSearch?.linkedThreads !== undefined && deferredQuery === linkedThreadSearch.query;
-  const searchedGroups = filterCommandPaletteGroups(
+  const searchedGroups = filterPersonalPaletteGroups(
     {
       activeGroups,
       query: deferredQuery,
       isInSubmenu: currentView !== null,
-      ...(deferredQuery.trim().length > 0
+      ...(deferredQuery.trim().length > 0 && !threadToolsOpen
         ? {
             allOptions: {
               rootGroups,
@@ -2883,6 +2917,11 @@ function OpenCommandPaletteDialog(props: {
   const resultRows = buildCommandPaletteRows(displayedGroups);
   const autoHighlightsFirstRow =
     !isBrowsing && !isRemoteProjectCloneFlow && newProjectFlow === null;
+  const firstItemValue = autoHighlightsFirstRow ? resultRows.itemValues[0] : undefined;
+  const selectedResultValue =
+    highlightedItemValue !== null && resultRows.itemValues.includes(highlightedItemValue)
+      ? highlightedItemValue
+      : (firstItemValue ?? null);
 
   const inputPlaceholder =
     workspaceFolder !== null
@@ -2994,6 +3033,17 @@ function OpenCommandPaletteDialog(props: {
       return;
     }
 
+    if (
+      handlePersonalPaletteKeyDown(event, {
+        query,
+        groups: displayedGroups,
+        setQuery,
+        executeItem,
+      })
+    ) {
+      return;
+    }
+
     const command = resolveShortcutCommand(event, keybindings, {
       platform: navigator.platform,
       context: { modelPickerOpen: false, editableFocus: true },
@@ -3001,8 +3051,7 @@ function OpenCommandPaletteDialog(props: {
     if (command === "thread.pin") {
       const highlightedItem = findHighlightedCommandPaletteItem(
         displayedGroups,
-        highlightedItemValue ??
-          (autoHighlightsFirstRow ? (resultRows.itemValues[0] ?? null) : null),
+        selectedResultValue,
       );
       if (highlightedItem?.kind === "action" && highlightedItem.pin) {
         event.preventDefault();
@@ -3139,7 +3188,6 @@ function OpenCommandPaletteDialog(props: {
       return;
     }
 
-    const firstItemValue = autoHighlightsFirstRow ? resultRows.itemValues[0] : undefined;
     if (
       event.key === "ArrowDown" &&
       highlightClearedRef.current &&
@@ -3165,7 +3213,7 @@ function OpenCommandPaletteDialog(props: {
     if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
       const highlightedItem = findHighlightedCommandPaletteItem(
         displayedGroups,
-        highlightedItemValue ?? firstItemValue ?? null,
+        selectedResultValue,
       );
       if (highlightedItem) {
         (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
@@ -3467,7 +3515,7 @@ function OpenCommandPaletteDialog(props: {
                     hasHighlightedBrowseItem,
                   })
                 : undefined,
-        placeholder: inputPlaceholder,
+        placeholder: personalPalettePlaceholder(inputPlaceholder, threadToolsOpen, messages),
         "aria-describedby": inputAccessory ? submitButtonId : undefined,
         ...(isSubmenu
           ? {
@@ -3491,7 +3539,12 @@ function OpenCommandPaletteDialog(props: {
       items={resultRows.itemValues}
       virtualized
       onItemHighlighted={(value, eventDetails) => {
-        if (eventDetails.reason === "none" && highlightClearedRef.current) return;
+        if (
+          eventDetails.reason === "none" &&
+          highlightClearedRef.current &&
+          (firstItemValue === undefined || value !== firstItemValue)
+        )
+          return;
         highlightClearedRef.current = false;
         setHighlightedItemValue(typeof value === "string" ? value : null);
         if (value === "action:open-thread-pull-requests") preloadThreadPullRequestsPanel();
@@ -3537,6 +3590,11 @@ function OpenCommandPaletteDialog(props: {
           {workspaceFolderError}
         </div>
       ) : null}
+      {threadToolsOpen && threadTools.status ? (
+        <p role="status" className="px-4 pt-2 text-xs text-muted-foreground">
+          {threadTools.status}
+        </p>
+      ) : null}
       {browseAccessError ? (
         <div role="alert" className="px-4 py-3 text-sm text-muted-foreground">
           {browseAccessError}
@@ -3550,7 +3608,7 @@ function OpenCommandPaletteDialog(props: {
         <CommandPaletteVirtualizedResults
           rows={resultRows.rows}
           listRef={resultListRef}
-          highlightedItemValue={highlightedItemValue}
+          highlightedItemValue={selectedResultValue}
           isActionsOnly={isActionsOnly}
           keybindings={keybindings}
           onExecuteItem={executeItem}
@@ -3574,6 +3632,7 @@ function OpenCommandPaletteDialog(props: {
                     : isThreadSearchFailed
                       ? { emptyStateMessage: gt`Couldn't search thread messages.` }
                       : {})}
+          {...(threadToolsOpen ? { emptyStateMessage: threadTools.empty } : {})}
         />
       </CommandPaletteThreadQueryContext>
     </CommandPaletteContent>

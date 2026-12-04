@@ -1,4 +1,5 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { resolveThreadListRowStatus } from "../state/pullRequests";
 import { findForMessageMatch, openThreadFindOnQuery } from "./chat/threadFindStore";
 import {
   claimThreadOpen,
@@ -13,25 +14,14 @@ import {
   rankMessageMatches,
 } from "@t3tools/shared/paletteSearch";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import { MessageSquareIcon } from "lucide-react";
 import { createContext, use, useState } from "react";
-import { useGT, useMessages } from "gt-react";
+import { useMessages } from "gt-react";
 
-import {
-  applyProviderInstanceSettings,
-  deriveProviderInstanceEntries,
-  type ProviderInstanceEntry,
-} from "../providerInstances";
 import { useVisibleThreadShells } from "../state/entities";
-import {
-  useEnvironmentProviders,
-  useEnvironments,
-  usePrimaryEnvironmentId,
-} from "../state/environments";
+import { useEnvironments } from "../state/environments";
 import { useThreadSearch } from "../state/queries";
-import { primaryServerProvidersAtom } from "../state/server";
 import { threadEnvironment } from "../state/threads";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -40,34 +30,7 @@ import { formatRelativeTimeLabel } from "../timestampFormat";
 import type { SidebarThreadSummary } from "../types";
 import { buildThreadActionItems, ITEM_ICON_CLASS } from "./CommandPalette.logic";
 import { useEnvironmentLookups, useProjectLookups } from "./CommandPaletteLookups";
-import { ThreadCommandSubtitle } from "./ThreadCommandSubtitle";
-import {
-  ThreadRowLeadingStatus,
-  ThreadRowTrailingStatus,
-  ThreadSearchPullRequestNumber,
-} from "./ThreadStatusIndicators";
-
-function useProviderEntryByEnvironmentAndInstanceId() {
-  const { environments } = useEnvironments();
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const providers = useAtomValue(primaryServerProvidersAtom);
-  const providersByEnvironment = useEnvironmentProviders();
-  return new Map<string, ProviderInstanceEntry>(
-    environments.flatMap((environment) => {
-      const serverConfig = environment.serverConfig;
-      const derived = deriveProviderInstanceEntries(
-        providersByEnvironment.get(environment.environmentId) ??
-          (environment.environmentId === primaryEnvironmentId ? providers : []),
-      );
-      const entries = serverConfig
-        ? applyProviderInstanceSettings(derived, serverConfig.settings, null)
-        : derived;
-      return entries.map(
-        (entry) => [`${environment.environmentId}:${entry.instanceId}`, entry] as const,
-      );
-    }),
-  );
-}
+import { ThreadRowLeadingStatus, ThreadSearchPullRequestNumber } from "./ThreadStatusIndicators";
 
 /**
  * The query thread rows match a pull request number against. A context, so typing re-renders
@@ -123,11 +86,9 @@ function useThreadActionItems(input: {
 }) {
   const { activeThread, runThread } = input;
   const messages = useMessages();
-  const gt = useGT();
   const threads = useVisibleThreadShells();
   const { environments } = useEnvironments();
   const { projectEnvironmentLocationById } = useEnvironmentLookups();
-  const providerEntryByEnvironmentAndInstanceId = useProviderEntryByEnvironmentAndInstanceId();
   const { projectByKey } = useProjectLookups();
   return buildThreadActionItems(
     {
@@ -141,42 +102,15 @@ function useThreadActionItems(input: {
       ...(activeThread ? { activeThread } : {}),
       projectByKey,
       icon: <MessageSquareIcon className={ITEM_ICON_CLASS} />,
-      renderLeadingContent: (thread) => <ThreadRowLeadingStatus thread={thread} />,
-      renderTrailingContent: (thread) => (
-        <>
-          <PaletteThreadPullRequestNumber thread={thread} />
-          <ThreadRowTrailingStatus thread={thread} />
-        </>
-      ),
-      renderDescription: (thread, { projectTitle }) => {
-        const modelInstanceId =
-          thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId;
-        const providerEntry =
-          providerEntryByEnvironmentAndInstanceId.get(
-            `${thread.environmentId}:${modelInstanceId}`,
-          ) ?? null;
-        return (
-          <ThreadCommandSubtitle
-            project={projectByKey.get(`${thread.environmentId}:${thread.projectId}`) ?? null}
-            projectTitle={projectTitle ?? null}
-            environmentLabel={
-              projectEnvironmentLocationById.get(thread.environmentId)?.label ??
-              gt({ context: "machine location" })`Remote`
-            }
-            branch={thread.branch}
-            worktreePath={thread.worktreePath}
-            isCurrent={
-              thread.id === activeThread?.id && thread.environmentId === activeThread.environmentId
-            }
-            driverKind={providerEntry?.driverKind ?? null}
-            providerDisplayName={
-              thread.runtime?.providerName ?? providerEntry?.displayName ?? modelInstanceId
-            }
-            acpRegistryAgentId={providerEntry?.acpRegistryAgentId}
-            acpRegistryIconUrl={providerEntry?.acpRegistryIconUrl}
-          />
-        );
+      threadAttention: (thread) => {
+        const status = resolveThreadListRowStatus(thread);
+        if (status === "preparing") return "working";
+        return status === "input" || status === "approval" || status === "working"
+          ? status
+          : undefined;
       },
+      renderLeadingContent: (thread) => <ThreadRowLeadingStatus thread={thread} inPalette />,
+      renderTrailingContent: (thread) => <PaletteThreadPullRequestNumber thread={thread} />,
       runThread,
     },
     messages,

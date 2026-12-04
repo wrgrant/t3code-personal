@@ -1,0 +1,180 @@
+import { msg, T, useGT, useMessages } from "gt-react";
+import { AlarmClockOffIcon, CheckIcon, MessageCircleQuestionIcon, Undo2Icon } from "lucide-react";
+import type {
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
+  ReactNode,
+} from "react";
+
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { useNowMinute } from "~/hooks/useNowMinute";
+import { cn } from "~/lib/utils";
+import { formatRelativeTime, parseTimestampDate } from "~/timestampFormat";
+
+export function ThreadWorkingDot() {
+  return (
+    <span
+      aria-hidden
+      className="inline-block size-1.5 rounded-full bg-info motion-safe:animate-status-pulse"
+    />
+  );
+}
+
+/** Age as `2:05h` between one hour and a day, otherwise the sidebar's compact relative time. */
+function QuietAgeLabel(props: { timestamp: string | null }) {
+  const nowMinute = useNowMinute();
+  const m = useMessages();
+  if (props.timestamp === null) return null;
+  const nowMs = Date.parse(`${nowMinute}:00.000Z`);
+  const timestamp = parseTimestampDate(props.timestamp);
+  const totalMinutes =
+    timestamp === null ? NaN : Math.floor((nowMs - timestamp.getTime()) / 60_000);
+  if (totalMinutes >= 60 && totalMinutes < 1_440) {
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = String(totalMinutes % 60).padStart(2, "0");
+    return m(
+      msg({
+        context: "sidebar elapsed hours and minutes, abbreviated",
+      })`${{ hours }}:${{ minutes }}h`,
+    );
+  }
+  const parts = formatRelativeTime(props.timestamp, nowMs, m);
+  if (parts === null) return "";
+  return parts.suffix === null ? m(msg({ context: "relative time" })`now`) : parts.value;
+}
+
+export type QuietRowActionKind = "settle" | "unsettle" | "unsnooze";
+
+/**
+ * The quiet row's trailing columns: a fixed-width age, then one 24px slot that shows, in order,
+ * the input glyph, an approval or request status, the jump hint, or the working / unread dot that
+ * gives way to the settle (or un-settle, wake) button on hover.
+ */
+export function QuietRowTrailing(props: {
+  hidden: boolean;
+  timestamp: string | null;
+  needsInput: boolean;
+  status: { label: string; icon: ReactNode } | null;
+  jumpHint: ReactNode;
+  workingLabel: string | null;
+  unread: boolean;
+  action: {
+    kind: QuietRowActionKind;
+    run: (event: ReactMouseEvent) => void;
+    onPointerDown: (event: ReactPointerEvent) => void;
+  } | null;
+}) {
+  const gt = useGT();
+  const action = props.action;
+  const actionLabel =
+    action?.kind === "unsettle"
+      ? gt`Un-settle thread`
+      : action?.kind === "unsnooze"
+        ? gt`Wake thread now`
+        : gt`Settle thread`;
+  const ActionIcon =
+    action?.kind === "unsettle"
+      ? Undo2Icon
+      : action?.kind === "unsnooze"
+        ? AlarmClockOffIcon
+        : CheckIcon;
+  const working = props.workingLabel !== null;
+  return (
+    <span className={cn("ms-auto flex h-6 shrink-0 items-center gap-1", props.hidden && "hidden")}>
+      <span
+        data-sidebar-age
+        className="text-secondary-label text-xs whitespace-nowrap tabular-nums"
+      >
+        <QuietAgeLabel timestamp={props.timestamp} />
+      </span>
+      <span data-sidebar-action className="relative flex size-6 items-center justify-center">
+        {props.needsInput ? (
+          <SharedTooltipTrigger
+            render={
+              <span
+                role="img"
+                aria-label={gt({ context: "thread status: needs user input" })`Input`}
+                className="inline-flex size-4 items-center justify-center"
+              />
+            }
+            label={<T>Awaiting Input</T>}
+          >
+            <MessageCircleQuestionIcon aria-hidden className="size-full text-info-foreground" />
+          </SharedTooltipTrigger>
+        ) : props.status ? (
+          <SharedTooltipTrigger
+            render={
+              <span
+                role="img"
+                aria-label={props.status.label}
+                className="inline-flex size-4 items-center justify-center"
+              />
+            }
+            label={props.status.label}
+          >
+            {props.status.icon}
+          </SharedTooltipTrigger>
+        ) : props.jumpHint ? (
+          props.jumpHint
+        ) : (
+          <>
+            {working || props.unread ? (
+              <span
+                role={working ? "img" : undefined}
+                aria-label={props.workingLabel ?? undefined}
+                aria-hidden={!working || undefined}
+                data-sidebar-unread={working ? undefined : ""}
+                className={cn(
+                  "pointer-events-none absolute inline-flex size-1.5 items-center justify-center",
+                  !working && "rounded-full bg-muted-foreground/65",
+                  action &&
+                    "group-hover/sidebar-row:opacity-0 group-has-[button:focus-visible]/sidebar-row:opacity-0",
+                )}
+              >
+                {working ? <ThreadWorkingDot /> : null}
+              </span>
+            ) : null}
+            {action ? (
+              <SharedTooltipTrigger
+                side="right"
+                render={
+                  <button
+                    type="button"
+                    aria-label={actionLabel}
+                    onClick={action.run}
+                    onPointerDown={action.onPointerDown}
+                    className={cn(
+                      "inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-row-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                      "pointer-events-none opacity-0 group-hover/sidebar-row:pointer-events-auto group-hover/sidebar-row:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100",
+                    )}
+                  />
+                }
+                label={actionLabel}
+              >
+                <ActionIcon aria-hidden className="size-3.5" />
+              </SharedTooltipTrigger>
+            ) : null}
+          </>
+        )}
+      </span>
+    </span>
+  );
+}
+
+/** Joins the active row to the conversation pane: an outline on the row and curved corners at the seam. */
+export function QuietConversationJoin() {
+  return (
+    <>
+      <span
+        aria-hidden
+        data-sidebar-conversation-outline
+        className="pointer-events-none absolute inset-y-0 start-0 hidden rounded-s-md border border-e-0 border-sidebar-border md:block"
+      />
+      <span
+        aria-hidden
+        data-sidebar-conversation-join
+        className="pointer-events-none absolute inset-y-0 end-0 hidden bg-background md:block"
+      />
+    </>
+  );
+}

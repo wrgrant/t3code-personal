@@ -218,27 +218,45 @@ function CommandPaletteResultContent({
   const { title } = item;
   const description = item.threadContentMatch ? (
     <ThreadSearchMatchExcerpt match={item.threadContentMatch} />
-  ) : item.description ? (
-    item.matchHint ? (
-      <SearchMatchHintLine hint={item.matchHint} />
-    ) : (
-      <span className="min-w-0 text-muted-foreground/70 text-xs">{item.description}</span>
-    )
+  ) : item.matchHint ? (
+    <SearchMatchHintLine hint={item.matchHint} />
+  ) : !item.threadRef && item.description ? (
+    <span className="min-w-0 text-muted-foreground/70 text-xs">{item.description}</span>
   ) : null;
+  const titleText = (
+    <span className="truncate" dir={typeof title === "string" ? textDirection(title) : undefined}>
+      {title}
+    </span>
+  );
 
   return (
     <PickerRowContent
       variant="palette"
-      icon={item.icon}
+      icon={
+        item.quickJump ? (
+          <span className="inline-flex items-center gap-2">
+            <span
+              aria-hidden
+              className="w-4 text-center text-xs tabular-nums text-muted-foreground"
+            >
+              {item.quickJump}
+            </span>
+            {item.icon}
+          </span>
+        ) : (
+          item.icon
+        )
+      }
       title={
         <>
-          {item.titleLeadingContent}
-          <span
-            className="truncate"
-            dir={typeof title === "string" ? textDirection(title) : undefined}
-          >
-            {title}
-          </span>
+          {item.threadRef ? (
+            <span className="flex size-4 shrink-0 items-center justify-center">
+              {item.titleLeadingContent}
+            </span>
+          ) : (
+            item.titleLeadingContent
+          )}
+          {titleText}
           {description ? <ThreadRowContext item={item} /> : null}
         </>
       }
@@ -253,7 +271,7 @@ function DisabledCommandPaletteResultRow(props: {
   return (
     <div className="flex min-h-8 select-none items-center gap-2 rounded-sm px-2 py-1.5 text-base opacity-64 sm:min-h-7 sm:text-sm">
       <CommandPaletteResultContent item={props.item} />
-      {props.item.titleTrailingContent}
+      {props.item.threadRef ? null : props.item.titleTrailingContent}
     </div>
   );
 }
@@ -268,12 +286,25 @@ function CommandPaletteResultRow(props: {
   const shortcutLabel = props.item.shortcutCommand
     ? shortcutLabelForCommand(props.keybindings, props.item.shortcutCommand)
     : null;
+  const recentContext =
+    props.item.quickJump && props.item.threadSearch
+      ? [
+          props.item.threadSearch.projectTitle,
+          props.item.threadSearch.environmentLabel,
+          props.item.threadSearch.branch,
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : undefined;
 
   return (
     <CommandItem
       {...(props.index === undefined ? {} : { index: props.index })}
       value={props.item.value}
       active={props.isActive}
+      aria-keyshortcuts={props.item.quickJump}
+      aria-description={recentContext}
+      title={recentContext}
       {...(props.item.kind === "action" && props.item.checked !== undefined
         ? { "aria-checked": props.item.checked }
         : {})}
@@ -304,7 +335,7 @@ function CommandPaletteResultRow(props: {
           shortcutLabel={shortcutLabelForCommand(props.keybindings, "thread.pin")}
         />
       ) : null}
-      {props.item.timestamp ? (
+      {props.item.timestamp && !props.item.threadRef ? (
         <span className="min-w-12 shrink-0 text-right text-xs tabular-nums text-muted-foreground/70">
           {props.item.timestamp}
         </span>

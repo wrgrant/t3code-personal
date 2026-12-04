@@ -1,3 +1,5 @@
+import { QUIET_SIDEBAR } from "~/personal/sidebar/quietSidebar";
+
 import { useGT } from "gt-react";
 import { HistoryIcon, SearchIcon, SquarePenIcon, XIcon } from "lucide-react";
 import {
@@ -55,12 +57,13 @@ export function SidebarThreadHeader({
   const resultsVisible = isSearching && searchResultCount > 0;
   // Shrinking results can remove the active option; never leave aria-activedescendant pointing at it.
   const activeResultExists = resultsVisible && activeSearchResultIndex < searchResultCount;
+  const quiet = QUIET_SIDEBAR;
   const newThreadLabel = newThreadShortcutLabel
     ? gt`New thread (${{ shortcut: newThreadShortcutLabel }})`
     : gt`New thread`;
 
   return (
-    <div className="flex items-center gap-1">
+    <div className="flex items-center gap-1" data-quiet-thread-search={quiet ? "" : undefined}>
       <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-within:bg-sidebar-row-hover focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/70">
         <SearchIcon className="size-4 shrink-0 text-(--sidebar-icon-color)" />
         <SidebarInput
@@ -126,7 +129,7 @@ export function SidebarThreadHeader({
           </Button>
         ) : null}
       </div>
-      <div className="flex shrink-0 items-center">
+      <div className={cn("flex shrink-0 items-center", quiet && "-me-0.5")}>
         {hasProjects ? projectScope : null}
         <SidebarHeaderIconButton
           label={gt`New thread`}

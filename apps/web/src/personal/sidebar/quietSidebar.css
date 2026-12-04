@@ -1,0 +1,68 @@
+/* Quiet sidebar styles. Loaded by quietSidebar.ts, so they ship only with the personal sidebar. */
+
+/* The thread search hides its placeholder until the search box is hovered or focused. */
+[data-quiet-thread-search] input::placeholder {
+  opacity: 0.5;
+}
+
+[data-quiet-sidebar-title] {
+  font-size: 0.84375rem;
+}
+
+@media (hover: hover) {
+  [data-quiet-thread-search] > :first-child:not(:hover) input:not(:focus)::placeholder {
+    opacity: 0;
+  }
+}
+
+[data-slot="sidebar-container"]:has([data-quiet-sidebar]) {
+  --sidebar-join-radius: 0.875rem;
+  --sidebar-join-inline-start: left;
+  border-inline-end-width: 0;
+}
+
+[data-slot="sidebar-container"]:has([data-quiet-sidebar]):dir(rtl) {
+  --sidebar-join-inline-start: right;
+}
+
+[data-slot="sidebar-container"]:has([data-quiet-sidebar]) > [data-slot="sidebar-inner"] {
+  box-shadow: inset -1px 0 var(--sidebar-border);
+}
+
+[data-slot="sidebar-container"]:has([data-quiet-sidebar]):dir(rtl) > [data-slot="sidebar-inner"] {
+  box-shadow: inset 1px 0 var(--sidebar-border);
+}
+
+[data-sidebar-conversation-outline] {
+  inset-inline-end: var(--sidebar-join-radius);
+}
+
+[data-sidebar-conversation-join] {
+  inline-size: var(--sidebar-join-radius);
+}
+
+[data-sidebar-conversation-join]::before,
+[data-sidebar-conversation-join]::after {
+  position: absolute;
+  inset-inline-end: 0;
+  inline-size: var(--sidebar-join-radius);
+  block-size: var(--sidebar-join-radius);
+  content: "";
+  background-image: radial-gradient(
+    circle at var(--sidebar-join-block-start) var(--sidebar-join-inline-start),
+    transparent calc(var(--sidebar-join-radius) - 1px),
+    var(--sidebar-border) calc(var(--sidebar-join-radius) - 1px),
+    var(--sidebar-border) var(--sidebar-join-radius),
+    var(--background) var(--sidebar-join-radius)
+  );
+}
+
+[data-sidebar-conversation-join]::before {
+  --sidebar-join-block-start: top;
+  inset-block-end: 100%;
+}
+
+[data-sidebar-conversation-join]::after {
+  --sidebar-join-block-start: bottom;
+  inset-block-start: 100%;
+}

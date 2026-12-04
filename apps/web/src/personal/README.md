@@ -1,0 +1,15 @@
+# Personal features
+
+Fork-only features live here so upstream merges stay clean. Each feature owns its folder and
+touches upstream files only at the hook points listed below. Keep each hook to a line or two, and
+never edit translation catalogs (`src/i18n/translations/*.json`) or `packages/contracts`: English
+renders from source, and those files conflict on every upstream sync.
+
+| Feature          | Hook points                                                                                                                                                                                                                                                                                                                                     |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `quickThread`    | `appInit.tsx` (installs its `chat.new` scope after upstream's), `routes/__root.tsx` (mounts `QuickThreadDialogHost`)                                                                                                                                                                                                                            |
+| `sidebar`        | `QUIET_SIDEBAR` guards in `Sidebar.tsx`, `sidebar/SidebarThreadRow.tsx`, `SidebarThreadHeader.tsx`, `SidebarChrome.tsx`; `QuietRowTrailing` and `QuietConversationJoin` render inside the row; `ThreadWorkingDot` in `ThreadStatusIndicators.tsx`; the `rule` shelf variant in `SidebarListMarkers.tsx` and `ui/collapsible-section-header.tsx` |
+| `commandPalette` | `CommandPalette.tsx` calls `filterPersonalPaletteGroups` (threads first, numbered recents, attention filters), `handlePersonalPaletteKeyDown` (digits, Tab for commands, Ctrl+N/P) and `personalPalettePlaceholder`, and mounts `ThreadTools`; `CommandPalette.logic.ts` carries the `threadAttention` and `quickJump` item fields              |
+
+Tests for these features live beside them and are the ones `sync_upstream.py` runs. Upstream's own
+sidebar and palette tests assume upstream's behavior and are not part of the sync check.

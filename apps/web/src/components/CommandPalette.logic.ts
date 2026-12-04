@@ -231,6 +231,7 @@ export interface CommandPaletteItem {
   /** Thread rows rank by this, with use history, instead of by `searchTerms`. */
   readonly threadSearch?: ThreadSearchSubject;
   readonly threadRef?: ScopedThreadRef;
+  readonly threadAttention?: "input" | "approval" | "working";
   /** Shown in place of the description when the match is not in the title. */
   readonly matchHint?: SearchMatchHint;
   readonly icon: ReactNode;
@@ -238,6 +239,7 @@ export interface CommandPaletteItem {
   readonly titleLeadingContent?: ReactNode;
   readonly titleTrailingContent?: ReactNode;
   readonly shortcutCommand?: KeybindingCommand;
+  readonly quickJump?: string;
   readonly secondary?: boolean;
 }
 
@@ -485,6 +487,7 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
     renderTrailingContent?: (thread: TThread) => ReactNode;
     renderDescription?: (thread: TThread, meta: { projectTitle: string | undefined }) => ReactNode;
     runThread: (thread: TThread) => Promise<void>;
+    threadAttention?: (thread: TThread) => CommandPaletteItem["threadAttention"];
     /** Makes the environment searchable; pass it only with two or more environments. */
     environmentLabelOf?: (thread: TThread) => string | null;
   },
@@ -513,6 +516,7 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
     }
 
     const leadingContent = input.renderLeadingContent?.(thread);
+    const threadAttention = input.threadAttention?.(thread);
     const trailingContent = input.renderTrailingContent?.(thread);
     const description = input.renderDescription
       ? input.renderDescription(thread, { projectTitle })
@@ -543,6 +547,7 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
         icon: input.icon,
       },
       leadingContent ? { titleLeadingContent: leadingContent } : {},
+      threadAttention ? { threadAttention } : {},
       trailingContent ? { titleTrailingContent: trailingContent } : {},
       // Last in its group: picking the thread already open does nothing.
       isCurrent ? { secondary: true } : {},

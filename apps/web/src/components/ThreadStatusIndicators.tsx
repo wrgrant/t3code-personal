@@ -1,3 +1,5 @@
+import { ThreadWorkingDot } from "~/personal/sidebar/QuietRow";
+
 import { changeRequestTermKind, type ChangeRequestTermKind } from "./pullRequest/changeRequestTerm";
 import {
   scopeProjectRef,
@@ -20,7 +22,12 @@ import {
   type VcsStatusResult,
 } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages, Var, plural, part, select } from "gt-react";
-import { FolderGit2Icon, TerminalIcon } from "lucide-react";
+import {
+  FolderGit2Icon,
+  MessageCircleQuestionIcon,
+  ShieldQuestionIcon,
+  TerminalIcon,
+} from "lucide-react";
 import { m, type MessageResolver } from "../i18n/messages";
 import { useEnvironment, usePrimaryEnvironmentId } from "../state/environments";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
@@ -55,6 +62,7 @@ import {
   useLinkedThreadPullRequestSummary,
   useSharedPullRequestSummary,
   useSharedThreadPullRequestBadge,
+  resolveThreadListRowStatus,
 } from "../state/pullRequests";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { vcsEnvironment } from "../state/vcs";
@@ -1094,6 +1102,7 @@ function ThreadStatusLabel({
         <span
           role="img"
           aria-label={label}
+          data-thread-completion={status.completion || undefined}
           className={`inline-flex items-center gap-1 text-3xs ${status.colorClass}`}
         />
       }
@@ -1104,12 +1113,20 @@ function ThreadStatusLabel({
           status.pulse ? "motion-safe:animate-status-pulse" : ""
         }`}
       />
-      <span className="hidden md:inline">{label}</span>
+      <span data-status-label className="hidden md:inline">
+        {label}
+      </span>
     </SharedTooltipTrigger>
   );
 }
 
-export function ThreadRowLeadingStatus({ thread }: { thread: SidebarThreadSummary }) {
+export function ThreadRowLeadingStatus({
+  thread,
+  inPalette = false,
+}: {
+  thread: SidebarThreadSummary;
+  inPalette?: boolean;
+}) {
   const gt = useGT();
   const m = useMessages();
   const { leaseLiveStatus, rowRef } = useSidebarRowSubscriptionLease(false);
@@ -1167,12 +1184,41 @@ export function ThreadRowLeadingStatus({ thread }: { thread: SidebarThreadSummar
       lastVisitedAt,
     },
   });
+  const rowStatus = inPalette ? resolveThreadListRowStatus({ ...thread, lastVisitedAt }) : null;
 
   const supportsMultiplePullRequests = useSupportsMultiplePullRequests(thread.environmentId);
   const pendingLink =
     pr === null && supportsMultiplePullRequests
       ? resolveThreadCurrentPullRequestLink(thread.pullRequests)
       : null;
+
+  if (inPalette) {
+    const label = threadStatus ? m(threadStatus.label) : null;
+    const glyph =
+      rowStatus === "input" ? (
+        <MessageCircleQuestionIcon aria-hidden className="size-4 text-info-foreground" />
+      ) : rowStatus === "approval" ? (
+        <ShieldQuestionIcon aria-hidden className="size-4 text-warning-foreground" />
+      ) : rowStatus === "working" || rowStatus === "preparing" ? (
+        <ThreadWorkingDot />
+      ) : rowStatus === "ready" && threadStatus?.completion ? (
+        <span aria-hidden className="size-1.5 rounded-full bg-muted-foreground/65" />
+      ) : null;
+    return glyph && label ? (
+      <SharedTooltipTrigger
+        render={
+          <span
+            role="img"
+            aria-label={label}
+            className="inline-flex size-4 shrink-0 items-center justify-center"
+          />
+        }
+        label={label}
+      >
+        {glyph}
+      </SharedTooltipTrigger>
+    ) : null;
+  }
 
   return (
     <span

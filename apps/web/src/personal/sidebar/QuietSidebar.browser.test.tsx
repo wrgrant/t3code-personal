@@ -1,0 +1,123 @@
+import { createMemoryHistory } from "@tanstack/react-router";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import type * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+
+import "~/index.css";
+
+import { AppRoot } from "~/AppRoot";
+// The thread route loads ChatView lazily; its first transform would eat the test's timeout.
+import "~/components/ChatView";
+import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { getRouter } from "~/router";
+import {
+  installFakeEnvironment,
+  threadWithHistory,
+  threadWithQuestion,
+  type FakeDriver,
+} from "../../../test/fakeEnvironment";
+import { render } from "../../../test/render";
+
+// The socket is the only fake layer.
+vi.mock(
+  "../../../../../packages/client-runtime/src/connection/driver.ts",
+  async (importOriginal) => {
+    const [actual, { fakeDriver }, Layer] = await Promise.all([
+      importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
+      import("../../../test/fakeEnvironment"),
+      import("effect/Layer"),
+    ]);
+    return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
+  },
+);
+
+vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
+  ...(await original()),
+  trackRpcRequestSent: () => {},
+}));
+
+it("keeps age and action columns aligned when quiet rows need input", async () => {
+  await page.viewport(1400, 900);
+  const thread = threadWithHistory("quiet-row", 1);
+  const questionThread = threadWithQuestion("quiet-input", "Which option should we use?");
+  const { id, kind, createdAt } = questionThread.runtimeRequests![0]!;
+  const waiting = { ...questionThread, pendingRuntimeRequest: { id, kind, createdAt } };
+  const unread = {
+    ...threadWithHistory("quiet-unread", 1),
+    lastVisitedAt: DateTime.makeUnsafe("2026-03-16T19:12:28.000Z"),
+  };
+  const settled = { ...threadWithHistory("quiet-settled", 1), recentSettled: true as const };
+  using _environment = installFakeEnvironment([thread, waiting, unread, settled]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    boringSidebarEnabled: true,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(createMemoryHistory({ initialEntries: ["/"] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  const row = page.getByTestId("sidebar-row-folder").filter({ hasText: thread.title });
+  const waitingRow = page.getByTestId("sidebar-row-folder").filter({ hasText: waiting.title });
+  const settle = row.getByRole("button", { name: "Settle thread" });
+  const input = waitingRow.getByRole("img", { name: "Input" });
+  const unreadRow = page.getByTestId("sidebar-row-folder").filter({ hasText: unread.title });
+  await expect.element(settle).toBeVisible();
+  await expect.element(input).toBeVisible();
+  expect(input.element().querySelector("svg.lucide-message-circle-question-mark")).not.toBeNull();
+  expect(
+    getComputedStyle(waitingRow.getByText(waiting.title, { exact: true }).element()).fontWeight,
+  ).toBe("400");
+  await expect
+    .element(waitingRow.getByRole("button", { name: "Settle thread" }))
+    .not.toBeInTheDocument();
+  await expect.element(row.getByRole("button", { name: "Snooze thread" })).not.toBeInTheDocument();
+  const bounds = (candidate: typeof row, column: string) =>
+    candidate.element().querySelector(`[data-sidebar-${column}]`)!.getBoundingClientRect();
+  for (const column of ["age", "action"]) {
+    expect(bounds(row, column).right).toBe(bounds(waitingRow, column).right);
+    expect(bounds(row, column).width).toBe(bounds(waitingRow, column).width);
+  }
+  const action = bounds(row, "action");
+  const newThread = page.getByRole("button", { name: "New thread", exact: true });
+  const newThreadBounds = newThread.element().getBoundingClientRect();
+  expect(action.left + action.width / 2).toBeCloseTo(
+    newThreadBounds.left + newThreadBounds.width / 2,
+  );
+  const ageText = document.createRange();
+  ageText.selectNodeContents(row.element().querySelector("[data-sidebar-age]")!);
+  expect(bounds(row, "age").width).toBeCloseTo(ageText.getBoundingClientRect().width);
+  const unreadDot = unreadRow.element().querySelector("[data-sidebar-unread]")!;
+  const unreadSettle = unreadRow.getByRole("button", { name: "Settle thread" });
+  expect(getComputedStyle(unreadDot).opacity).toBe("1");
+  expect(getComputedStyle(unreadSettle.element()).opacity).toBe("0");
+  await userEvent.hover(unreadRow);
+  expect(getComputedStyle(unreadDot).opacity).toBe("0");
+  expect(getComputedStyle(unreadSettle.element()).opacity).toBe("1");
+  const right = bounds(waitingRow, "action").right;
+  await userEvent.hover(waitingRow);
+  await userEvent.click(waitingRow);
+  await expect.element(input).toBeVisible();
+  expect(bounds(waitingRow, "action").right).toBe(right);
+  expect(
+    getComputedStyle(waitingRow.getByText(waiting.title, { exact: true }).element()).fontWeight,
+  ).toBe("400");
+
+  await userEvent.click(page.getByRole("button", { name: /^Settled/ }));
+  // Shelves read like the Pinned and Active dividers: label, visible rule, count, chevron.
+  const shelf = page.getByTestId("sidebar-settled-header").element();
+  expect(shelf.getBoundingClientRect().height).toBe(20);
+  const rule = shelf.querySelector("button > span[aria-hidden]")!;
+  expect(getComputedStyle(rule).visibility).toBe("visible");
+  expect(rule.getBoundingClientRect().height).toBe(1);
+  const settledRow = page.getByTestId("sidebar-row-slim").filter({ hasText: settled.title });
+  const unsettler = settledRow.getByRole("button", { name: "Un-settle thread" });
+  await expect.element(unsettler).toBeInTheDocument();
+  await userEvent.hover(page.getByRole("combobox", { name: "Search threads" }));
+  expect(getComputedStyle(unsettler.element()).opacity).toBe("0");
+  const settledRight = bounds(settledRow, "action").right;
+  await userEvent.hover(settledRow);
+  expect(getComputedStyle(unsettler.element()).opacity).toBe("1");
+  expect(bounds(settledRow, "action").right).toBe(settledRight);
+});
