@@ -247,8 +247,9 @@ describe("personal command palette", () => {
     await search.fill("settings");
     const options = () => [...document.querySelectorAll('[role="option"]')];
     await expect.element(page.getByRole("option", { name: /Settings page polish/ })).toBeVisible();
+    // Other groups can render a frame after the thread row; wait for them before reading order.
+    await expect.poll(() => options().length).toBeGreaterThan(1);
     expect(options()[0]?.textContent).toContain("Settings page polish");
-    expect(options().length).toBeGreaterThan(1);
 
     await search.fill("");
     await userEvent.keyboard("{Tab}");
