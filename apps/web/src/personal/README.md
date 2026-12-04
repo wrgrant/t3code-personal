@@ -22,3 +22,13 @@ microphone.
 
 Tests for these features live beside them and are the ones `sync_upstream.py` runs. Upstream's own
 sidebar and palette tests assume upstream's behavior and are not part of the sync check.
+
+## Wish list
+
+- **Work ledger** for orchestrator threads: a per-thread list of deliverables (PRs, research,
+  decisions) with short ids and status. The agent keeps it through `ledger_*` tools, it shows as a
+  collapsible strip above the composer, and every turn re-sends it to the agent. Store it in its
+  own SQLite file so upstream migrations and a Nightly rollback stay clean.
+- Ctrl+D / Ctrl+U to scroll the thread, vim style.
+- Vim mode in the composer.
+- Settle-when-done on the server (today it runs in the client).
