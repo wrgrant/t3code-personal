@@ -9,17 +9,20 @@ import * as NodeUtil from "node:util";
 import * as Rules from "./rules.ts";
 import { WORK_ITEM_STATUSES, type WorkItemLinks, WorkItemStore } from "./WorkItemStore.ts";
 
-const USAGE = `Usage: node apps/server/src/personal/workItems/cli.ts <command> [options]
+const USAGE = `Usage: bin/t3-items <command> [options]
 
 Commands:
-  add     --owner <threadId> --title <text> [--requester william|<threadId>] [--status <s>]
-          [--pr <url>] [--worker <threadId>] [--url <url>]... [--note <text>] [--wake-at <iso>]
-          [--no-wake]   Adds an item and wakes the owner thread with it (unless --no-wake).
-  update  <id|ref> [--owner <threadId> (needed for a ref like W2)] [--status <s>] [--title <text>]
-          [--pr <url>] [--worker <threadId>] [--url <url>]... [--note <text>] [--wake-at <iso>]
-          An empty --note or --wake-at clears it. Done wakes the requester thread.
-  get     <id|ref> [--owner <threadId>]
-  list    [--owner <threadId>] [--all (include done and dropped)] [--wakes (only items with wakeAt)]
+  add     --thread <ownerThreadId> --title <text> [--requester william|<name>|<threadId>]
+          [--status <s>] [--note <text>] [--wake <iso>] [--link <url>]... [--pr <url>]
+          [--worker <threadId>] [--no-wake]
+          Adds an item and wakes the owner thread with it (unless --no-wake).
+  update  <ref|id> --thread <id> [--status <s>] [--title <text>] [--note <text>] [--wake <iso>]
+          [--link <url>]... [--pr <url>] [--worker <threadId>]
+          An empty --note or --wake clears it. Done wakes the requester thread.
+  get     <ref|id> [--thread <id>]   (--thread is needed for a ref like W2)
+  list    [--thread <id>] [--all (include done and dropped)] [--wakes (only items with a wake)]
+
+--owner, --wake-at and --url are accepted for --thread, --wake and --link.
 
 Options:
   --db <path>   The store. Default: $T3_WORK_ITEMS_DB, else
@@ -56,14 +59,17 @@ const run = (argv: ReadonlyArray<string>) => {
         options: {
           db: { type: "string" },
           owner: { type: "string" },
+          thread: { type: "string" },
           title: { type: "string" },
           requester: { type: "string" },
           status: { type: "string" },
           pr: { type: "string" },
           worker: { type: "string" },
           url: { type: "string", multiple: true },
+          link: { type: "string", multiple: true },
           note: { type: "string" },
           "wake-at": { type: "string" },
+          wake: { type: "string" },
           "no-wake": { type: "boolean" },
           all: { type: "boolean" },
           wakes: { type: "boolean" },
@@ -74,6 +80,10 @@ const run = (argv: ReadonlyArray<string>) => {
       return usage(error instanceof Error ? error.message : String(error));
     }
   })();
+  // `--thread`, `--wake` and `--link` are the names ea-jobs calls; the longer ones also work.
+  const owner = values.thread ?? values.owner;
+  const wakeAtText = values.wake ?? values["wake-at"];
+  const urls = [...(values.url ?? []), ...(values.link ?? [])];
   const [command, target] = positionals;
   if (values.help || command === undefined) {
     process.stdout.write(`${USAGE}\n`);
@@ -84,26 +94,26 @@ const run = (argv: ReadonlyArray<string>) => {
   }
   const status = values.status as Rules.AddRequest["status"];
   const links: WorkItemLinks | undefined =
-    values.pr || values.worker || values.url
+    values.pr || values.worker || urls.length > 0
       ? {
           ...(values.pr ? { prUrl: values.pr } : {}),
           ...(values.worker ? { workerThreadId: values.worker } : {}),
-          ...(values.url ? { urls: values.url } : {}),
+          ...(urls.length > 0 ? { urls } : {}),
         }
       : undefined;
-  const wakeAt = unwrap(Rules.parseWakeAt(values["wake-at"]));
+  const wakeAt = unwrap(Rules.parseWakeAt(wakeAtText));
   const store = new WorkItemStore(values.db ?? defaultDbPath());
   try {
     const now = Date.now();
     switch (command) {
       case "add": {
-        if (!values.owner) usage("add needs --owner <threadId>.");
+        if (!owner) usage("add needs --thread <ownerThreadId>.");
         if (!values.title) usage("add needs --title <text>.");
         const item = unwrap(
           Rules.addItem(
             store,
             {
-              ownerThreadId: values.owner!,
+              ownerThreadId: owner!,
               requester: values.requester ?? "william",
               title: values.title!,
               status,
@@ -123,7 +133,7 @@ const run = (argv: ReadonlyArray<string>) => {
         const item = unwrap(
           Rules.updateItem(
             store,
-            values.owner,
+            owner,
             target!,
             {
               title: values.title,
@@ -140,15 +150,15 @@ const run = (argv: ReadonlyArray<string>) => {
       }
       case "get": {
         if (!target) usage("get needs an item id or ref.");
-        const item = store.find(target!, values.owner);
+        const item = store.find(target!, owner);
         if (item === undefined) failWith("not_found", `No work item ${target}.`);
         out(Rules.presentItem(item!));
         return;
       }
       case "list": {
         const includeClosed = values.all === true;
-        const items = values.owner
-          ? store.list(values.owner, { includeClosed })
+        const items = owner
+          ? store.list(owner, { includeClosed })
           : store.listAll({ includeClosed });
         out({
           items: items

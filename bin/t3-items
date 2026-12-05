@@ -1,0 +1,4 @@
+#!/bin/sh
+# Work items CLI for code outside T3 (ea-jobs, a calendar sync). Usage: t3-items --help
+here=$(dirname "$(realpath "$0")")
+exec node "$here/../apps/server/src/personal/workItems/cli.ts" "$@"

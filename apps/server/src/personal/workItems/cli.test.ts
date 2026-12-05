@@ -28,13 +28,13 @@ describe("work items CLI", () => {
     const added = cli(
       db,
       "add",
-      "--owner",
+      "--thread",
       "david",
       "--title",
       "Call Sam",
-      "--url",
+      "--link",
       "https://a.test",
-      "--wake-at",
+      "--wake",
       "2030-01-01T09:00:00Z",
     );
     assert.strictEqual(added.status, 0);
@@ -45,7 +45,7 @@ describe("work items CLI", () => {
       wakeAt: "2030-01-01T09:00:00.000Z",
     });
 
-    const updated = cli(db, "update", "W1", "--owner", "david", "--status", "waiting on William");
+    const updated = cli(db, "update", "W1", "--thread", "david", "--status", "waiting on William");
     assert.strictEqual(updated.json.status, "waiting on William");
     assert.strictEqual(cli(db, "get", added.json.id).json.status, "waiting on William");
     assert.deepStrictEqual(

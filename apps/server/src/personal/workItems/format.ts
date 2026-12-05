@@ -55,7 +55,7 @@ export type WakeReason =
 export const formatWake = (item: WorkItem, reason: WakeReason): string => {
   switch (reason.kind) {
     case "assigned":
-      return `[work item] ${reason.from === "william" ? "William" : `Thread ${reason.from}`} assigned you ${item.ref}. It is on your list; mark it done with item_update when finished, and the requester is told.\n${details(item)}`;
+      return `[work item] ${reason.from === "william" ? "William" : reason.from} assigned you ${item.ref}. It is on your list; mark it done with item_update when finished, and the requester is told.\n${details(item)}`;
     case "due":
       return `[work item] ${item.ref} is due for a check.\n${details(item)}`;
     case "done":

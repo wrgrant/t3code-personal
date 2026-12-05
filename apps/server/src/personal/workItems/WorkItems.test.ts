@@ -53,7 +53,7 @@ describe("WorkItems", () => {
           sent.map((s) => s.threadId),
           ["worker"],
         );
-        assert.include(sent[0]!.text, "Thread david assigned you W1");
+        assert.include(sent[0]!.text, "david assigned you W1");
 
         yield* WorkItems.updateItem("worker", "W1", { status: "blocked" });
         assert.strictEqual(sent.length, 1);

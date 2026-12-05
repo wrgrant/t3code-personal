@@ -50,23 +50,26 @@ Items live in `<stateDir>/personal-work-items.sqlite` (WAL, busy timeout), never
 - `orchestration-v2/ProviderTurnStartService.ts` wraps `userText` in `WorkItems.withTurnContext`.
 - `knip.jsonc` lists `src/personal/workItems/cli.ts` as a server entry.
 
-Code outside T3, such as ea-jobs and a calendar sync, uses the CLI. It writes the same file
-through the same rules as the tools. An `add` queues a wake for the owner thread (unless
-`--no-wake`), and the running server sends it within about 5 s. Output is JSON on stdout. Errors go
-to stderr as `{"error":{"code","message"}}`, with exit code 1, or 2 for usage errors.
+Code outside T3, such as ea-jobs and a calendar sync, uses `bin/t3-items` (run with node 23 or
+later; it can be symlinked onto `PATH`). It writes the same file through the same rules as the
+tools. An `add` queues a wake for the owner thread (unless `--no-wake`), and the running server
+sends it within about 5 s, by the same path the tools' wakes take. Output is JSON on stdout.
+Errors go to stderr as `{"error":{"code","message"}}`, with exit code 1, or 2 for usage errors.
 
 ```sh
-node apps/server/src/personal/workItems/cli.ts add --owner <threadId> --title "Call Sam back" \
-  --requester william --status "waiting on William" --url https://example.com --wake-at 2026-12-06T09:00:00-08:00
-node apps/server/src/personal/workItems/cli.ts update W2 --owner <threadId> --status done
-node apps/server/src/personal/workItems/cli.ts get <itemId>
-node apps/server/src/personal/workItems/cli.ts list --wakes          # every thread's items with a wakeAt
-node apps/server/src/personal/workItems/cli.ts list --owner <threadId> --all
+bin/t3-items add --thread <ownerThreadId> --title "Call Sam back" --requester ea-jobs \
+  --status "waiting on William" --note "From the 9am say" --wake 2026-12-06T09:00:00-08:00 --link https://example.com
+bin/t3-items update W2 --thread <ownerThreadId> --status done        # --wake "" clears a wake
+bin/t3-items get W2 --thread <ownerThreadId>
+bin/t3-items list --thread <ownerThreadId> --all
+bin/t3-items list --wakes                                           # every thread's items with a wake
 ```
 
-By default the CLI uses `$T3_WORK_ITEMS_DB`, or else `${T3CODE_HOME:-~/.t3}/userdata/personal-work-items.sqlite`.
-Pass `--db` to use another file. The strip works over cookie and bearer connections. It stays
-hidden over T3 Connect (DPoP).
+By default the CLI uses `$T3_WORK_ITEMS_DB`, or else `${T3CODE_HOME:-~/.t3}/userdata/personal-work-items.sqlite`,
+which is the live server's `<stateDir>` (`--base-dir ~/.t3`). Pass `--db` to use another file.
+Readers may rely on the `work_items` table and its `id`, `owner_thread_id`, `seq`, `title`, `status`
+and `wake_at` columns. `wake_at` holds epoch milliseconds, and the ref is `W` followed by `seq`. The
+strip works over cookie and bearer connections. It stays hidden over T3 Connect (DPoP).
 
 ## Wish list
 
