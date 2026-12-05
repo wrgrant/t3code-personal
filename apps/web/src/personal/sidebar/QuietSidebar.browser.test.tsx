@@ -2,6 +2,7 @@ import { createMemoryHistory } from "@tanstack/react-router";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import { NodeId, RunId, RuntimeRequestId, TurnItemId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -15,8 +16,8 @@ import { getRouter } from "~/router";
 import {
   installFakeEnvironment,
   threadWithHistory,
-  threadWithQuestion,
   type FakeDriver,
+  type FakeThread,
 } from "../../../test/fakeEnvironment";
 import { render } from "../../../test/render";
 
@@ -37,6 +38,62 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
   ...(await original()),
   trackRpcRequestSent: () => {},
 }));
+
+// Upstream's fakeEnvironment dropped `threadWithQuestion`; the fork keeps its own copy here.
+const QUESTION_AT = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
+
+function threadWithQuestion(name: string, question: string): FakeThread {
+  const thread = threadWithHistory(name, 1);
+  const requestId = RuntimeRequestId.make(`${name}-request`);
+  return {
+    ...thread,
+    items: [
+      ...thread.items,
+      {
+        id: TurnItemId.make(`${name}-question`),
+        threadId: thread.id,
+        runId: RunId.make(`${name}-run-0`),
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 2,
+        status: "completed" as const,
+        title: null,
+        startedAt: QUESTION_AT,
+        completedAt: QUESTION_AT,
+        updatedAt: QUESTION_AT,
+        type: "user_input_request",
+        requestId,
+        responseMode: "message",
+        questions: [
+          {
+            id: "choice",
+            header: "Choice",
+            question,
+            required: true,
+            allowCustomAnswer: false,
+            options: [{ label: "Continue", value: "continue", description: "Resume work" }],
+          },
+        ],
+      },
+    ],
+    runtimeRequests: [
+      {
+        id: requestId,
+        nodeId: NodeId.make(`${name}-node`),
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "user_input",
+        status: "pending",
+        responseCapability: { type: "message" },
+        createdAt: QUESTION_AT,
+        resolvedAt: null,
+      },
+    ],
+  };
+}
 
 it("keeps age and action columns aligned when quiet rows need input", async () => {
   await page.viewport(1400, 900);

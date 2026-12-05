@@ -62,8 +62,8 @@ import {
   useLinkedThreadPullRequestSummary,
   useSharedPullRequestSummary,
   useSharedThreadPullRequestBadge,
-  resolveThreadListRowStatus,
 } from "../state/pullRequests";
+import { resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-status";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { vcsEnvironment } from "../state/vcs";
 import { useUiStateStore } from "../uiStateStore";

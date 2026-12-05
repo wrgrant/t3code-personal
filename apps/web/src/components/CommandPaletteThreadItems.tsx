@@ -1,5 +1,5 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { resolveThreadListRowStatus } from "../state/pullRequests";
+import { resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-status";
 import { findForMessageMatch, openThreadFindOnQuery } from "./chat/threadFindStore";
 import {
   claimThreadOpen,
