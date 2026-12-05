@@ -97,7 +97,7 @@ export function QuietRowTrailing(props: {
       >
         <QuietAgeLabel timestamp={props.timestamp} />
       </span>
-      <span data-sidebar-action className="relative flex size-6 items-center justify-center">
+      <span data-sidebar-action className="relative z-1 flex size-6 items-center justify-center">
         {props.needsInput ? (
           <SharedTooltipTrigger
             render={
