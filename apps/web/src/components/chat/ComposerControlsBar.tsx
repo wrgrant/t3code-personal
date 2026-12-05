@@ -31,6 +31,7 @@ import {
 } from "./ComposerModelEffort";
 import type { useComposerProviderModel } from "./useComposerProviderModel";
 import { resolveComposerControlsOwnership } from "./composerControlsOwnership";
+import { ThreadToolsMenu } from "~/personal/threadTools/ThreadToolsMenu";
 
 /**
  * The composer footer controls: the model picker (which also holds effort, speed and
@@ -269,6 +270,13 @@ export function ComposerControlsBar(props: {
   ) : (
     <>
       {composerModelPicker}
+      {routeKind === "server" ? (
+        <ThreadToolsMenu
+          threadRef={routeThreadRef}
+          size={controlSize}
+          hidden={composerControlsHidden}
+        />
+      ) : null}
 
       <>
         {restingBlockDefs.map((def, index) => {

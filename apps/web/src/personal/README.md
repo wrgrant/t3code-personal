@@ -14,12 +14,24 @@ renders from source, and those files conflict on every upstream sync.
 | `peek`           | `PersonalHost` mounts the dialog and listens for Option-click / Option+Enter on sidebar rows (no upstream edits); `CommandPalette.tsx` passes the highlighted item to `handlePersonalPaletteKeyDown`, which peeks on Option+Enter. The dialog embeds upstream's `ChatView` the way `WorkflowThreadPane` does                                    |
 | `notifications`  | `ThreadNotificationCoordinator.tsx` gates `present` with `notifiesPersonally`: a finished thread never toasts, pops up or chimes; one that needs input still does                                                                                                                                                                               |
 | `workItems`      | `ChatView.tsx` mounts `WorkItemsStrip` above `ChildThreadApprovals`, over the composer. Server side, see Work items below                                                                                                                                                                                                                       |
+| `threadTools`    | `ComposerControlsBar.tsx` mounts `ThreadToolsMenu` (switches for this thread's MCP servers) beside the model picker; the palette's "Thread tools…" submenu (`commandPalette/ThreadTools.tsx`) shares its `useThreadToolSwitches` hook. Server side, see below                                                                                   |
 
 The same rule holds outside the web app. `apps/server/src/personal/attentionOnlyPush.ts` (hooked in
 `relay/AgentAwarenessRelay.ts`) publishes a finished thread as the clear state, so phones get no
 "completed" push. `apps/desktop/scripts/personal/launch-command.mjs` (hooked in
 `dev-electron.mjs`) starts dev Electron as its own responsible process, so macOS grants it the
 microphone.
+
+Thread tools (`apps/server/src/personal/threadTools`) switch the MCP servers a provider loads
+itself (Claude's config, claude.ai connectors, `--chrome`; Codex's stdio servers) per thread. A
+thread's switches ride in upstream's `toolOverrides.mcpServers` as `<id>` or `<id>/<tool>`, so they
+persist, sync and restart sessions like T3's own server switches. `<state>/personal/thread-tools.json`
+holds per-server defaults (`"off"` = opt-in) and the servers each provider reported. Hooks:
+`mcp/resolveAgentTools.ts` (`withThreadNativeBlocks`, `withNativeServerRows`),
+`ClaudeAdapterV2.ts` (`withClaudeNativeBlocks` deny rules, `recordClaudeInit`), `CodexAdapterV2.ts`
+(`codexNativeBlockConfig`), `McpHttpServer.ts` (the `thread_tools` agent tool and the store), the
+`nativeBlocks` field on `McpProviderSessionTools` in `packages/provider-core`, and
+`provider/agentContextBudget.json` for the extra tool.
 
 An upstream export that only upstream's replaced UI calls keeps its code and gets a one-line
 `/** @public … */` tag, so Knip passes without deleting upstream code a sync would bring back.

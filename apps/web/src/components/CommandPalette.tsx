@@ -1743,8 +1743,8 @@ function OpenCommandPaletteDialog(props: {
     actionItems.push({
       kind: "submenu",
       value: "action:thread-tools",
-      searchTerms: ["tools", "mcp", "servers", "integrations"],
-      title: gt`Tools in this thread`,
+      searchTerms: ["tools", "mcp", "servers", "integrations", "thread tools"],
+      title: gt`Thread tools…`,
       icon: <PlugIcon className={ITEM_ICON_CLASS} />,
       addonIcon: <PlugIcon className={ADDON_ICON_CLASS} />,
       groups: threadTools.groups,
