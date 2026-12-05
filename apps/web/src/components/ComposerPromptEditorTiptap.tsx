@@ -63,6 +63,7 @@ import {
   type RefObject,
 } from "react";
 import { EditorContent, useEditor } from "@tiptap/react";
+import { ComposerVimExtension } from "~/personal/composerVim/ComposerVimExtension";
 
 import {
   clampCollapsedComposerCursor,
@@ -1032,6 +1033,7 @@ function createComposerExtensions(richText: boolean) {
     ComposerCitationExtension,
     ComposerContextReferenceExtension,
     ComposerChipSelectionExtension,
+    ComposerVimExtension,
     ...(richText
       ? [
           ComposerMarkdownSourceExtension,
