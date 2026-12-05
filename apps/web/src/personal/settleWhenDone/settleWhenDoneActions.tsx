@@ -7,10 +7,24 @@ import { ITEM_ICON_CLASS, type CommandPaletteActionItem } from "~/components/Com
 import type { ThreadActionMenuId } from "~/components/threadActionMenu.logic";
 import { toastManager } from "~/components/ui/toast";
 import { m, type MessageResolver } from "~/i18n/messages";
-import { toggleSettleWhenDone, useSettleWhenDoneStore } from "./settleWhenDoneStore";
+import {
+  canSettleWhenDone,
+  toggleSettleWhenDone,
+  useSettleWhenDoneStore,
+} from "./settleWhenDoneStore";
 
 // Not one of upstream's menu ids: handleSettleWhenDoneChoice claims it before upstream's switch.
 const MENU_ID = "personal:settle-when-done" as ThreadActionMenuId;
+
+function toggle(threadRef: ScopedThreadRef, resolve: MessageResolver) {
+  const armed = toggleSettleWhenDone(threadRef, () =>
+    toastManager.add({
+      type: "error",
+      title: resolve(msg("Couldn't reach the server to settle when done")),
+    }),
+  );
+  announce(armed, resolve);
+}
 
 function announce(armed: boolean, resolve: MessageResolver) {
   toastManager.add({
@@ -29,8 +43,9 @@ export function withSettleWhenDoneMenuItem(
   resolve: MessageResolver = m,
 ) {
   const armed = scopedThreadKey(threadRef) in useSettleWhenDoneStore.getState().armed;
+  const offered = canSettleWhenDone(threadRef);
   return (item: ContextMenuItem<ThreadActionMenuId>): Array<ContextMenuItem<ThreadActionMenuId>> =>
-    item.id === "settle"
+    offered && item.id === "settle"
       ? [
           item,
           {
@@ -50,7 +65,7 @@ export function handleSettleWhenDoneChoice(
   resolve: MessageResolver = m,
 ): boolean {
   if (value !== MENU_ID) return false;
-  announce(toggleSettleWhenDone(threadRef), resolve);
+  toggle(threadRef, resolve);
   return true;
 }
 
@@ -62,13 +77,13 @@ export function useSettleWhenDonePaletteItem(
   const armed = useSettleWhenDoneStore((state) =>
     threadRef ? scopedThreadKey(threadRef) in state.armed : false,
   );
-  if (!threadRef) return null;
+  if (!threadRef || !canSettleWhenDone(threadRef)) return null;
   return {
     kind: "action",
     value: "action:settle-when-done",
     searchTerms: ["settle", "done", "finish", "auto", "inbox", "when"],
     title: armed ? gt`Don't settle when this run finishes` : gt`Settle when this run finishes`,
     icon: <CheckCheckIcon className={ITEM_ICON_CLASS} />,
-    run: async () => announce(toggleSettleWhenDone(threadRef), m),
+    run: async () => toggle(threadRef, m),
   };
 }

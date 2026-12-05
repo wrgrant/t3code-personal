@@ -271,6 +271,11 @@ describe("personal command palette", () => {
       title: "Ship the export",
     });
     useSettleWhenDoneStore.setState({ armed: {} });
+    // The server owns the arming; answer its route so the mirror keeps the click.
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => Response.json({ armed: true }));
+    using _fetch = { [Symbol.dispose]: () => fetchSpy.mockRestore() };
     setup({ projects: [project], threads: [thread], activeThread: thread });
     await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
     const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
