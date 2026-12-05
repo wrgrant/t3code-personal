@@ -1,0 +1,95 @@
+// @effect-diagnostics nodeBuiltinImport:off -- a real file proves restarts keep items.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import { assert, describe, it } from "@effect/vitest";
+
+import { WorkItemStore } from "./WorkItemStore.ts";
+
+const open = () => new WorkItemStore(":memory:");
+
+describe("WorkItemStore", () => {
+  it("numbers refs per owner thread", () => {
+    const store = open();
+    const a1 = store.add({ ownerThreadId: "a", requester: "william", title: "PR one" }, 1);
+    const a2 = store.add({ ownerThreadId: "a", requester: "william", title: "PR two" }, 2);
+    const b1 = store.add({ ownerThreadId: "b", requester: "a", title: "Research" }, 3);
+    assert.deepStrictEqual([a1.ref, a2.ref, b1.ref], ["W1", "W2", "W1"]);
+    assert.strictEqual(a1.status, "worker on it");
+    assert.strictEqual(store.find("w2", "a")?.id, a2.id);
+    assert.strictEqual(store.find("W1", "b")?.id, b1.id);
+    assert.strictEqual(store.find(b1.id, undefined)?.title, "Research");
+    assert.strictEqual(store.find("W1", undefined), undefined);
+  });
+
+  it("merges links, clears notes and hides closed items from the open list", () => {
+    const store = open();
+    const item = store.add(
+      {
+        ownerThreadId: "a",
+        requester: "william",
+        title: "Ship it",
+        links: { prUrl: "https://github.com/o/r/pull/1", urls: ["https://x.test"] },
+        note: "draft",
+      },
+      1,
+    );
+    const updated = store.update(
+      item.id,
+      { links: { workerThreadId: "w", urls: ["https://y.test"] }, note: null, status: "blocked" },
+      5,
+    )!;
+    assert.deepStrictEqual(updated.links, {
+      prUrl: "https://github.com/o/r/pull/1",
+      workerThreadId: "w",
+      urls: ["https://x.test", "https://y.test"],
+    });
+    assert.strictEqual(updated.note, null);
+    assert.strictEqual(updated.status, "blocked");
+    assert.strictEqual(updated.updatedAt, 5);
+    store.update(item.id, { status: "done" }, 6);
+    assert.deepStrictEqual(store.list("a"), []);
+    assert.strictEqual(store.list("a", { includeClosed: true }).length, 1);
+  });
+
+  it("returns due wakes and clears only the wake that fired", () => {
+    const store = open();
+    const due = store.add({ ownerThreadId: "a", requester: "william", title: "x", wakeAt: 100 }, 1);
+    store.add({ ownerThreadId: "a", requester: "william", title: "y", wakeAt: 500 }, 1);
+    assert.deepStrictEqual(
+      store.dueWakes(200).map((item) => item.id),
+      [due.id],
+    );
+    // Rescheduled after it was read: the old wake must not clear the new one.
+    store.update(due.id, { wakeAt: 300 }, 2);
+    store.clearWake(due.id, 100);
+    assert.strictEqual(store.get(due.id)?.wakeAt, 300);
+    store.clearWake(due.id, 300);
+    assert.strictEqual(store.get(due.id)?.wakeAt, null);
+  });
+
+  it("reports items closed since the last turn block once", () => {
+    const store = open();
+    const item = store.add({ ownerThreadId: "a", requester: "william", title: "x" }, 1);
+    assert.deepStrictEqual(store.takeClosedSinceLastBlock("a", 10), []);
+    store.update(item.id, { status: "done" }, 20);
+    assert.deepStrictEqual(
+      store.takeClosedSinceLastBlock("a", 30).map((closed) => closed.ref),
+      ["W1"],
+    );
+    assert.deepStrictEqual(store.takeClosedSinceLastBlock("a", 40), []);
+  });
+
+  it("keeps items across reopening the file", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "work-items-store-"));
+    const path = NodePath.join(dir, "items.sqlite");
+    const first = new WorkItemStore(path);
+    first.add({ ownerThreadId: "a", requester: "william", title: "x", wakeAt: 9 }, 1);
+    first.close();
+    const second = new WorkItemStore(path);
+    assert.strictEqual(second.dueWakes(10).length, 1);
+    second.close();
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  });
+});

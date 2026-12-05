@@ -97,6 +97,7 @@ import {
   restartCancelledBackgroundWorkNote,
   stoppedDelegatedTasksNote,
 } from "./RestartBackgroundNote.ts";
+import * as WorkItems from "../personal/workItems/WorkItems.ts";
 
 export class ProviderTurnStartError extends Schema.TaggedError<ProviderTurnStartError>()(
   "ProviderTurnStartError",
@@ -1454,10 +1455,13 @@ export const layer: Layer.Layer<
         session.providerSession.capabilities.turns.supportsNativeGoals === true;
       const goalCommand = goalDriver && parseGoalCommand(providerMessage) !== null;
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
-      const userText =
+      const userText = yield* WorkItems.withTurnContext(
+        projection.thread.id,
+        slashCommand || goalCommand || isProviderCommand(providerMessage),
         run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
           ? messageText
-          : `${messageText}\n\n${outputInstructions(run.outputSchema)}`;
+          : `${messageText}\n\n${outputInstructions(run.outputSchema)}`,
+      );
       // The provider turn marks cancellation work delivered; restart continuations use their own text or resume natively.
       const noteContinuation = isRestartNoteContinuation(
         run,
