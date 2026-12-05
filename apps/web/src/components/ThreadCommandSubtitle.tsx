@@ -30,6 +30,7 @@ function WorkspaceIcon(props: { variant: ThreadCommandSubtitleVariant; isWorktre
   return <FolderIcon className={COMMAND_PALETTE_META_ICON_CLASS} aria-hidden />;
 }
 
+/** @public Upstream's command palette renders it; T3 Personal's palette rows don't. */
 export function ThreadCommandSubtitle(props: {
   project: ProjectFaviconProject | null;
   projectTitle: string | null;

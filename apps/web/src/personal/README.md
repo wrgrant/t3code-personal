@@ -20,6 +20,9 @@ The same rule holds outside the web app. `apps/server/src/personal/attentionOnly
 `dev-electron.mjs`) starts dev Electron as its own responsible process, so macOS grants it the
 microphone.
 
+An upstream export that only upstream's replaced UI calls keeps its code and gets a one-line
+`/** @public … */` tag, so Knip passes without deleting upstream code a sync would bring back.
+
 Tests for these features live beside them and are the ones `sync_upstream.py` runs. Upstream's own
 sidebar and palette tests assume upstream's behavior and are not part of the sync check.
 

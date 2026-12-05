@@ -45,7 +45,7 @@ export function isSettleWhenDoneArmed(threadKey: string): boolean {
   return threadKey in useSettleWhenDoneStore.getState().armed;
 }
 
-export function armSettleWhenDone(threadRef: ScopedThreadRef): void {
+function armSettleWhenDone(threadRef: ScopedThreadRef): void {
   const shell = readThreadShell(threadRef);
   const sawRun = shell !== null && isRunning(resolveSidebarRowStatus(shell));
   useSettleWhenDoneStore.setState((state) => ({

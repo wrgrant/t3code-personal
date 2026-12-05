@@ -1262,6 +1262,7 @@ export function ThreadRowLeadingStatus({
   );
 }
 
+/** @public Upstream's command palette renders it; T3 Personal's palette rows don't. */
 export function ThreadRowTrailingStatus({ thread }: { thread: SidebarThreadSummary }) {
   const gt = useGT();
   const m = useMessages();
