@@ -201,34 +201,33 @@ const make = Effect.gen(function* () {
 
 const SetArmedBody = Schema.Struct({ threadId: Schema.String, armed: Schema.Boolean });
 
-const listRoute = HttpRouter.add(
-  "GET",
-  SETTLE_WHEN_DONE_ROUTE,
-  Effect.gen(function* () {
-    yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
-    const threadIds = yield* (yield* SettleWhenDone).list;
-    return HttpServerResponse.jsonUnsafe({ threadIds });
-  }),
-);
+const listRoute = (settle: SettleWhenDone["Service"]) =>
+  HttpRouter.add(
+    "GET",
+    SETTLE_WHEN_DONE_ROUTE,
+    Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+      const threadIds = yield* settle.list;
+      return HttpServerResponse.jsonUnsafe({ threadIds });
+    }),
+  );
 
-const setRoute = HttpRouter.add(
-  "POST",
-  SETTLE_WHEN_DONE_ROUTE,
-  Effect.gen(function* () {
-    yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
-    const request = yield* HttpServerRequest.HttpServerRequest;
-    const body = yield* request.json.pipe(
-      Effect.flatMap(Schema.decodeUnknownEffect(SetArmedBody)),
-      Effect.option,
-    );
-    if (body._tag === "None") return HttpServerResponse.text("Bad Request", { status: 400 });
-    const armed = yield* (yield* SettleWhenDone).setArmed(
-      ThreadId.make(body.value.threadId),
-      body.value.armed,
-    );
-    return HttpServerResponse.jsonUnsafe({ armed });
-  }),
-);
+const setRoute = (settle: SettleWhenDone["Service"]) =>
+  HttpRouter.add(
+    "POST",
+    SETTLE_WHEN_DONE_ROUTE,
+    Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const body = yield* request.json.pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(SetArmedBody)),
+        Effect.option,
+      );
+      if (body._tag === "None") return HttpServerResponse.text("Bad Request", { status: 400 });
+      const armed = yield* settle.setArmed(ThreadId.make(body.value.threadId), body.value.armed);
+      return HttpServerResponse.jsonUnsafe({ armed });
+    }),
+  );
 
 const layerService = Layer.effect(
   SettleWhenDone,
@@ -240,4 +239,10 @@ const layerService = Layer.effect(
 ).pipe(Layer.provide(ProjectionStore.layer));
 
 /** The watcher and its routes; mounted beside the server's other raw routes. */
-export const layer = Layer.mergeAll(listRoute, setRoute).pipe(Layer.provideMerge(layerService));
+// The routes close over the service, so request handlers never require it from the server's context.
+export const layer = Layer.unwrap(
+  Effect.gen(function* () {
+    const settle = yield* SettleWhenDone;
+    return Layer.mergeAll(listRoute(settle), setRoute(settle));
+  }),
+).pipe(Layer.provide(layerService));
