@@ -73,7 +73,11 @@ export function ThreadToolsMenu(props: {
                 <span className="flex min-w-0 flex-col">
                   <span className="truncate">{server.name}</span>
                   <span className="truncate text-muted-foreground text-xs">
-                    {server.optIn ? gt`Opt-in · ${{ summary: server.summary }}` : server.summary}
+                    {server.optIn
+                      ? server.summary
+                        ? gt`Opt-in · ${{ summary: server.summary }}`
+                        : gt`Opt-in`
+                      : server.summary}
                   </span>
                 </span>
               </MenuCheckboxItem>

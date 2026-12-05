@@ -85,6 +85,7 @@ describe("thread tools", () => {
       ],
     );
     assert.strictEqual(rows[1]!.summary, "claude.ai Gmail · Claude");
+    assert.strictEqual(rows[2]!.summary, "Claude, Codex");
   });
 
   it("learns servers and their tools from Claude's init frame", () => {

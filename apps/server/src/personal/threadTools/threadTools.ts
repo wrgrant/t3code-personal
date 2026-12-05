@@ -125,7 +125,10 @@ export function nativeServerRows(
       const label = names.claude ?? names.codex ?? id;
       return {
         name: id,
-        summary: from.length === 0 ? label : `${label} · ${from}`,
+        // The id already reads as the name unless the provider's name differs, as connectors do.
+        summary: [serverId(label) === id && label.toLowerCase() === id ? "" : label, from]
+          .filter((part) => part.length > 0)
+          .join(" · "),
         definedBy: "settings",
         settingsEnabled: defaultOn(profile, id),
         enabled: serverOn(profile, overrides, id),
