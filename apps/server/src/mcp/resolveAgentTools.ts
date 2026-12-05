@@ -14,6 +14,10 @@ import { applyThreadToolOverrides, isSkillDisabled } from "@t3tools/shared/agent
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 
 import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpSession";
+import {
+  withNativeServerRows,
+  withThreadNativeBlocks,
+} from "../personal/threadTools/threadTools.ts";
 
 /**
  * A thread's tools from secret-materialized settings: project overrides, then
@@ -33,7 +37,7 @@ export function resolveAgentTools(
     .filter(([, server]) => server.enabled)
     .map(([name, server]) => ({ name, transport: server.transport }))
     .toSorted((left, right) => left.name.localeCompare(right.name));
-  return agentTools(servers, effective.disabledSkills);
+  return withThreadNativeBlocks(agentTools(servers, effective.disabledSkills), threadOverrides);
 }
 
 export function agentTools(
@@ -101,7 +105,7 @@ export function listAgentTools(input: {
     }
   }
   return {
-    mcpServers,
+    mcpServers: withNativeServerRows(mcpServers, input.overrides),
     skills: [...skills.values()]
       .map((skill): AgentToolsSkill => ({
         ...skill,

@@ -44,6 +44,11 @@ export interface McpProviderSessionTools {
    * secret. Adapters compare it to decide when a live process is stale.
    */
   readonly fingerprint: string;
+  /** Fork (apps/server/src/personal/threadTools): the provider's own servers and tools turned off. */
+  readonly nativeBlocks?: {
+    readonly claudeDeny: ReadonlyArray<string>;
+    readonly codexConfig: Readonly<Record<string, false | ReadonlyArray<string>>>;
+  };
 }
 
 export const EMPTY_MCP_PROVIDER_SESSION_TOOLS: McpProviderSessionTools = {

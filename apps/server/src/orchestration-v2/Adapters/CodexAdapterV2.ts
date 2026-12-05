@@ -183,6 +183,7 @@ import {
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { buildWorkspaceInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import { codexNativeBlockConfig } from "../../personal/threadTools/providerHooks.ts";
 
 const CODEX_PROVIDER = ProviderDriverKind.make("codex");
 const CODEX_CAPACITY_MAX_RETRIES = 5;
@@ -1835,6 +1836,7 @@ function codexThreadRuntimeParams(input: {
           }),
       // Thread config is Codex's session-flags layer, which its skill rules
       // read alongside the user's config.toml; a later name rule wins.
+      ...codexNativeBlockConfig(tools, input.stdioMcpServers),
       ...(tools.disabledSkills.length === 0
         ? {}
         : {

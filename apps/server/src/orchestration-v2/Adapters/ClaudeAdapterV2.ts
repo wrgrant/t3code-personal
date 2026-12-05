@@ -73,6 +73,10 @@ import {
   type SDKResultMessage,
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
+import {
+  recordClaudeInit,
+  withClaudeNativeBlocks,
+} from "../../personal/threadTools/providerHooks.ts";
 import type {
   AskUserQuestionInput,
   WebSearchOutput,
@@ -3045,7 +3049,7 @@ export function claudeMcpQueryOverrides(input: {
     : [CLAUDE_T3_MCP_TOOL_WILDCARD];
   // The user's servers are not pre-approved: full access already skips the
   // prompt, so an allow rule would only bypass the modes that ask to approve.
-  return {
+  const overrides: ReturnType<typeof claudeMcpQueryOverrides> = {
     allowedTools: Array.from(new Set([...(input.allowedTools ?? []), ...mcpAllowedTools])),
     mcpServers: {
       ...claudeUserMcpServers(tools.servers),
@@ -3071,6 +3075,7 @@ export function claudeMcpQueryOverrides(input: {
           },
         }),
   };
+  return withClaudeNativeBlocks(overrides, tools);
 }
 
 function claudeUserMcpServers(
@@ -15311,6 +15316,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     }
                   }
                   if (message.type === "system" && message.subtype === "init") {
+                    recordClaudeInit(message.mcp_servers, message.tools);
                     for (const server of message.mcp_servers ?? []) {
                       if (server.status === "connected") {
                         announcedMcpSignIns.delete(
