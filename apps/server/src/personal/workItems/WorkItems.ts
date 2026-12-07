@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 import {
   CommandId,
   MessageId,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2Notification,
   OrchestratorMcpFailure,
   ThreadId,
@@ -20,7 +21,8 @@ import * as Schema from "effect/Schema";
 import * as ServerConfig from "../../config.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { forkParked } from "../../serverActivation.ts";
-import { formatTurnBlock, formatWakeDigest } from "./format.ts";
+import { applyItemSignal, itemEventOf, itemSignalOf } from "./eventRules.ts";
+import { formatTurnBlock, formatWakeDigest, formatWakeLine } from "./format.ts";
 import * as Rules from "./rules.ts";
 import {
   isOpenStatus,
@@ -86,6 +88,7 @@ const currentItem = (store: WorkItemStore, threadId: string, ref: WorkItemWakeRe
       : undefined;
   }
   if (item.ownerThreadId !== threadId || !isOpenStatus(item.status)) return;
+  if (itemEventOf(reason) !== undefined) return item;
   if (reason.kind === "assigned") return item.requester === reason.from ? item : undefined;
   return item.wakeAt === null && item.wakeVersion === (reason.wakeVersion ?? 0) ? item : undefined;
 };
@@ -98,13 +101,17 @@ const renderWake = (
   const live = new Map<string, { item: WorkItem; ref: WorkItemWakeRef }>();
   for (const ref of items) {
     const item = currentItem(store, threadId, ref);
-    if (item !== undefined) live.set(`${ref.itemId}:${ref.reason.kind}`, { item, ref });
+    // Repeats of one event, such as two worker runs ending, collapse into one line.
+    const source = ref.reason.kind === "assigned" ? ref.reason.from : "";
+    if (item !== undefined) live.set(`${ref.itemId}:${ref.reason.kind}:${source}`, { item, ref });
   }
   if (live.size === 0) return;
   const entries = [...live.values()];
-  const summary = live.size === 1 ? "Work item update" : `${live.size} work item updates`;
+  const wakes = entries.map(({ item, ref }) => ({ item, reason: ref.reason }));
+  // The thread shows the summary as one quiet row: the item and what happened to it.
+  const summary = live.size === 1 ? formatWakeLine(wakes[0]!) : `${live.size} work item updates`;
   return {
-    text: formatWakeDigest(entries.map(({ item, ref }) => ({ item, reason: ref.reason }))),
+    text: formatWakeDigest(wakes),
     notification: {
       source: { kind: "work_item", items: entries.map(({ ref }) => ref) },
       outcome: "updated",
@@ -262,6 +269,19 @@ export const runDueWakes = Effect.gen(function* () {
     }
   });
   yield* sendQueuedWakes(store);
+});
+
+/**
+ * Notes the items an outside event touches and queues their owners' wakes; the next wake check
+ * sends them. A no-op before the store opens.
+ */
+export const applyEvent = Effect.fn("WorkItems.applyEvent")(function* (
+  event: OrchestrationV2DomainEvent,
+) {
+  const store = current;
+  const signal = itemSignalOf(event);
+  if (store === undefined || signal === undefined) return [];
+  return applyItemSignal(store, signal, yield* Clock.currentTimeMillis);
 });
 
 export const getDecisionItem = Effect.fn("WorkItems.getDecisionItem")(function* (

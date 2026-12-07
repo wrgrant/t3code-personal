@@ -1,5 +1,6 @@
 import type { WorkItemWakeReason } from "@t3tools/contracts";
 
+import { EVENT_HINT, EVENT_LABEL, itemEventOf } from "./eventRules.ts";
 import type { WorkItem } from "./WorkItemStore.ts";
 
 const linkParts = (item: WorkItem): string[] => [
@@ -43,18 +44,31 @@ export const formatTurnBlock = (input: {
   return `<state-of-play>\n${lines.join("\n")}\n</state-of-play>`;
 };
 
-export const formatWakeDigest = (
-  wakes: ReadonlyArray<{
-    readonly item: WorkItem;
-    readonly reason: WorkItemWakeReason;
-  }>,
-): string => {
-  const lines = wakes.map(({ item, reason }) => {
-    const title = item.title.replace(/\s+/gu, " ");
-    const shortTitle = title.length > 60 ? `${title.slice(0, 59)}…` : title;
-    const label = reason.kind === "done" ? "Done" : reason.kind === "due" ? "Due" : "Assigned";
-    const ref = reason.kind === "done" ? item.id : item.ref;
-    return `- ${label} ${ref} ${shortTitle}`;
-  });
-  return ["Work item updates. Use item_list for details.", ...lines].join("\n");
+type Wake = { readonly item: WorkItem; readonly reason: WorkItemWakeReason };
+
+/** `Assigned W2 Ship the login fix`, `Worker finished W3 …`: the event, the item, its title. */
+export const formatWakeLine = ({ item, reason }: Wake): string => {
+  const title = item.title.replace(/\s+/gu, " ");
+  const shortTitle = title.length > 60 ? `${title.slice(0, 59)}…` : title;
+  const event = itemEventOf(reason);
+  const label =
+    event !== undefined
+      ? EVENT_LABEL[event]
+      : reason.kind === "done"
+        ? "Done"
+        : reason.kind === "due"
+          ? "Due"
+          : "Assigned";
+  const ref = reason.kind === "done" ? item.id : item.ref;
+  return `${label} ${ref} ${shortTitle}`;
+};
+
+/** One event wakes with one line; anything more gets a short digest. */
+export const formatWakeDigest = (wakes: ReadonlyArray<Wake>): string => {
+  const event = wakes.length === 1 ? itemEventOf(wakes[0]!.reason) : undefined;
+  if (event !== undefined) return `${formatWakeLine(wakes[0]!)}. ${EVENT_HINT[event]}`;
+  return [
+    "Work item updates. Use item_list for details.",
+    ...wakes.map((wake) => `- ${formatWakeLine(wake)}`),
+  ].join("\n");
 };

@@ -1,6 +1,6 @@
 // @effect-diagnostics processEnvInEffect:off -- the test sets the hook command the server reads.
 import { assert, describe, it } from "@effect/vitest";
-import { RunId, ThreadId } from "@t3tools/contracts";
+import { type OrchestrationV2DomainEvent, RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { TestClock } from "effect/testing";
@@ -16,6 +16,7 @@ interface Sent {
   readonly threadId: string;
   readonly text: string;
   readonly commandId: string;
+  readonly summary?: string | undefined;
 }
 
 const withStore = <A, E, R>(
@@ -37,7 +38,12 @@ const withStore = <A, E, R>(
         ),
       sendToThread: (input) =>
         Effect.sync(() => {
-          sent.push({ threadId: input.threadId, text: input.text, commandId: input.commandId });
+          sent.push({
+            threadId: input.threadId,
+            text: input.text,
+            commandId: input.commandId,
+            summary: input.notification?.summary,
+          });
           return {} as never;
         }),
     });
@@ -286,4 +292,90 @@ describe("WorkItems", () => {
       }),
     ),
   );
+
+  describe("events", () => {
+    const workerRun = (runId: string, status = "completed") =>
+      ({
+        type: "run.updated",
+        threadId: "worker",
+        payload: { id: runId, threadId: "worker", status, startedAt: "2026-12-07T20:00:00Z" },
+      }) as unknown as OrchestrationV2DomainEvent;
+
+    const addWorked = WorkItems.addItem("david", {
+      title: "Ship the login fix",
+      links: { workerThreadId: "worker" },
+    });
+
+    it.effect("a finished worker wakes the owner with one line and a quiet row", () =>
+      withStore((store, sent) =>
+        Effect.gen(function* () {
+          yield* addWorked;
+          yield* WorkItems.applyEvent(workerRun("run-1"));
+          yield* WorkItems.runDueWakes;
+          assert.lengthOf(sent, 1);
+          assert.strictEqual(sent[0]!.threadId, "david");
+          assert.strictEqual(
+            sent[0]!.text,
+            "Worker finished W1 Ship the login fix. Verify the work, then close or update the item.",
+          );
+          assert.strictEqual(sent[0]!.summary, "Worker finished W1 Ship the login fix");
+          assert.include(store.list("david")[0]!.note, "worker finished");
+          // The same run again changes nothing.
+          yield* WorkItems.applyEvent(workerRun("run-1"));
+          yield* WorkItems.runDueWakes;
+          assert.lengthOf(sent, 1);
+        }),
+      ),
+    );
+
+    it.effect("does not wake for an item closed before the wake went out", () =>
+      withStore((store, sent, held) =>
+        Effect.gen(function* () {
+          yield* addWorked;
+          held.add("david");
+          yield* WorkItems.applyEvent(workerRun("run-1"));
+          yield* WorkItems.runDueWakes;
+          yield* WorkItems.updateItem("david", "W1", { status: "done" });
+          held.delete("david");
+          yield* WorkItems.runDueWakes;
+          assert.lengthOf(sent, 0);
+          assert.deepStrictEqual(store.queuedWakes(), []);
+        }),
+      ),
+    );
+
+    it.effect("coalesces worker runs that end while the owner is busy", () =>
+      withStore((_store, sent, held) =>
+        Effect.gen(function* () {
+          yield* addWorked;
+          held.add("david");
+          yield* WorkItems.applyEvent(workerRun("run-1"));
+          yield* WorkItems.applyEvent(workerRun("run-2", "failed"));
+          yield* WorkItems.runDueWakes;
+          held.delete("david");
+          yield* WorkItems.runDueWakes;
+          assert.lengthOf(sent, 1);
+          assert.include(sent[0]!.text, "- Worker finished W1 Ship the login fix");
+          assert.include(sent[0]!.text, "- Worker failed W1 Ship the login fix");
+          assert.strictEqual(sent[0]!.summary, "2 work item updates");
+        }),
+      ),
+    );
+
+    it.effect("ignores events it does not follow", () =>
+      withStore((store, sent) =>
+        Effect.gen(function* () {
+          yield* addWorked;
+          yield* WorkItems.applyEvent(workerRun("run-1", "running"));
+          yield* WorkItems.applyEvent({
+            type: "thread.settled",
+            threadId: "worker",
+          } as unknown as OrchestrationV2DomainEvent);
+          yield* WorkItems.runDueWakes;
+          assert.lengthOf(sent, 0);
+          assert.strictEqual(store.list("david")[0]!.note, null);
+        }),
+      ),
+    );
+  });
 });

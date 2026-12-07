@@ -120,6 +120,12 @@ CREATE TABLE IF NOT EXISTS thread_marks (
   thread_id TEXT PRIMARY KEY,
   last_block_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS item_signals (
+  item_id TEXT NOT NULL,
+  signal TEXT NOT NULL,
+  value TEXT NOT NULL,
+  PRIMARY KEY (item_id, signal)
+);
 `;
 
 const REF_PATTERN = /^w(\d+)$/iu;
@@ -373,6 +379,23 @@ export class WorkItemStore {
     this.#db
       .prepare("DELETE FROM wake_outbox WHERE key IN (SELECT value FROM json_each(?))")
       .run(JSON.stringify(keys));
+  }
+
+  /** The last value an outside signal (a worker run, a PR's state) had for an item. */
+  signal(itemId: string, signal: string): string | undefined {
+    const row = this.#db
+      .prepare("SELECT value FROM item_signals WHERE item_id = ? AND signal = ?")
+      .get(itemId, signal) as { value: string } | undefined;
+    return row?.value;
+  }
+
+  setSignal(itemId: string, signal: string, value: string): void {
+    this.#db
+      .prepare(
+        `INSERT INTO item_signals (item_id, signal, value) VALUES (?, ?, ?)
+         ON CONFLICT (item_id, signal) DO UPDATE SET value = excluded.value`,
+      )
+      .run(itemId, signal, value);
   }
 
   /**

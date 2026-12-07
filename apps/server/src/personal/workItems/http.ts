@@ -4,6 +4,7 @@ import * as Layer from "effect/Layer";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import { authenticateRawRouteWithScope } from "../../http.ts";
+import * as WorkItemEvents from "./events.ts";
 import * as Rules from "./rules.ts";
 import * as WorkItems from "./WorkItems.ts";
 
@@ -65,4 +66,5 @@ const updateRoute = HttpRouter.add(
   }),
 );
 
-export const layer = Layer.mergeAll(listRoute, updateRoute);
+/** The routes, and the event watcher that keeps items current (`events.ts`). */
+export const layer = Layer.mergeAll(listRoute, updateRoute, WorkItemEvents.layer);

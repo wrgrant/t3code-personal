@@ -66,6 +66,19 @@ thread, a `done` wakes the thread that requested it, and `wakeAt` wakes the owne
 time. The outbox survives restarts. Wakes accumulate while a thread is busy. When it becomes
 available, one digest gives it the current assignments, deadlines and requester completions.
 
+Items also follow events. When a run of an item's `workerThreadId` thread completes, fails or is
+interrupted, an item in `worker on it` gets a note line ("worker finished 14:02") and its owner
+wakes to verify and close it. When T3 syncs the pull request an item's `prUrl` names (its own
+pull request watch or projection sync; nothing polls the host for this), a merge notes the item and
+wakes the owner to close it, and checks that start failing set the item to `blocked`, note it and
+wake the owner. An event that changes nothing wakes no one: a run already seen, a thread working
+its own item, an item not in `worker on it` (for runs), a closed item, or one already blocked. These
+wakes join the same outbox and coalescing as the others. One event wakes with one line
+("Worker finished W3 Ship the login fix. Verify the work, then close or update the item."), and
+every wake's notification summary names the item and the event, so the owner thread shows it as
+one quiet row rather than a message bubble. The contract's wake reasons have no event kind, so an
+event rides as an assignment from `event:<kind>` (`eventRules.ts`).
+
 Use `t3_request_decision` in the owning thread with an item ref or ID, a question, a
 recommendation and optional choices. The card stays open through later turns and restarts. The
 answer queues a follow-up and closes the same item revision. Dismissing the card leaves the item open.
@@ -75,7 +88,8 @@ Items live in `<stateDir>/personal-work-items.sqlite` (WAL, busy timeout), never
 
 - `server.ts` adds `WorkItems.layer` to `layerRuntimeCoreDependenciesBase`, which opens the store
   and checks for wakes every 5 s, and `WorkItemsHttp.layer` to the routes (`/api/personal/work-items`,
-  which the strip calls).
+  which the strip calls). That layer also starts `events.ts`, which follows the orchestrator's
+  `run.updated` and `thread.pull-request-link-updated` events.
 - `mcp/McpHttpServer.ts` registers `WorkItemsToolkit` beside `layerTools`, so upstream's
   agent-context budget still measures only upstream's tools.
 - `orchestration-v2/ProviderTurnStartService.ts` wraps `userText` in `WorkItems.withTurnContext`.
@@ -154,8 +168,3 @@ prints the connection kind (`dpop-access-token`), checks that the work items str
 pill appear, saves a screenshot, and stops everything. Extend its checks when a new feature calls a
 fork route. It launches Electron directly: `dev-electron.mjs` would take over `t3code-dev://`
 links from the live window.
-
-## Wish list
-
-- Work items from events: update an item when its worker thread finishes or its PR merges or
-  fails checks, and wake the owner only when a decision is needed. Show a wake as one quiet row.
