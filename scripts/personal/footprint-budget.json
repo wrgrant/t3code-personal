@@ -98,7 +98,7 @@
     "apps/web/src/components/ComposerPromptEditorTiptap.tsx": 2,
     "apps/web/src/components/Sidebar.logic.ts": 2,
     "apps/web/src/routes/__root.tsx": 2,
-    "knip.jsonc": 2,
+    "knip.jsonc": 3,
     ".vite-hooks/pre-commit": 1,
     "apps/server/src/orchestration-v2/testkit/OrchestratorScenario.ts": 1,
     "apps/web/src/components/chat/TimelineWorkEntryRow.logic.ts": 1,
