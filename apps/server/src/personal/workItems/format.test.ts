@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { formatTurnBlock, formatWake } from "./format.ts";
+import { formatTurnBlock, formatWakeDigest } from "./format.ts";
 import type { WorkItem } from "./WorkItemStore.ts";
 
 const item = (overrides: Partial<WorkItem>): WorkItem => ({
@@ -13,6 +13,7 @@ const item = (overrides: Partial<WorkItem>): WorkItem => ({
   links: {},
   note: null,
   wakeAt: null,
+  wakeVersion: 0,
   createdAt: 0,
   updatedAt: 0,
   ...overrides,
@@ -56,15 +57,14 @@ describe("formatTurnBlock", () => {
   });
 });
 
-describe("formatWake", () => {
-  it("names the item and why the thread woke", () => {
-    const wake = formatWake(item({ note: "Ask about rollout" }), { kind: "due" });
-    assert.include(wake, "W1 is due");
-    assert.include(wake, "Note: Ask about rollout");
-    assert.include(wake, "Item id: wi_1");
-    assert.include(
-      formatWake(item({}), { kind: "done", ownerThreadId: "worker" }),
-      "W1 you requested from thread worker is done",
-    );
+describe("formatWakeDigest", () => {
+  it("names items and why the thread woke", () => {
+    const digest = formatWakeDigest([
+      { item: item({ note: "Ask about rollout" }), reason: { kind: "due" } },
+      { item: item({}), reason: { kind: "done", ownerThreadId: "worker" } },
+    ]);
+    assert.include(digest, "Due W1 Login fix");
+    assert.include(digest, "Done wi_1 Login fix");
+    assert.notInclude(digest, "Ask about rollout");
   });
 });

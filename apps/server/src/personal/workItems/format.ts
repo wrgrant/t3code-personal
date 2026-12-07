@@ -1,3 +1,5 @@
+import type { WorkItemWakeReason } from "@t3tools/contracts";
+
 import type { WorkItem } from "./WorkItemStore.ts";
 
 const linkParts = (item: WorkItem): string[] => [
@@ -41,24 +43,18 @@ export const formatTurnBlock = (input: {
   return `<state-of-play>\n${lines.join("\n")}\n</state-of-play>`;
 };
 
-const details = (item: WorkItem): string =>
-  [formatItemLine(item), ...(item.note ? [`Note: ${item.note}`] : []), `Item id: ${item.id}`].join(
-    "\n",
-  );
-
-export type WakeReason =
-  | { readonly kind: "assigned"; readonly from: string }
-  | { readonly kind: "due" }
-  | { readonly kind: "done"; readonly ownerThreadId: string };
-
-/** The message a woken thread receives. */
-export const formatWake = (item: WorkItem, reason: WakeReason): string => {
-  switch (reason.kind) {
-    case "assigned":
-      return `[work item] ${reason.from === "william" ? "William" : reason.from} assigned you ${item.ref}. It is on your list; mark it done with item_update when finished, and the requester is told.\n${details(item)}`;
-    case "due":
-      return `[work item] ${item.ref} is due for a check.\n${details(item)}`;
-    case "done":
-      return `[work item] ${item.ref} you requested from thread ${reason.ownerThreadId} is done.\n${details(item)}`;
-  }
+export const formatWakeDigest = (
+  wakes: ReadonlyArray<{
+    readonly item: WorkItem;
+    readonly reason: WorkItemWakeReason;
+  }>,
+): string => {
+  const lines = wakes.map(({ item, reason }) => {
+    const title = item.title.replace(/\s+/gu, " ");
+    const shortTitle = title.length > 60 ? `${title.slice(0, 59)}…` : title;
+    const label = reason.kind === "done" ? "Done" : reason.kind === "due" ? "Due" : "Assigned";
+    const ref = reason.kind === "done" ? item.id : item.ref;
+    return `- ${label} ${ref} ${shortTitle}`;
+  });
+  return ["Work item updates. Use item_list for details.", ...lines].join("\n");
 };

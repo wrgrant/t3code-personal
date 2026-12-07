@@ -17,6 +17,7 @@ import {
 } from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadIssueKeysEqual } from "@t3tools/contracts";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
+import * as WorkItems from "../personal/workItems/WorkItems.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import {
   normalizeThreadPullRequestKey,
@@ -2758,37 +2759,52 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : projection.runs.find(
               (run) => run.id === options.queuedRunId && run.status === "queued",
             );
-      while (
-        storedQueuedRun !== undefined &&
-        isStalePullRequestWatchWake(projection, storedQueuedRun)
-      ) {
-        yield* writeSystemEvents(
-          queuedRunCancellationEvents(projection, storedQueuedRun, yield* DateTime.now),
-        );
-        projection = yield* readCommandProjection(threadId, recentRuns);
-        storedQueuedRun = nextQueuedRun(projection);
-      }
-      // A wake that outlived some of its pull requests tells only the current ones.
-      const currentWake =
-        storedQueuedRun === undefined
-          ? undefined
-          : currentPullRequestWatchWake(projection, storedQueuedRun);
-      if (storedQueuedRun !== undefined && currentWake !== undefined) {
-        const now = yield* DateTime.now;
-        yield* writeSystemEvents([
-          {
-            type: "message.updated",
-            threadId,
-            runId: storedQueuedRun.id,
-            ...(storedQueuedRun.rootNodeId === null ? {} : { nodeId: storedQueuedRun.rootNodeId }),
-            providerInstanceId: storedQueuedRun.providerInstanceId,
-            occurredAt: now,
-            payload: { ...currentWake, updatedAt: now },
-          },
-        ]);
-        const runId = storedQueuedRun.id;
-        projection = yield* readCommandProjection(threadId, recentRuns);
-        storedQueuedRun = projection.runs.find((run) => run.id === runId);
+      while (storedQueuedRun !== undefined) {
+        const messageId = storedQueuedRun.userMessageId;
+        const message = projection.messages.find((candidate) => candidate.id === messageId);
+        const source = message?.notification?.source;
+        const itemWake =
+          source?.kind === "work_item" ? WorkItems.refreshWake(threadId, source.items) : undefined;
+        if (
+          (source?.kind === "work_item" && itemWake === undefined) ||
+          isStalePullRequestWatchWake(projection, storedQueuedRun)
+        ) {
+          yield* writeSystemEvents(
+            queuedRunCancellationEvents(projection, storedQueuedRun, yield* DateTime.now),
+          );
+          projection = yield* readCommandProjection(threadId, recentRuns);
+          storedQueuedRun = nextQueuedRun(projection);
+          continue;
+        }
+
+        const currentWake =
+          itemWake !== undefined && message !== undefined
+            ? itemWake.text === message.text &&
+              itemWake.notification.source.items.length ===
+                (source?.kind === "work_item" ? source.items.length : 0)
+              ? undefined
+              : { ...message, ...itemWake }
+            : currentPullRequestWatchWake(projection, storedQueuedRun);
+        if (currentWake !== undefined) {
+          const now = yield* DateTime.now;
+          yield* writeSystemEvents([
+            {
+              type: "message.updated",
+              threadId,
+              runId: storedQueuedRun.id,
+              ...(storedQueuedRun.rootNodeId === null
+                ? {}
+                : { nodeId: storedQueuedRun.rootNodeId }),
+              providerInstanceId: storedQueuedRun.providerInstanceId,
+              occurredAt: now,
+              payload: { ...currentWake, updatedAt: now },
+            },
+          ]);
+          const runId = storedQueuedRun.id;
+          projection = yield* readCommandProjection(threadId, recentRuns);
+          storedQueuedRun = projection.runs.find((run) => run.id === runId);
+        }
+        break;
       }
       if (storedQueuedRun === undefined) {
         return;
@@ -7920,6 +7936,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
         return;
       }
+    }
+    const itemWakeSource = command.notification?.source;
+    if (itemWakeSource?.kind === "work_item") {
+      const wake = WorkItems.refreshWake(command.threadId, itemWakeSource.items);
+      if (wake === undefined) return;
+      command = { ...command, ...wake };
     }
     if (yield* isStaleQuestionWake(projection, command.messageId, command.notification)) {
       yield* emit(
@@ -17983,6 +18005,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           planned.events.length > 0 ||
           // A pending restart may already have a stop marker from another command.
           pendingRestartStop !== undefined ||
+          (command.type === "message.dispatch" &&
+            command.notification?.source.kind === "work_item") ||
           isUnobservedAcknowledgement(command) ||
           command.type === "thread.background-work.settle" ||
           // A stale visit changes no read state.

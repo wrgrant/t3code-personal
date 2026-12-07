@@ -1577,6 +1577,19 @@ const MonitorPullRequestStamp = Schema.Struct({
   section: Schema.optional(PullRequestWakeSection),
 });
 
+export const WorkItemWakeReason = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("assigned"), from: TrimmedNonEmptyString }),
+  Schema.Struct({ kind: Schema.Literal("due"), wakeVersion: Schema.optional(NonNegativeInt) }),
+  Schema.Struct({ kind: Schema.Literal("done"), ownerThreadId: TrimmedNonEmptyString }),
+]);
+export type WorkItemWakeReason = typeof WorkItemWakeReason.Type;
+
+export const WorkItemWakeRef = Schema.Struct({
+  itemId: TrimmedNonEmptyString,
+  reason: WorkItemWakeReason,
+});
+export type WorkItemWakeRef = typeof WorkItemWakeRef.Type;
+
 /** Encode legacy background_command/background_task shapes first so older clients accept command/subagent sources. */
 export const OrchestrationV2NotificationSource = kindUnionWithFallback(
   [
@@ -1614,6 +1627,7 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
     }),
     Schema.Struct({ kind: Schema.Literal("background_task") }),
     Schema.Struct({ kind: Schema.Literal("system") }),
+    Schema.Struct({ kind: Schema.Literal("work_item"), items: Schema.Array(WorkItemWakeRef) }),
   ],
   (kind) => Schema.Struct({ kind }),
   () => ({ kind: "background_task" }),

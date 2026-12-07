@@ -1,6 +1,6 @@
 // @effect-diagnostics processEnvInEffect:off -- the test sets the hook command the server reads.
 import { assert, describe, it } from "@effect/vitest";
-import { ThreadId } from "@t3tools/contracts";
+import { RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { TestClock } from "effect/testing";
@@ -10,6 +10,7 @@ import * as ThreadManagement from "../../orchestration-v2/ThreadManagementServic
 import * as Rules from "./rules.ts";
 import * as WorkItems from "./WorkItems.ts";
 import { WorkItemStore } from "./WorkItemStore.ts";
+import { wakeBurst } from "./wakeBurst.test-fixture.ts";
 
 interface Sent {
   readonly threadId: string;
@@ -18,22 +19,29 @@ interface Sent {
 }
 
 const withStore = <A, E, R>(
-  effect: (store: WorkItemStore, sent: Sent[]) => Effect.Effect<A, E, R>,
+  effect: (store: WorkItemStore, sent: Sent[], held: Set<string>) => Effect.Effect<A, E, R>,
 ) =>
   Effect.gen(function* () {
     const store = new WorkItemStore(":memory:");
     const sent: Sent[] = [];
+    const held = new Set<string>();
     WorkItems.setStoreForTests(store);
     const threads = Layer.mock(ThreadManagement.ThreadManagementService)({
       getThreadShell: (threadId) =>
-        Effect.succeed(threadId === "gone" ? null : liveThreadShell(threadId)),
+        Effect.succeed(
+          threadId === "gone"
+            ? null
+            : liveThreadShell(threadId, {
+                activeRunId: held.has(threadId) ? RunId.make("run:held") : null,
+              }),
+        ),
       sendToThread: (input) =>
         Effect.sync(() => {
           sent.push({ threadId: input.threadId, text: input.text, commandId: input.commandId });
           return {} as never;
         }),
     });
-    return yield* effect(store, sent).pipe(
+    return yield* effect(store, sent, held).pipe(
       Effect.provide(threads),
       Effect.ensuring(Effect.sync(() => WorkItems.setStoreForTests(undefined))),
     );
@@ -49,21 +57,80 @@ describe("WorkItems", () => {
         });
         assert.strictEqual(item.requester, "david");
         assert.strictEqual(item.ownerThreadId, "worker");
+        yield* WorkItems.runDueWakes;
         assert.deepStrictEqual(
           sent.map((s) => s.threadId),
           ["worker"],
         );
-        assert.include(sent[0]!.text, "david assigned you W1");
+        assert.include(sent[0]!.text, "Assigned W1 Research pricing");
 
         yield* WorkItems.updateItem("worker", "W1", { status: "blocked" });
         assert.strictEqual(sent.length, 1);
         yield* WorkItems.updateItem("worker", "W1", { status: "done" });
+        yield* WorkItems.runDueWakes;
         assert.deepStrictEqual(
           sent.map((s) => s.threadId),
           ["worker", "david"],
         );
-        assert.include(sent[1]!.text, "W1 you requested from thread worker is done");
+        assert.include(sent[1]!.text, `Done ${item.id} Research pricing`);
         assert.strictEqual(store.list("worker").length, 0);
+      }),
+    ),
+  );
+
+  it.effect("replays the W35–W67 backlog as one compact digest when the thread becomes free", () =>
+    withStore((store, sent, held) =>
+      Effect.gen(function* () {
+        const thread = "elm";
+        held.add(thread);
+        const actions: Array<{ at: number; run: () => void }> = [];
+        const completions = new Set([42, 49, 53, 56, 60, 61, 62, 63, 65]);
+        for (const [seq, createdAt, updatedAt, status, title] of wakeBurst) {
+          const completion = completions.has(seq);
+          let itemId: string;
+          actions.push({
+            at: createdAt,
+            run: () => {
+              const added = Rules.addItem(
+                store,
+                {
+                  ownerThreadId: completion ? "birch" : thread,
+                  requester: completion ? thread : "william",
+                  title,
+                  wakeOwner: !completion,
+                },
+                createdAt,
+              );
+              if (!added.ok) throw new Error(added.message);
+              itemId = added.value.id;
+            },
+          });
+          actions.push({
+            at: updatedAt,
+            run: () => {
+              const updated = Rules.updateItem(store, undefined, itemId, { status }, updatedAt);
+              if (!updated.ok) throw new Error(updated.message);
+            },
+          });
+        }
+        for (const action of actions.toSorted((a, b) => a.at - b.at)) {
+          yield* TestClock.setTime(action.at);
+          action.run();
+          yield* WorkItems.runDueWakes;
+        }
+        assert.deepStrictEqual(sent, []);
+        held.delete(thread);
+        yield* WorkItems.runDueWakes;
+        yield* WorkItems.runDueWakes;
+
+        assert.lengthOf(sent, 1);
+        const digest = sent[0]!.text;
+        assert.isBelow(digest.length, 1_200);
+        assert.notInclude(digest, "Paint the gate");
+        assert.notInclude(digest, "Patch the sill");
+        assert.include(digest, "Prime the door");
+        assert.include(digest, "Pick the edging");
+        assert.deepStrictEqual(store.queuedWakes(), []);
       }),
     ),
   );
@@ -92,19 +159,36 @@ describe("WorkItems", () => {
     ),
   );
 
-  it.effect("wakes the owner when wakeAt comes, once, with the item", () =>
-    withStore((store, sent) =>
+  it.effect("only wakes the current owner at the current deadline", () =>
+    withStore((store, sent, held) =>
       Effect.gen(function* () {
-        yield* WorkItems.addItem("david", { title: "Check deploy", wakeAt: 60_000 });
+        const item = yield* WorkItems.addItem("elm", { title: "Check deploy", wakeAt: 60_000 });
+        store.enqueueWake(
+          {
+            key: "former-assignment",
+            threadId: "birch",
+            itemId: item.id,
+            reason: JSON.stringify({ kind: "assigned", from: "william" }),
+          },
+          0,
+        );
+        held.add("elm");
+        yield* WorkItems.runDueWakes;
+        assert.strictEqual(sent.length, 0);
+        yield* TestClock.adjust("1 minute");
+        yield* WorkItems.runDueWakes;
+        assert.strictEqual(sent.length, 0);
+        yield* WorkItems.updateItem("elm", item.id, { wakeAt: 120_000 });
+        held.delete("elm");
         yield* WorkItems.runDueWakes;
         assert.strictEqual(sent.length, 0);
         yield* TestClock.adjust("1 minute");
         yield* WorkItems.runDueWakes;
         yield* WorkItems.runDueWakes;
         assert.strictEqual(sent.length, 1);
-        assert.strictEqual(sent[0]!.threadId, "david");
-        assert.include(sent[0]!.text, "W1 is due");
-        assert.strictEqual(store.list("david")[0]!.wakeAt, null);
+        assert.strictEqual(sent[0]!.threadId, "elm");
+        assert.include(sent[0]!.text, "Due W1 Check deploy");
+        assert.strictEqual(store.list("elm")[0]!.wakeAt, null);
       }),
     ),
   );
@@ -142,7 +226,7 @@ describe("WorkItems", () => {
         yield* WorkItems.runDueWakes;
         yield* WorkItems.runDueWakes;
         assert.strictEqual(sent.length, 1);
-        assert.include(sent[0]!.text, "William assigned you W1");
+        assert.include(sent[0]!.text, "Assigned W1 Say: call Sam");
         assert.deepStrictEqual(store.queuedWakes(), []);
       }),
     ),

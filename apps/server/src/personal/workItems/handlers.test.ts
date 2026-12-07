@@ -33,7 +33,8 @@ it.effect("item_add, item_update and item_list act on the calling thread by defa
         issuedAt: 0,
       }),
       Layer.mock(ThreadManagement.ThreadManagementService)({
-        getThreadShell: (id) => Effect.succeed(liveThreadShell(id)),
+        getThreadShell: (id) =>
+          Effect.succeed(liveThreadShell(id, id === threadId ? {} : { activeRunId: null })),
         sendToThread: (input) =>
           Effect.sync(() => {
             woken.push(input.threadId);
@@ -74,6 +75,7 @@ it.effect("item_add, item_update and item_list act on the calling thread by defa
         ownerThreadId: "thread:worker",
         requester: threadId,
       });
+      yield* WorkItems.runDueWakes;
       expect(woken).toEqual(["thread:worker"]);
       expect(
         yield* call("item_update", { item: "W1", status: "waiting on William", wakeAt: "" }),

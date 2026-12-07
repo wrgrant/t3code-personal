@@ -1457,7 +1457,10 @@ export const layer: Layer.Layer<
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
       const userText = yield* WorkItems.withTurnContext(
         projection.thread.id,
-        slashCommand || goalCommand || isProviderCommand(providerMessage),
+        providerMessage.notification?.source.kind === "work_item" ||
+          slashCommand ||
+          goalCommand ||
+          isProviderCommand(providerMessage),
         run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
           ? messageText
           : `${messageText}\n\n${outputInstructions(run.outputSchema)}`,

@@ -16,7 +16,7 @@ export const WORK_ITEM_STATUSES = [
 export type WorkItemStatus = (typeof WORK_ITEM_STATUSES)[number];
 
 const CLOSED: ReadonlySet<WorkItemStatus> = new Set(["done", "dropped"]);
-const isOpenStatus = (status: WorkItemStatus): boolean => !CLOSED.has(status);
+export const isOpenStatus = (status: WorkItemStatus): boolean => !CLOSED.has(status);
 
 export interface WorkItemLinks {
   readonly prUrl?: string | undefined;
@@ -37,6 +37,7 @@ export interface WorkItem {
   readonly note: string | null;
   /** Epoch ms. */
   readonly wakeAt: number | null;
+  readonly wakeVersion: number;
   readonly createdAt: number;
   readonly updatedAt: number;
 }
@@ -66,6 +67,7 @@ export interface QueuedWake {
   readonly key: string;
   readonly threadId: string;
   readonly itemId: string;
+  readonly batchId: string | null;
   /** JSON of a `WakeReason`. */
   readonly reason: string;
   readonly createdAt: number;
@@ -81,6 +83,7 @@ interface Row {
   readonly links: string;
   readonly note: string | null;
   readonly wake_at: number | null;
+  readonly wake_version: number;
   readonly created_at: number;
   readonly updated_at: number;
 }
@@ -96,6 +99,7 @@ CREATE TABLE IF NOT EXISTS work_items (
   links TEXT NOT NULL DEFAULT '{}',
   note TEXT,
   wake_at INTEGER,
+  wake_version INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   UNIQUE (owner_thread_id, seq)
@@ -105,6 +109,7 @@ CREATE TABLE IF NOT EXISTS wake_outbox (
   key TEXT PRIMARY KEY,
   thread_id TEXT NOT NULL,
   item_id TEXT NOT NULL,
+  batch_id TEXT,
   reason TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
@@ -143,6 +148,7 @@ const toItem = (row: Row): WorkItem => ({
   links: toLinks(row.links),
   note: row.note,
   wakeAt: row.wake_at,
+  wakeVersion: row.wake_version,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
 });
@@ -153,7 +159,35 @@ export class WorkItemStore {
   constructor(path: string) {
     this.#db = new NodeSqlite.DatabaseSync(path);
     this.#db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 2000;");
-    this.#db.exec(SCHEMA);
+    this.transaction(() => {
+      this.#db.exec(SCHEMA);
+      if (
+        !this.#db
+          .prepare("SELECT 1 FROM pragma_table_info('work_items') WHERE name = 'wake_version'")
+          .get()
+      ) {
+        this.#db.exec("ALTER TABLE work_items ADD COLUMN wake_version INTEGER NOT NULL DEFAULT 0");
+      }
+      if (
+        !this.#db
+          .prepare("SELECT 1 FROM pragma_table_info('wake_outbox') WHERE name = 'batch_id'")
+          .get()
+      ) {
+        this.#db.exec("ALTER TABLE wake_outbox ADD COLUMN batch_id TEXT");
+      }
+    });
+  }
+
+  transaction<A>(run: () => A): A {
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = run();
+      this.#db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   close(): void {
@@ -221,7 +255,8 @@ export class WorkItemStore {
           });
     this.#db
       .prepare(
-        `UPDATE work_items SET title = ?, status = ?, links = ?, note = ?, wake_at = ?, updated_at = ?
+        `UPDATE work_items SET title = ?, status = ?, links = ?, note = ?, wake_at = ?,
+           wake_version = wake_version + ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -230,6 +265,7 @@ export class WorkItemStore {
         JSON.stringify(links),
         patch.note === undefined ? current.note : patch.note,
         patch.wakeAt === undefined ? current.wakeAt : patch.wakeAt,
+        patch.wakeAt === undefined ? 0 : 1,
         now,
         id,
       );
@@ -274,7 +310,7 @@ export class WorkItemStore {
    * Queues a message to wake `threadId` with an item. The running server sends queued wakes, so a
    * process without a server connection (the CLI) still wakes threads. The key makes it once-only.
    */
-  enqueueWake(wake: Omit<QueuedWake, "createdAt">, now: number): void {
+  enqueueWake(wake: Omit<QueuedWake, "batchId" | "createdAt">, now: number): void {
     this.#db
       .prepare(
         `INSERT INTO wake_outbox (key, thread_id, item_id, reason, created_at) VALUES (?, ?, ?, ?, ?)
@@ -286,12 +322,13 @@ export class WorkItemStore {
   queuedWakes(): QueuedWake[] {
     const rows = this.#db
       .prepare(
-        "SELECT key, thread_id, item_id, reason, created_at FROM wake_outbox ORDER BY created_at",
+        "SELECT key, thread_id, item_id, batch_id, reason, created_at FROM wake_outbox ORDER BY created_at, key",
       )
       .all() as unknown as Array<{
       key: string;
       thread_id: string;
       item_id: string;
+      batch_id: string | null;
       reason: string;
       created_at: number;
     }>;
@@ -299,13 +336,32 @@ export class WorkItemStore {
       key: row.key,
       threadId: row.thread_id,
       itemId: row.item_id,
+      batchId: row.batch_id,
       reason: row.reason,
       createdAt: row.created_at,
     }));
   }
 
-  deleteQueuedWake(key: string): void {
-    this.#db.prepare("DELETE FROM wake_outbox WHERE key = ?").run(key);
+  freezeWakeBatch(keys: ReadonlyArray<string>): string {
+    const { id } = this.#db.prepare("SELECT lower(hex(randomblob(16))) AS id").get() as {
+      id: string;
+    };
+    this.#db
+      .prepare(
+        "UPDATE wake_outbox SET batch_id = ? WHERE batch_id IS NULL AND key IN (SELECT value FROM json_each(?))",
+      )
+      .run(id, JSON.stringify(keys));
+    return id;
+  }
+
+  releaseWakeBatch(batchId: string): void {
+    this.#db.prepare("UPDATE wake_outbox SET batch_id = NULL WHERE batch_id = ?").run(batchId);
+  }
+
+  deleteQueuedWakes(keys: ReadonlyArray<string>): void {
+    this.#db
+      .prepare("DELETE FROM wake_outbox WHERE key IN (SELECT value FROM json_each(?))")
+      .run(JSON.stringify(keys));
   }
 
   /**

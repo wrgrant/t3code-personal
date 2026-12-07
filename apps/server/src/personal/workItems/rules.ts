@@ -1,5 +1,5 @@
 // @effect-diagnostics globalDate:off -- plain functions shared with the bare-node CLI.
-import type { WakeReason } from "./format.ts";
+import type { WorkItemWakeReason } from "@t3tools/contracts";
 import {
   WORK_ITEM_STATUSES,
   type WorkItem,
@@ -58,7 +58,7 @@ const queueWake = (
   store: WorkItemStore,
   threadId: string,
   item: WorkItem,
-  reason: WakeReason,
+  reason: WorkItemWakeReason,
   key: string,
   now: number,
 ) => store.enqueueWake({ key, threadId, itemId: item.id, reason: JSON.stringify(reason) }, now);
@@ -80,34 +80,36 @@ export const addItem = (
   store: WorkItemStore,
   request: AddRequest,
   now: number,
-): RuleResult<WorkItem> => {
-  const title = checkTitle(request.title);
-  if (!title.ok) return title;
-  if (request.ownerThreadId.trim() === "") return fail("invalid_request", "Name an owner thread.");
-  const item = store.add(
-    {
-      ownerThreadId: request.ownerThreadId.trim(),
-      requester: request.requester.trim() || "william",
-      title: title.value,
-      status: request.status,
-      links: request.links,
-      note: request.note,
-      wakeAt: request.wakeAt,
-    },
-    now,
-  );
-  if (request.wakeOwner) {
-    queueWake(
-      store,
-      item.ownerThreadId,
-      item,
-      { kind: "assigned", from: item.requester },
-      `${item.id}:assigned`,
+): RuleResult<WorkItem> =>
+  store.transaction(() => {
+    const title = checkTitle(request.title);
+    if (!title.ok) return title;
+    if (request.ownerThreadId.trim() === "")
+      return fail("invalid_request", "Name an owner thread.");
+    const item = store.add(
+      {
+        ownerThreadId: request.ownerThreadId.trim(),
+        requester: request.requester.trim() || "william",
+        title: title.value,
+        status: request.status,
+        links: request.links,
+        note: request.note,
+        wakeAt: request.wakeAt,
+      },
       now,
     );
-  }
-  return { ok: true, value: item };
-};
+    if (request.wakeOwner) {
+      queueWake(
+        store,
+        item.ownerThreadId,
+        item,
+        { kind: "assigned", from: item.requester },
+        `${item.id}:assigned`,
+        now,
+      );
+    }
+    return { ok: true, value: item };
+  });
 
 /**
  * Updates an item by id, or by ref within `ownerThreadId`. When an item another thread asked for
@@ -119,36 +121,37 @@ export const updateItem = (
   idOrRef: string,
   patch: WorkItemPatch,
   now: number,
-): RuleResult<WorkItem> => {
-  const before = store.find(idOrRef, ownerThreadId);
-  if (before === undefined) {
-    return fail(
-      "invalid_request",
-      `No work item ${idOrRef}${ownerThreadId === undefined ? "" : " in this thread"}.`,
-    );
-  }
-  if (patch.title !== undefined) {
-    const title = checkTitle(patch.title);
-    if (!title.ok) return title;
-  }
-  const after = store.update(before.id, patch, now) ?? before;
-  if (
-    before.status !== "done" &&
-    after.status === "done" &&
-    after.requester !== "william" &&
-    after.requester !== after.ownerThreadId
-  ) {
-    queueWake(
-      store,
-      after.requester,
-      after,
-      { kind: "done", ownerThreadId: after.ownerThreadId },
-      `${after.id}:done:${after.updatedAt}`,
-      now,
-    );
-  }
-  return { ok: true, value: after };
-};
+): RuleResult<WorkItem> =>
+  store.transaction(() => {
+    const before = store.find(idOrRef, ownerThreadId);
+    if (before === undefined) {
+      return fail(
+        "invalid_request",
+        `No work item ${idOrRef}${ownerThreadId === undefined ? "" : " in this thread"}.`,
+      );
+    }
+    if (patch.title !== undefined) {
+      const title = checkTitle(patch.title);
+      if (!title.ok) return title;
+    }
+    const after = store.update(before.id, patch, now) ?? before;
+    if (
+      before.status !== "done" &&
+      after.status === "done" &&
+      after.requester !== "william" &&
+      after.requester !== after.ownerThreadId
+    ) {
+      queueWake(
+        store,
+        after.requester,
+        after,
+        { kind: "done", ownerThreadId: after.ownerThreadId },
+        `${after.id}:done:${after.updatedAt}`,
+        now,
+      );
+    }
+    return { ok: true, value: after };
+  });
 
 /** What a tool, the strip or the CLI returns for an item: ISO times, no empty fields. */
 export const presentItem = (item: WorkItem) => ({

@@ -2,17 +2,28 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 
-import { CommandId, MessageId, OrchestratorMcpFailure, ThreadId } from "@t3tools/contracts";
+import {
+  CommandId,
+  MessageId,
+  type OrchestrationV2Notification,
+  OrchestratorMcpFailure,
+  ThreadId,
+  type WorkItemWakeRef,
+  WorkItemWakeReason,
+} from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../../config.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { forkParked } from "../../serverActivation.ts";
-import { formatTurnBlock, formatWake, type WakeReason } from "./format.ts";
+import { formatTurnBlock, formatWakeDigest } from "./format.ts";
 import * as Rules from "./rules.ts";
 import {
+  isOpenStatus,
+  type QueuedWake,
   type WorkItem,
   type WorkItemLinks,
   type WorkItemPatch,
@@ -46,34 +57,6 @@ const orFail = <A>(result: Rules.RuleResult<A>) =>
     ? Effect.succeed(result.value)
     : Effect.fail(new OrchestratorMcpFailure({ code: result.code, message: result.message }));
 
-/**
- * Sends `item` to `threadId` as a queued message, the way a bound scheduled task does. False when
- * the thread is gone.
- */
-const wakeThread = Effect.fn("WorkItems.wakeThread")(function* (
-  threadId: string,
-  item: WorkItem,
-  reason: WakeReason,
-  key: string,
-) {
-  const threads = yield* ThreadManagementService.ThreadManagementService;
-  const shell = yield* threads.getThreadShell(ThreadId.make(threadId));
-  if (shell === null || shell.deletedAt !== null) return false;
-  yield* threads.sendToThread({
-    projectId: shell.projectId,
-    // The same key replays as the same command, so a retried wake is sent once.
-    commandId: CommandId.make(`personal-work-item:${key}`),
-    messageId: MessageId.make(`personal-work-item-message:${key}`),
-    threadId: shell.id,
-    text: formatWake(item, reason),
-    attachments: [],
-    mode: "queue",
-    createdBy: "agent",
-    creationSource: "server",
-  });
-  return true;
-});
-
 const threadExists = Effect.fn("WorkItems.threadExists")(function* (threadId: string) {
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const shell = yield* threads
@@ -82,38 +65,116 @@ const threadExists = Effect.fn("WorkItems.threadExists")(function* (threadId: st
   return shell !== null && shell.deletedAt === null;
 });
 
-const parseReason = (raw: string): WakeReason | undefined => {
-  try {
-    const reason = JSON.parse(raw) as WakeReason;
-    return typeof reason === "object" && reason !== null && "kind" in reason ? reason : undefined;
-  } catch {
-    return undefined;
+const decodeWakeReason = Schema.decodeUnknownOption(Schema.fromJsonString(WorkItemWakeReason));
+
+const wakeRefs = (rows: ReadonlyArray<QueuedWake>): WorkItemWakeRef[] =>
+  rows.flatMap(({ itemId, reason }) => {
+    const decoded = decodeWakeReason(reason);
+    return decoded._tag === "Some" ? [{ itemId, reason: decoded.value }] : [];
+  });
+
+const currentItem = (store: WorkItemStore, threadId: string, ref: WorkItemWakeRef) => {
+  const item = store.get(ref.itemId);
+  if (item === undefined) return;
+  const { reason } = ref;
+  if (reason.kind === "done") {
+    return item.status === "done" &&
+      item.requester === threadId &&
+      item.ownerThreadId === reason.ownerThreadId
+      ? item
+      : undefined;
   }
+  if (item.ownerThreadId !== threadId || !isOpenStatus(item.status)) return;
+  if (reason.kind === "assigned") return item.requester === reason.from ? item : undefined;
+  return item.wakeAt === null && item.wakeVersion === (reason.wakeVersion ?? 0) ? item : undefined;
 };
 
-/** A queued wake that keeps failing is dropped after this long, so a bad row cannot spin. */
-const QUEUED_WAKE_GIVE_UP_MS = 10 * 60_000;
+const renderWake = (
+  store: WorkItemStore,
+  threadId: string,
+  items: ReadonlyArray<WorkItemWakeRef>,
+) => {
+  const live = new Map<string, { item: WorkItem; ref: WorkItemWakeRef }>();
+  for (const ref of items) {
+    const item = currentItem(store, threadId, ref);
+    if (item !== undefined) live.set(`${ref.itemId}:${ref.reason.kind}`, { item, ref });
+  }
+  if (live.size === 0) return;
+  const entries = [...live.values()];
+  const summary = live.size === 1 ? "Work item update" : `${live.size} work item updates`;
+  return {
+    text: formatWakeDigest(entries.map(({ item, ref }) => ({ item, reason: ref.reason }))),
+    notification: {
+      source: { kind: "work_item", items: entries.map(({ ref }) => ref) },
+      outcome: "updated",
+      summary,
+    } satisfies OrchestrationV2Notification,
+  };
+};
 
-/**
- * Sends every queued wake: those this server queued, and those the CLI wrote into the file. A
- * wake leaves the queue once sent, once its thread or item is gone, or once it is too old.
- */
+export const refreshWake = (threadId: string, items: ReadonlyArray<WorkItemWakeRef>) => {
+  if (current === undefined) throw new Error("The work item store is unavailable.");
+  return renderWake(current, threadId, items);
+};
+
+const sendWakeBatch = Effect.fn("WorkItems.sendWakeBatch")(function* (
+  store: WorkItemStore,
+  threadId: string,
+  rows: ReadonlyArray<QueuedWake>,
+) {
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const keys = rows.map(({ key }) => key);
+  const shell = yield* threads.getThreadShell(ThreadId.make(threadId));
+  if (shell === null || shell.deletedAt !== null) {
+    store.deleteQueuedWakes(keys);
+    return;
+  }
+  // Leave writes unclaimed while the destination is busy so subsequent updates join the burst.
+  if (shell.activeRunId !== null || shell.archivedAt !== null) return;
+  const frozenId = rows.find(({ batchId }) => batchId !== null)?.batchId;
+  const batch = frozenId == null ? rows : rows.filter(({ batchId }) => batchId === frozenId);
+  const batchKeys = batch.map(({ key }) => key);
+  const wake = renderWake(store, threadId, wakeRefs(batch));
+  if (wake === undefined) {
+    store.deleteQueuedWakes(batchKeys);
+    return;
+  }
+
+  // Freeze the membership before crossing databases. A crash after the receipt but before the
+  // delete retries the same command, even when another writer has since added new rows.
+  const batchId = frozenId ?? store.freezeWakeBatch(batchKeys);
+  const sent = yield* Effect.result(
+    threads.sendToThread({
+      ...wake,
+      projectId: shell.projectId,
+      commandId: CommandId.make(`personal-work-item-batch:${batchId}`),
+      messageId: MessageId.make(`personal-work-item-batch-message:${batchId}`),
+      threadId: shell.id,
+      attachments: [],
+      mode: "queue",
+      createdBy: "agent",
+      creationSource: "server",
+    }),
+  );
+  // A receipt can commit after every member becomes stale under the thread lock.
+  if (
+    sent._tag === "Success" ||
+    sent.failure._tag === "ThreadManagementDurableRunProjectionError"
+  ) {
+    store.deleteQueuedWakes(batchKeys);
+    return;
+  }
+  if (sent.failure._tag === "OrchestratorCommandPreviouslyRejectedError") {
+    store.releaseWakeBatch(batchId);
+  }
+  return yield* sent.failure;
+});
+
 const sendQueuedWakes = Effect.fn("WorkItems.sendQueuedWakes")(function* (store: WorkItemStore) {
-  for (const wake of store.queuedWakes()) {
-    const item = store.get(wake.itemId);
-    const reason = parseReason(wake.reason);
-    if (item === undefined || reason === undefined) {
-      store.deleteQueuedWake(wake.key);
-      continue;
-    }
-    const sent = yield* Effect.result(wakeThread(wake.threadId, item, reason, wake.key));
-    const now = yield* Clock.currentTimeMillis;
-    if (sent._tag === "Success" || now - wake.createdAt > QUEUED_WAKE_GIVE_UP_MS) {
-      store.deleteQueuedWake(wake.key);
-    }
-    if (sent._tag === "Failure") {
-      yield* Effect.logWarning("Work item wake failed", { key: wake.key, cause: sent.failure });
-    }
+  for (const [threadId, rows] of Map.groupBy(store.queuedWakes(), (wake) => wake.threadId)) {
+    yield* sendWakeBatch(store, threadId, rows).pipe(
+      Effect.catchCause((cause) => Effect.logWarning("Work item wake failed", { threadId, cause })),
+    );
   }
 });
 
@@ -155,7 +216,6 @@ export const addItem = Effect.fn("WorkItems.addItem")(function* (
       yield* Clock.currentTimeMillis,
     ),
   );
-  yield* sendQueuedWakes(store);
   return item;
 });
 
@@ -169,37 +229,37 @@ export const updateItem = Effect.fn("WorkItems.updateItem")(function* (
   const item = yield* orFail(
     Rules.updateItem(store, ownerThreadId, idOrRef, patch, yield* Clock.currentTimeMillis),
   );
-  yield* sendQueuedWakes(store);
   return item;
 });
 
 export const listItems = (ownerThreadId: string, includeClosed: boolean) =>
   Effect.map(requireStore, (store) => store.list(ownerThreadId, { includeClosed }));
 
-const DUE_REASON = JSON.stringify({ kind: "due" } satisfies WakeReason);
-
-/**
- * Wakes every owner whose item is due, and sends wakes queued by the CLI. Both live in the file,
- * so they survive restarts.
- */
+/** Collects due items and drains the outbox shared with the work-item CLI. */
 export const runDueWakes = Effect.gen(function* () {
   const store = current;
   if (store === undefined) return;
   const now = yield* Clock.currentTimeMillis;
-  for (const item of store.dueWakes(now)) {
-    const wakeAt = item.wakeAt ?? 0;
-    // Queued under a key per wake time, so the send is once-only even across a restart.
-    store.enqueueWake(
-      {
-        key: `${item.id}:wake:${wakeAt}`,
-        threadId: item.ownerThreadId,
-        itemId: item.id,
-        reason: DUE_REASON,
-      },
-      now,
-    );
-    store.clearWake(item.id, wakeAt);
-  }
+  store.transaction(() => {
+    for (const item of store.dueWakes(now)) {
+      const wakeAt = item.wakeAt!;
+      if (isOpenStatus(item.status)) {
+        store.enqueueWake(
+          {
+            key: `${item.id}:wake:${wakeAt}:${item.wakeVersion}`,
+            threadId: item.ownerThreadId,
+            itemId: item.id,
+            reason: JSON.stringify({
+              kind: "due",
+              wakeVersion: item.wakeVersion,
+            } satisfies WorkItemWakeReason),
+          },
+          now,
+        );
+      }
+      store.clearWake(item.id, wakeAt);
+    }
+  });
   yield* sendQueuedWakes(store);
 });
 
