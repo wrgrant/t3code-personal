@@ -16,6 +16,8 @@ import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { useNowMinute } from "~/hooks/useNowMinute";
 import { cn } from "~/lib/utils";
 import { useSettleWhenDoneStore } from "~/personal/settleWhenDone/settleWhenDoneStore";
+import { WatchMark } from "~/personal/watch/WatchMark";
+import { useIsWatched } from "~/personal/watch/watchStore";
 import { formatRelativeTime } from "~/timestampFormat";
 
 export function ThreadWorkingDot() {
@@ -75,6 +77,10 @@ export function QuietRowTrailing(props: {
         : CheckIcon;
   const working = props.workingLabel !== null;
   const settlesWhenDone = useSettleWhenDoneStore((state) => props.threadKey in state.armed);
+  const watched = useIsWatched(props.threadKey);
+  const hideOnHover = action
+    ? "group-hover/sidebar-row:opacity-0 group-has-[button:focus-visible]/sidebar-row:opacity-0"
+    : undefined;
   return (
     <span className={cn("ms-auto flex h-6 shrink-0 items-center gap-1", props.hidden && "hidden")}>
       {settlesWhenDone ? (
@@ -128,7 +134,10 @@ export function QuietRowTrailing(props: {
           props.jumpHint
         ) : (
           <>
-            {working || props.unread ? (
+            {watched ? (
+              <WatchMark finishedUnseen={!working && props.unread} className={hideOnHover} />
+            ) : null}
+            {working || (props.unread && !watched) ? (
               <span
                 role={working ? "img" : undefined}
                 aria-label={props.workingLabel ?? undefined}
@@ -137,8 +146,7 @@ export function QuietRowTrailing(props: {
                 className={cn(
                   "pointer-events-none absolute inline-flex size-1.5 items-center justify-center",
                   !working && "rounded-full bg-muted-foreground/65",
-                  action &&
-                    "group-hover/sidebar-row:opacity-0 group-has-[button:focus-visible]/sidebar-row:opacity-0",
+                  hideOnHover,
                 )}
               >
                 {working ? <ThreadWorkingDot /> : null}

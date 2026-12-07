@@ -1,4 +1,5 @@
 import { ThreadWorkingDot } from "~/personal/sidebar/QuietRow";
+import { PaletteDoneDot } from "~/personal/watch/WatchMark";
 
 import { changeRequestTermKind, type ChangeRequestTermKind } from "./pullRequest/changeRequestTerm";
 import {
@@ -1202,7 +1203,7 @@ export function ThreadRowLeadingStatus({
       ) : rowStatus === "working" || rowStatus === "preparing" ? (
         <ThreadWorkingDot />
       ) : rowStatus === "ready" && threadStatus?.completion ? (
-        <span aria-hidden className="size-1.5 rounded-full bg-muted-foreground/65" />
+        <PaletteDoneDot threadKey={scopedThreadKey(threadRef)} />
       ) : null;
     return glyph && label ? (
       <SharedTooltipTrigger

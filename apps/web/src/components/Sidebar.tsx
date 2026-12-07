@@ -2,6 +2,7 @@ import {
   handleSettleWhenDoneChoice,
   withSettleWhenDoneMenuItem,
 } from "~/personal/settleWhenDone/settleWhenDoneActions";
+import { handleWatchChoice, withWatchMenuItem } from "~/personal/watch/watchActions";
 import { QUIET_SIDEBAR } from "~/personal/sidebar/quietSidebar";
 
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -3142,13 +3143,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 titleRegeneration: configLoaded,
               },
               snoozePresets,
-            }).flatMap(withSettleWhenDoneMenuItem(threadRef)),
+            })
+              .flatMap(withSettleWhenDoneMenuItem(threadRef))
+              .flatMap(withWatchMenuItem(threadRef)),
             position,
             source,
           ),
         );
         if (clicked._tag === "Failure" || clicked.value === null) return;
         if (handleSettleWhenDoneChoice(clicked.value, threadRef)) return;
+        if (handleWatchChoice(clicked.value, threadRef)) return;
         if (
           threadActionRequiresOperate(clicked.value) &&
           !checkThreadOperations([thread], isThreadTriageAction(clicked.value))

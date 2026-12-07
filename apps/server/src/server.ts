@@ -211,6 +211,7 @@ import * as EnvironmentAuthPolicy from "./auth/EnvironmentAuthPolicy.ts";
 import * as CloudHttp from "./cloud/http.ts";
 import * as GuestHttp from "./guest/http.ts";
 import * as PersonalSettleWhenDone from "./personal/settleWhenDone.ts";
+import * as PersonalWatch from "./personal/watch.ts";
 import * as LinkThreadHttp from "./peer/linkThreadHttp.ts";
 import * as WorkItems from "./personal/workItems/WorkItems.ts";
 import * as WorkItemsHttp from "./personal/workItems/http.ts";
@@ -958,6 +959,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerAttachmentUploadRoute,
     GuestHttp.layer,
     PersonalSettleWhenDone.layer,
+    PersonalWatch.layer,
     LinkThreadHttp.layer,
     WorkItemsHttp.layer,
     UpdateSwapHttp.layer,
