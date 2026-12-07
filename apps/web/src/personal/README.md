@@ -17,6 +17,7 @@ renders from source, and those files conflict on every upstream sync.
 | `notifications`  | `ThreadNotificationCoordinator.tsx` gates `present` with `notifiesPersonally`: a finished thread never toasts, pops up or chimes; one that needs input still does                                                                                                                                                                                                                     |
 | `workItems`      | `ChatView.tsx` mounts `WorkItemsStrip` above `ChildThreadApprovals`, over the composer. Server side, see Work items below                                                                                                                                                                                                                                                             |
 | `threadTools`    | `ComposerControlsBar.tsx` mounts `ThreadToolsMenu` (switches for this thread's MCP servers) beside the model picker; the palette's "Thread tools…" submenu (`commandPalette/ThreadTools.tsx`) shares its `useThreadToolSwitches` hook. Server side, see below                                                                                                                         |
+| `updateSwap`     | `PersonalHost` mounts `UpdateSwapBanner` (no other upstream edits). Server side, `server.ts` adds `UpdateSwapHttp.layer` to the routes; see Update swap below                                                                                                                                                                                                                         |
 
 The same rule holds outside the web app. `apps/server/src/personal/attentionOnlyPush.ts` (hooked in
 `relay/AgentAwarenessRelay.ts`) publishes a finished thread as the clear state, so phones get no
@@ -87,6 +88,28 @@ which is the live server's `<stateDir>` (`--base-dir ~/.t3`). Pass `--db` to use
 Readers may rely on the `work_items` table and its `id`, `owner_thread_id`, `seq`, `title`, `status`
 and `wake_at` columns. `wake_at` holds epoch milliseconds, and the ref is `W` followed by `seq`. The
 strip works over cookie and bearer connections. It stays hidden over T3 Connect (DPoP).
+
+## Update swap
+
+When the fork server has a newer build staged (a passing upstream sync or a merged fix runs
+`t3_personal_server.py build`), a small banner at the top of the window offers one button. It
+runs the tool's `restart --max-wait 7200`, which hands itself to launchd, waits until no provider
+turn is running, swaps the slot and restarts. New turns are not held while it waits; Cancel stops
+the wait. Once the server comes back on the requested sha, the window that clicked reloads once
+and says "Updated to <sha>". A failure shows the tool's error, and says when it rolled back.
+
+`apps/server/src/personal/updateSwap/` serves `GET /api/personal/update` and `POST
+/api/personal/update/{swap,cancel}`, and keeps the swap in `<stateDir>/personal/update-swap.json`
+so the restarted server can report it. It reads progress from the deploy-once job's log. A dev
+server can point every outside path at fakes: `T3_PERSONAL_SERVER_SLOTS` (slot dir with
+`state.json`), `T3_PERSONAL_SERVER_LIVE` (the live symlink), `T3_PERSONAL_SWAP_CMD` (must print
+`log: <file>` and return; the job appends "restarted on", "error: ..." and "exit N" to that file)
+and `T3_PERSONAL_SWAP_CANCEL_CMD`.
+
+The dev Electron window needs no restart from the banner. Its web code comes from the live
+checkout's Vite server and its main process from `vp pack --watch` there, and `dev-electron.mjs`
+relaunches the app when that rebuild lands. Both happen when the sync moves the live checkout,
+before the swap; the reload after the swap only brings the window onto the new server.
 
 ## Wish list
 

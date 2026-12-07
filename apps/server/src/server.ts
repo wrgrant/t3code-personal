@@ -214,6 +214,7 @@ import * as PersonalSettleWhenDone from "./personal/settleWhenDone.ts";
 import * as LinkThreadHttp from "./peer/linkThreadHttp.ts";
 import * as WorkItems from "./personal/workItems/WorkItems.ts";
 import * as WorkItemsHttp from "./personal/workItems/http.ts";
+import * as UpdateSwapHttp from "./personal/updateSwap/http.ts";
 import * as CloudLink from "./cloud/CloudLink.ts";
 import * as HostEnrollment from "./cloud/HostEnrollment.ts";
 import * as ConnectReachability from "./cloud/ConnectReachability.ts";
@@ -959,6 +960,7 @@ const layerMakeRoutes = Layer.mergeAll(
     PersonalSettleWhenDone.layer,
     LinkThreadHttp.layer,
     WorkItemsHttp.layer,
+    UpdateSwapHttp.layer,
     DeviceHubProxy.layer,
     ServerBrowserStream.routeLayer,
     PreviewTunnel.routeLayer,

@@ -2,9 +2,8 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { create } from "zustand";
 
-import { readDesktopPrimaryBearerToken } from "~/environments/primary/desktopAuth";
-import { resolvePrimaryEnvironmentHttpUrl } from "~/environments/primary/target";
 import { readPrimaryEnvironmentId } from "~/state/environments";
+import { requestPrimaryServer } from "../primaryServerRequest";
 
 /** The server's route (apps/server/src/personal/settleWhenDone.ts) owns the arming and the watch. */
 const ROUTE = "/api/personal/settle-when-done";
@@ -22,21 +21,7 @@ export function canSettleWhenDone(threadRef: ScopedThreadRef): boolean {
   return primary === null || primary === threadRef.environmentId;
 }
 
-async function request(init?: { method: "POST"; body: string }): Promise<unknown> {
-  const url = resolvePrimaryEnvironmentHttpUrl(ROUTE);
-  const sameOrigin =
-    window.desktopBridge === undefined && new URL(url).origin === window.location.origin;
-  const headers: Record<string, string> = { "content-type": "application/json" };
-  const token = sameOrigin ? null : await readDesktopPrimaryBearerToken();
-  if (token) headers.authorization = `Bearer ${token}`;
-  const response = await fetch(url, {
-    ...init,
-    headers,
-    credentials: sameOrigin ? "include" : "omit",
-  });
-  if (!response.ok) throw new Error(`Settle when done: ${response.status}`);
-  return response.json();
-}
+const request = (init?: { method: "POST"; body: string }) => requestPrimaryServer(ROUTE, init);
 
 /** Replaces the mirror with the server's list. */
 export async function refreshSettleWhenDone(environmentId: EnvironmentId): Promise<void> {
