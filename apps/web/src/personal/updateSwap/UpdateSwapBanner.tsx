@@ -1,9 +1,11 @@
+import type { EnvironmentId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { ArrowUpCircleIcon, HourglassIcon, XIcon } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { Button } from "~/components/ui/button";
-import { usePrimaryEnvironmentId } from "~/state/environments";
+import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "~/state/environments";
+import { personalServerCandidates } from "../environmentRequest";
 import {
   type BannerView,
   bannerView,
@@ -40,7 +42,11 @@ const writeSession = (key: string, value: string | null) => {
  * that swaps it in once agents are done, then reloads this window onto the new build.
  */
 export function UpdateSwapBanner() {
-  const environmentId = usePrimaryEnvironmentId();
+  const primary = usePrimaryEnvironmentId();
+  const connected = useConnectedEnvironmentIds();
+  const candidatesKey = personalServerCandidates(primary, connected).join("\n");
+  /** The environment whose fork server answered last; polled first, and the one a swap goes to. */
+  const serverRef = useRef<EnvironmentId | null>(null);
   const [status, setStatus] = useState<UpdateStatus | null>(null);
   const [sawSwap, setSawSwap] = useState(false);
   const [updatedTo, setUpdatedTo] = useState(() => readSession(UPDATED_KEY));
@@ -51,13 +57,23 @@ export function UpdateSwapBanner() {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls the server's build slots, which change outside the app
   useEffect(() => {
-    if (environmentId === null) return;
+    const candidates = candidatesKey === "" ? [] : (candidatesKey.split("\n") as EnvironmentId[]);
+    if (candidates.length === 0) return;
     let cancelled = false;
     let timer: number | undefined;
     const poll = () => {
-      fetchUpdateStatus().then(
-        (next) => {
+      const last = serverRef.current;
+      const ordered =
+        last !== null && candidates.includes(last)
+          ? [last, ...candidates.filter((id) => id !== last)]
+          : candidates;
+      fetchUpdateStatus(ordered).then(
+        (answer) => {
           if (cancelled) return;
+          // None answers while the fork server restarts; the banner says so if it saw the swap.
+          if (answer === null) return setStatus(null);
+          serverRef.current = answer.environmentId;
+          const next = answer.body;
           setStatus(next);
           if (next.swap.state === "waiting" || next.swap.state === "swapping") setSawSwap(true);
         },
@@ -71,7 +87,7 @@ export function UpdateSwapBanner() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [environmentId, delay]);
+  }, [candidatesKey, delay, serverRef]);
 
   const reloadTo = view.kind === "reload" ? view.sha : null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reloads the window onto the build the server now runs
@@ -92,11 +108,16 @@ export function UpdateSwapBanner() {
   }, [updatedTo]);
 
   const act = (action: "swap" | "cancel") => {
+    const server = serverRef.current;
+    if (server === null) return;
     setBusy(true);
     if (action === "swap") setSawSwap(true);
-    postUpdateAction(action)
-      .then(() => fetchUpdateStatus())
-      .then(setStatus, () => undefined)
+    postUpdateAction(server, action)
+      .then(() => fetchUpdateStatus([server]))
+      .then(
+        (answer) => answer !== null && setStatus(answer.body),
+        () => undefined,
+      )
       .finally(() => setBusy(false));
   };
   const dismiss = (sha: string) => {

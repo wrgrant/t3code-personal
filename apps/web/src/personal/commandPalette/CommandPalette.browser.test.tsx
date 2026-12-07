@@ -24,6 +24,10 @@ const entities = vi.hoisted(() => ({
   handleNewThread: vi.fn(async () => undefined),
   settleAction: null as (() => Promise<void>) | null,
 }));
+vi.mock(import("~/personal/environmentRequest"), async (original) => ({
+  ...(await original()),
+  requestEnvironmentRoute: async () => ({ armed: true }),
+}));
 vi.mock(import("~/components/CommandPaletteThreadActions"), async (original) => {
   const actual = await original();
   return {
@@ -271,11 +275,7 @@ describe("personal command palette", () => {
       title: "Ship the export",
     });
     useSettleWhenDoneStore.setState({ armed: {} });
-    // The server owns the arming; answer its route so the mirror keeps the click.
-    const fetchSpy = vi
-      .spyOn(globalThis, "fetch")
-      .mockImplementation(async () => Response.json({ armed: true }));
-    using _fetch = { [Symbol.dispose]: () => fetchSpy.mockRestore() };
+    // The server owns the arming; its route answers (mocked above), so the mirror keeps the click.
     setup({ projects: [project], threads: [thread], activeThread: thread });
     await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
     const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));

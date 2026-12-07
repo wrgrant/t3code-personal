@@ -1,4 +1,6 @@
-import type { PreparedConnection } from "@t3tools/client-runtime/connection";
+import type { EnvironmentId } from "@t3tools/contracts";
+
+import { requestEnvironmentRoute } from "../environmentRequest";
 
 /** Mirrors the server's `presentItem`; the route is fork-only, so its shape lives here. */
 export interface WorkItem {
@@ -22,47 +24,23 @@ export type WorkItemStatus = "worker on it" | "waiting on William" | "blocked" |
 
 const ROUTE = "/api/personal/work-items";
 
-type Connection = Pick<PreparedConnection, "httpBaseUrl" | "httpAuthorization">;
-
-/**
- * A cookie session (the local web app) or a bearer token (desktop, paired clients). A T3 Connect
- * (DPoP) connection is not supported, so the strip stays hidden there.
- */
-export const supportsWorkItems = (connection: Connection): boolean =>
-  connection.httpAuthorization === null || connection.httpAuthorization._tag === "Bearer";
-
-const request = async (connection: Connection, init: RequestInit & { path: string }) => {
-  const auth = connection.httpAuthorization;
-  const response = await fetch(new URL(init.path, connection.httpBaseUrl), {
-    ...init,
-    cache: "no-store",
-    credentials: auth === null ? "include" : "omit",
-    headers: {
-      ...(init.body === undefined ? {} : { "content-type": "application/json" }),
-      ...(auth?._tag === "Bearer" ? { authorization: `Bearer ${auth.token}` } : {}),
-    },
-  });
-  if (!response.ok) throw new Error(`Work items request failed (${response.status}).`);
-  return response.json() as Promise<unknown>;
-};
-
+/** The items of a thread, from the environment that owns it, over any kind of connection. */
 export const fetchWorkItems = async (
-  connection: Connection,
+  environmentId: EnvironmentId,
   threadId: string,
 ): Promise<ReadonlyArray<WorkItem>> => {
-  const body = (await request(connection, {
-    path: `${ROUTE}?threadId=${encodeURIComponent(threadId)}`,
-    method: "GET",
-  })) as { items: ReadonlyArray<WorkItem> };
+  const body = (await requestEnvironmentRoute(
+    environmentId,
+    `${ROUTE}?threadId=${encodeURIComponent(threadId)}`,
+  )) as { items: ReadonlyArray<WorkItem> };
   return body.items;
 };
 
 export const setWorkItemStatus = async (
-  connection: Connection,
+  environmentId: EnvironmentId,
   input: { threadId: string; itemId: string; status: WorkItemStatus },
 ): Promise<void> => {
-  await request(connection, {
-    path: ROUTE,
+  await requestEnvironmentRoute(environmentId, ROUTE, {
     method: "POST",
     body: JSON.stringify({ threadId: input.threadId, item: input.itemId, status: input.status }),
   });

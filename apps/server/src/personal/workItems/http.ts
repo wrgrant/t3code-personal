@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
-import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
+import { authenticateRawRouteWithScope } from "../../http.ts";
 import * as Rules from "./rules.ts";
 import * as WorkItems from "./WorkItems.ts";
 
@@ -14,15 +14,12 @@ const NO_STORE = { "cache-control": "no-store" };
 const refusal = (status: number, error: string) =>
   HttpServerResponse.jsonUnsafe({ error }, { status, headers: NO_STORE });
 
+// Cookie, bearer or DPoP. A refusal is upstream's typed error, so a DPoP client renews and retries.
 const admit = Effect.fn("WorkItemsHttp.admit")(function* (
   scope: typeof AuthOrchestrationReadScope | typeof AuthOrchestrationOperateScope,
 ) {
-  const request = yield* HttpServerRequest.HttpServerRequest;
-  const auth = yield* EnvironmentAuth.EnvironmentAuth;
-  const session = yield* auth.authenticateHttpRequest(request).pipe(Effect.option);
-  if (session._tag === "None") return refusal(401, "unauthorized");
-  if (!session.value.scopes.includes(scope)) return refusal(403, "scope_required");
-  return request;
+  yield* authenticateRawRouteWithScope(scope);
+  return yield* HttpServerRequest.HttpServerRequest;
 });
 
 const listRoute = HttpRouter.add(
@@ -30,7 +27,6 @@ const listRoute = HttpRouter.add(
   WORK_ITEMS_ROUTE,
   Effect.gen(function* () {
     const admitted = yield* admit(AuthOrchestrationReadScope);
-    if (HttpServerResponse.isHttpServerResponse(admitted)) return admitted;
     const params = new URLSearchParams(admitted.url.split("?", 2)[1] ?? "");
     const threadId = params.get("threadId");
     if (!threadId) return refusal(400, "invalid_request");
@@ -49,7 +45,6 @@ const updateRoute = HttpRouter.add(
   WORK_ITEMS_ROUTE,
   Effect.gen(function* () {
     const admitted = yield* admit(AuthOrchestrationOperateScope);
-    if (HttpServerResponse.isHttpServerResponse(admitted)) return admitted;
     if (!admitted.headers["content-type"]?.startsWith("application/json")) {
       return refusal(415, "json_required");
     }

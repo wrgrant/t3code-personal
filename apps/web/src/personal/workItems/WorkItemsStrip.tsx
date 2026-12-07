@@ -1,8 +1,6 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { PreparedConnection } from "@t3tools/client-runtime/connection";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import * as Option from "effect/Option";
 import { useGT } from "gt-react";
 import {
   CheckIcon,
@@ -19,11 +17,10 @@ import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
-import { usePreparedConnection } from "~/state/session";
+import { useEnvironmentHttpBaseUrl } from "~/state/environments";
 import {
   fetchWorkItems,
   setWorkItemStatus,
-  supportsWorkItems,
   type WorkItem,
   type WorkItemStatus,
 } from "./workItemsClient";
@@ -39,8 +36,6 @@ import {
 const POLL_MS = 4_000;
 const NO_ITEMS: ReadonlyArray<WorkItem> = [];
 
-type Connection = Pick<PreparedConnection, "httpBaseUrl" | "httpAuthorization">;
-
 const BADGE_VARIANT: Record<WorkItemStatus, "secondary" | "warning" | "error" | "success"> = {
   "worker on it": "secondary",
   "waiting on William": "warning",
@@ -49,17 +44,17 @@ const BADGE_VARIANT: Record<WorkItemStatus, "secondary" | "warning" | "error" | 
   dropped: "secondary",
 };
 
-const refresh = (connection: Connection, threadId: string) =>
-  fetchWorkItems(connection, threadId).then(
+const refresh = (environmentId: EnvironmentId, threadId: string) =>
+  fetchWorkItems(environmentId, threadId).then(
     (items) => setThreadWorkItems(threadId, items),
     // A server without the fork's route, or offline: keep what was shown.
     () => undefined,
   );
 
 function useThreadWorkItems(threadRef: ScopedThreadRef | null) {
-  const prepared = usePreparedConnection(threadRef?.environmentId ?? null);
-  const connection =
-    Option.isSome(prepared) && supportsWorkItems(prepared.value) ? prepared.value : null;
+  // Polls once the thread's environment is connected.
+  const httpBaseUrl = useEnvironmentHttpBaseUrl(threadRef?.environmentId ?? null);
+  const environmentId = httpBaseUrl === null ? null : (threadRef?.environmentId ?? null);
   const threadId = threadRef?.threadId ?? null;
   const items = useWorkItemsDataStore((state) =>
     threadId === null ? NO_ITEMS : (state.byThread[threadId] ?? NO_ITEMS),
@@ -67,20 +62,20 @@ function useThreadWorkItems(threadRef: ScopedThreadRef | null) {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a poll timer on the fork-only work items route, which has no push channel, held while the thread is shown
   useEffect(() => {
-    if (connection === null || threadId === null) return;
-    void refresh(connection, threadId);
+    if (environmentId === null || threadId === null) return;
+    void refresh(environmentId, threadId);
     const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void refresh(connection, threadId);
+      if (document.visibilityState === "visible") void refresh(environmentId, threadId);
     }, POLL_MS);
     return () => window.clearInterval(timer);
-  }, [connection, threadId]);
+  }, [environmentId, threadId]);
 
   const close = async (itemId: string, status: WorkItemStatus) => {
-    if (connection === null || threadId === null) return;
+    if (environmentId === null || threadId === null) return;
     removeThreadWorkItem(threadId, itemId);
     // A refusal shows again on the next refresh.
-    await setWorkItemStatus(connection, { threadId, itemId, status }).catch(() => undefined);
-    await refresh(connection, threadId);
+    await setWorkItemStatus(environmentId, { threadId, itemId, status }).catch(() => undefined);
+    await refresh(environmentId, threadId);
   };
 
   return { items, close };

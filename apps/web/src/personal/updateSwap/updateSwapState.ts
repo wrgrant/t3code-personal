@@ -1,4 +1,6 @@
-import { requestPrimaryServer } from "../primaryServerRequest";
+import type { EnvironmentId } from "@t3tools/contracts";
+
+import { requestEnvironmentRoute, requestFirstAnswering } from "../environmentRequest";
 
 /** Mirrors the server's `UpdateStatus` (apps/server/src/personal/updateSwap); the route is fork-only. */
 export interface UpdateStatus {
@@ -21,9 +23,18 @@ export interface UpdateStatus {
 
 const ROUTE = "/api/personal/update";
 
-export const fetchUpdateStatus = () => requestPrimaryServer(ROUTE) as Promise<UpdateStatus>;
-export const postUpdateAction = (action: "swap" | "cancel") =>
-  requestPrimaryServer(`${ROUTE}/${action}`, { method: "POST", body: "{}" }) as Promise<unknown>;
+/**
+ * The status from the first of `candidates` whose server is a fork server, or null when none
+ * answers (no fork server, or it is restarting). The window may have no local environment, so the
+ * fork server can be any connected one.
+ */
+export const fetchUpdateStatus = (candidates: ReadonlyArray<EnvironmentId>) =>
+  requestFirstAnswering(candidates, ROUTE) as Promise<{
+    readonly environmentId: EnvironmentId;
+    readonly body: UpdateStatus;
+  } | null>;
+export const postUpdateAction = (environmentId: EnvironmentId, action: "swap" | "cancel") =>
+  requestEnvironmentRoute(environmentId, `${ROUTE}/${action}`, { method: "POST", body: "{}" });
 
 export type BannerView =
   | { readonly kind: "hidden" }

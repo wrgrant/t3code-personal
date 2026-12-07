@@ -100,8 +100,7 @@ bin/t3-items list --wakes                                           # every thre
 By default the CLI uses `$T3_WORK_ITEMS_DB`, or else `${T3CODE_HOME:-~/.t3}/userdata/personal-work-items.sqlite`,
 which is the live server's `<stateDir>` (`--base-dir ~/.t3`). Pass `--db` to use another file.
 Readers may rely on the `work_items` table and its `id`, `owner_thread_id`, `seq`, `title`, `status`
-and `wake_at` columns. `wake_at` holds epoch milliseconds, and the ref is `W` followed by `seq`. The
-strip works over cookie and bearer connections. It stays hidden over T3 Connect (DPoP).
+and `wake_at` columns. `wake_at` holds epoch milliseconds, and the ref is `W` followed by `seq`.
 
 ## Update swap
 
@@ -125,6 +124,36 @@ The dev Electron window needs no restart from the banner. Its web code comes fro
 checkout's Vite server and its main process from `vp pack --watch` there, and `dev-electron.mjs`
 relaunches the app when that rebuild lands. Both happen when the sync moves the live checkout,
 before the swap; the reload after the swap only brings the window onto the new server.
+
+## Fork routes and William's configuration
+
+Fork features call their `/api/personal/*` routes through `environmentRequest.ts`, never with
+their own `fetch`. `requestEnvironmentRoute` sends the request to the environment that owns the
+thread, at that connection's own `httpBaseUrl`, with its own credentials: the cookie, a bearer
+token, or a DPoP proof (signed, renewed and retried by upstream's
+`executeConnectedEnvironmentHttpRequest`). An app-wide route, such as the update pill's, goes to
+the first connected environment that answers it (`requestFirstAnswering`), this machine's own
+first. Server side, a fork route admits its caller with `authenticateRawRouteWithScope`, which
+accepts all three.
+
+William's window has no local environment (`localEnvironmentEnabled: false` in its
+`desktop-settings.json`). It reaches the live fork server at `127.0.0.1:3773` as a saved
+connection paired with this device's DPoP key, so nothing it shows comes from a "primary"
+environment, and a feature that passes in a dev instance can still be missing there. Check every
+fork feature in that configuration before calling it done:
+
+```sh
+(cd apps/server && vp pack) && (cd apps/desktop && vp pack) && node apps/desktop/scripts/ensure-electron-runtime.mjs
+node apps/desktop/scripts/personal/remote-env-check.mjs --out <dir>
+```
+
+The script starts a second fork server (its own home, fake build slots, Replay (dev) provider), a
+web dev server, and dev Electron with the local environment off, its own `HOME` and a mock
+keychain, so it never meets the live window. It pairs Electron to the server through the UI,
+prints the connection kind (`dpop-access-token`), checks that the work items strip and the update
+pill appear, saves a screenshot, and stops everything. Extend its checks when a new feature calls a
+fork route. It launches Electron directly: `dev-electron.mjs` would take over `t3code-dev://`
+links from the live window.
 
 ## Wish list
 

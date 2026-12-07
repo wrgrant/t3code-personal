@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
-vi.mock("../primaryServerRequest", () => ({ requestPrimaryServer: async () => ({}) }));
+vi.mock("../environmentRequest", () => ({
+  requestEnvironmentRoute: async () => ({}),
+  requestFirstAnswering: async () => null,
+}));
 
 import { bannerView, pollDelayMs, type UpdateStatus } from "./updateSwapState";
 

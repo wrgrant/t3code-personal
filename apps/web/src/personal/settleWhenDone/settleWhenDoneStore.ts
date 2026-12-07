@@ -2,8 +2,7 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { create } from "zustand";
 
-import { readPrimaryEnvironmentId } from "~/state/environments";
-import { requestPrimaryServer } from "../primaryServerRequest";
+import { requestEnvironmentRoute } from "../environmentRequest";
 
 /** The server's route (apps/server/src/personal/settleWhenDone.ts) owns the arming and the watch. */
 const ROUTE = "/api/personal/settle-when-done";
@@ -11,26 +10,55 @@ const ROUTE = "/api/personal/settle-when-done";
 interface SettleWhenDoneState {
   /** A mirror of the server's armed threads, by thread key, for the menu check and the row mark. */
   armed: Record<string, true>;
+  /** Each environment's armed keys, so one environment's refresh leaves the others' marks. */
+  byEnvironment: Record<string, ReadonlyArray<string>>;
+  /** Environments whose server answered the list without the fork's route (an upstream server). */
+  unserved: Record<string, true>;
 }
 
-export const useSettleWhenDoneStore = create<SettleWhenDoneState>()(() => ({ armed: {} }));
+export const useSettleWhenDoneStore = create<SettleWhenDoneState>()(() => ({
+  armed: {},
+  byEnvironment: {},
+  unserved: {},
+}));
 
-/** Only this machine's server watches threads; a linked environment's threads can't be armed. */
+/** The thread's own server watches it, so any environment running the fork server can arm it. */
 export function canSettleWhenDone(threadRef: ScopedThreadRef): boolean {
-  const primary = readPrimaryEnvironmentId();
-  return primary === null || primary === threadRef.environmentId;
+  return !(threadRef.environmentId in useSettleWhenDoneStore.getState().unserved);
 }
 
-const request = (init?: { method: "POST"; body: string }) => requestPrimaryServer(ROUTE, init);
+const isNotFound = (error: unknown) =>
+  typeof error === "object" && error !== null && "status" in error && error.status === 404;
 
-/** Replaces the mirror with the server's list. */
+function setEnvironmentArmed(environmentId: EnvironmentId, keys: ReadonlyArray<string>) {
+  useSettleWhenDoneStore.setState((state) => {
+    const armed: Record<string, true> = { ...state.armed };
+    for (const key of state.byEnvironment[environmentId] ?? []) delete armed[key];
+    for (const key of keys) armed[key] = true;
+    return { armed, byEnvironment: { ...state.byEnvironment, [environmentId]: keys } };
+  });
+}
+
+/** Replaces the environment's part of the mirror with its server's list. */
 export async function refreshSettleWhenDone(environmentId: EnvironmentId): Promise<void> {
-  const body = (await request()) as { threadIds?: ReadonlyArray<string> };
-  const armed: Record<string, true> = {};
-  for (const threadId of body.threadIds ?? []) {
-    armed[scopedThreadKey({ environmentId, threadId } as ScopedThreadRef)] = true;
+  let body: { threadIds?: ReadonlyArray<string> };
+  try {
+    body = (await requestEnvironmentRoute(environmentId, ROUTE)) as typeof body;
+  } catch (error) {
+    if (isNotFound(error)) {
+      setEnvironmentArmed(environmentId, []);
+      useSettleWhenDoneStore.setState((state) => ({
+        unserved: { ...state.unserved, [environmentId]: true },
+      }));
+    }
+    throw error;
   }
-  useSettleWhenDoneStore.setState({ armed });
+  setEnvironmentArmed(
+    environmentId,
+    (body.threadIds ?? []).map((threadId) =>
+      scopedThreadKey({ environmentId, threadId } as ScopedThreadRef),
+    ),
+  );
 }
 
 function setLocal(key: string, armed: boolean) {
@@ -53,11 +81,12 @@ export function toggleSettleWhenDone(
   const key = scopedThreadKey(threadRef);
   const armed = !(key in useSettleWhenDoneStore.getState().armed);
   setLocal(key, armed);
-  request({ method: "POST", body: JSON.stringify({ threadId: threadRef.threadId, armed }) }).catch(
-    (error: unknown) => {
-      setLocal(key, !armed);
-      onError(error);
-    },
-  );
+  requestEnvironmentRoute(threadRef.environmentId, ROUTE, {
+    method: "POST",
+    body: JSON.stringify({ threadId: threadRef.threadId, armed }),
+  }).catch((error: unknown) => {
+    setLocal(key, !armed);
+    onError(error);
+  });
   return armed;
 }
