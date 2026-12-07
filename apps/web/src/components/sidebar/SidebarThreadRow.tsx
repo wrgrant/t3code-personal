@@ -2570,7 +2570,11 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
               />
             </span>
             <span className="min-w-8 shrink-0 text-right text-xs text-muted-foreground/55 tabular-nums">
-              <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
+              <RelativeTimeLabel
+                timestamp={
+                  props.searchMatch?.messageCreatedAt ?? resolveThreadActivityTimestamp(thread)
+                }
+              />
             </span>
           </span>
           {props.searchMatch ? (

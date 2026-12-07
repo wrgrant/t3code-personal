@@ -271,10 +271,16 @@ it.layer(layerTest)("ThreadSearch", (it) => {
           .toSorted(([left], [right]) => String(left).localeCompare(String(right))),
         [
           [assistantOnly, "assistant", "needle in an answer", "assistant-only"],
-          [both, "user", "newer needle question", "both-user-new"],
+          [both, "assistant", "needle from the answer", "both-assistant"],
         ],
       );
-      assert.lengthOf((yield* search.search({ query: "needle", limit: 1 })).matches, 1);
+      // The newest matching message decides the order before the limit cuts.
+      assert.deepEqual(
+        (yield* search.search({ query: "needle", limit: 1 })).matches.map(
+          (match) => match.threadId,
+        ),
+        [both],
+      );
       assert.deepEqual((yield* search.search({ query: "ne%le" })).matches, []);
     }),
   );
@@ -394,7 +400,7 @@ it.layer(layerTest)("ThreadSearch", (it) => {
       }),
   );
 
-  it.effect("demotes untouched user-created scheduled threads below normal threads", () =>
+  it.effect("lists recent scheduled matches first in the UI and demotes them in agent search", () =>
     Effect.gen(function* () {
       const projections = yield* ProjectionStore.ProjectionStoreV2;
       const search = yield* ThreadSearch.ThreadSearch;
@@ -425,6 +431,11 @@ it.layer(layerTest)("ThreadSearch", (it) => {
       const { matches } = yield* search.search({ query: "plover" });
       assert.deepEqual(
         matches.map((m) => m.threadId),
+        [scheduled, regular],
+      );
+      const agentResults = yield* search.searchThreads({ query: "plover" });
+      assert.deepEqual(
+        agentResults.matches.map((m) => m.threadId),
         [regular, scheduled],
       );
     }),

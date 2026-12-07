@@ -24,6 +24,10 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import {
+  compareMessageMatchRecency,
+  newestMessageMatchesFirst,
+} from "@t3tools/shared/personal/messageSearchRecency";
+import {
   EXACT_PHRASE_GAP,
   PHRASE_WORD_ACCENTS,
   messageSearchTokens,
@@ -689,6 +693,8 @@ export const make = Effect.gen(function* () {
       readonly excludedThreadIds?: ReadonlySet<ThreadId>;
       /** Off for an agent's search, which has no use for the user's picks. */
       readonly picks?: boolean;
+      /** Fork: the UI lists each thread by its newest matching message. Off for agents. */
+      readonly newestFirst?: boolean;
     },
   ) {
     // One message per thread: the best word match, then what the user wrote,
@@ -703,7 +709,9 @@ export const make = Effect.gen(function* () {
     };
     const newer = (left: Hit, right: Hit) =>
       (right.row.messageCreatedAt ?? "").localeCompare(left.row.messageCreatedAt ?? "");
+    const newestFirst = input.newestFirst ?? true;
     const compareHits = (left: Hit, right: Hit) =>
+      (newestFirst ? compareMessageMatchRecency(left.row, right.row) : 0) ||
       right.quality - left.quality ||
       Number(left.row.source !== "user") - Number(right.row.source !== "user") ||
       newer(left, right);
@@ -726,8 +734,9 @@ export const make = Effect.gen(function* () {
     // Matching messages per thread at its best quality: a thread that keeps
     // using the word ranks above a passing mention, and weaker hits ("Trust"
     // for "rust") never add to a whole word's count.
-    const hitCounts = new Map<ThreadId, number>();
-    const hitCount = (threadId: ThreadId) => hitCounts.get(threadId) ?? 1;
+    // Counted apart from the snippet, which may be a newer, weaker hit.
+    const bestQualityHits = new Map<ThreadId, { quality: number; count: number }>();
+    const hitCount = (threadId: ThreadId) => bestQualityHits.get(threadId)?.count ?? 1;
     const matchMessage = messageMatcher(input.query);
     for (const row of rows) {
       // A thread shows a link as its text, so messages are matched as they read. Webhook URL
@@ -737,10 +746,11 @@ export const make = Effect.gen(function* () {
       if (match === null) continue;
       const hit = { row, text, quality: match.quality, offset: match.offset };
       const current = best.get(row.threadId);
-      if (current === undefined || hit.quality > current.quality) {
-        hitCounts.set(row.threadId, 1);
-      } else if (hit.quality === current.quality) {
-        hitCounts.set(row.threadId, hitCount(row.threadId) + 1);
+      const strongest = bestQualityHits.get(row.threadId);
+      if (strongest === undefined || hit.quality > strongest.quality) {
+        bestQualityHits.set(row.threadId, { quality: hit.quality, count: 1 });
+      } else if (hit.quality === strongest.quality) {
+        strongest.count += 1;
       }
       if (current === undefined || compareHits(hit, current) < 0) best.set(row.threadId, hit);
     }
@@ -770,7 +780,7 @@ export const make = Effect.gen(function* () {
       }),
     );
     const now = DateTime.toEpochMillis(yield* DateTime.now);
-    const ranked = rankMessageMatches(
+    const relevance = rankMessageMatches(
       [...best.values()].map((hit) => ({
         ...hit,
         source: hit.row.source,
@@ -782,6 +792,7 @@ export const make = Effect.gen(function* () {
       now,
       { picks: input.picks ?? true },
     );
+    const ranked = newestFirst ? newestMessageMatchesFirst(relevance) : relevance;
     return {
       matches: ranked.slice(0, limit).map(({ row, text, quality, offset }) => ({
         hits: hitCount(row.threadId),
@@ -894,6 +905,7 @@ export const make = Effect.gen(function* () {
       projectIds: input.projectId === undefined ? null : [input.projectId],
       excludedThreadIds: shown,
       picks: false,
+      newestFirst: false,
     });
     const messageHits = matches
       .filter((match) => titleById.has(match.threadId))

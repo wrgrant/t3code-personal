@@ -63,7 +63,8 @@ import {
   threadSearchSubject,
   type ShownOrder,
 } from "@t3tools/client-runtime/state/thread-search";
-import { foldSearchQuery, rankMessageMatches } from "@t3tools/shared/paletteSearch";
+import { foldSearchQuery } from "@t3tools/shared/paletteSearch";
+import { rankMessageMatchesNewestFirst } from "@t3tools/shared/personal/messageSearchRecency";
 import { findForMessageMatch, openThreadFindOnQuery } from "./chat/threadFindStore";
 import {
   threadRuntimeCanArchive,
@@ -1507,7 +1508,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const rankedServerMatches =
     threadByMatchKey === null
       ? []
-      : rankMessageMatches(
+      : rankMessageMatchesNewestFirst(
           threadSearch.matches,
           (match) => {
             const thread = threadByMatchKey.get(threadSearchMatchKey(match));

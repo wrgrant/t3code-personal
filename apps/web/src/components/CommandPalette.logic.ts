@@ -42,6 +42,7 @@ import { type ReactNode } from "react";
 import { msg } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
 import { formatRelativeTimeLabel } from "../timestampFormat";
+import { paletteThreadActivityAt } from "~/personal/commandPalette/threadActivity";
 import { type Project, type SidebarThreadSummary, type Thread } from "../types";
 
 export const RECENT_THREAD_LIMIT = 12;
@@ -228,6 +229,8 @@ export interface CommandPaletteItem {
   readonly description?: ReactNode;
   readonly threadContentMatch?: CommandPaletteThreadContentMatch;
   readonly timestamp?: string;
+  /** Personal: a thread row's last activity, shown as its age. */
+  readonly threadActivityAt?: string;
   /** Thread rows rank by this, with use history, instead of by `searchTerms`. */
   readonly threadSearch?: ThreadSearchSubject;
   readonly threadRef?: ScopedThreadRef;
@@ -466,6 +469,7 @@ export type BuildThreadActionItemsThread = Pick<
       | "linkedPullRequest"
       | "branchPullRequest"
       | "opens"
+      | "latestRun"
       | "latestUserMessageAt"
       | "latestUserAuthoredMessageAt"
       | "delegatedFrom"
@@ -544,6 +548,7 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
           undefined,
           resolve,
         ),
+        threadActivityAt: paletteThreadActivityAt(thread),
         icon: input.icon,
       },
       leadingContent ? { titleLeadingContent: leadingContent } : {},

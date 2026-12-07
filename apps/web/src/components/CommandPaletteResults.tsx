@@ -29,6 +29,7 @@ import { getVirtualizedScrollFadeClassName } from "./ui/scroll-area";
 import { ProjectPinButton } from "./ProjectPinButton";
 import { SearchMatchHintLine, ThreadSearchMatchExcerpt } from "./ThreadSearchMatch";
 import { PickerRowContent } from "./ui/picker-row-content";
+import { ThreadActivityHint } from "~/personal/commandPalette/ThreadActivityHint";
 
 interface CommandPaletteResultsProps {
   emptyStateMessage?: string;
@@ -339,6 +340,9 @@ function CommandPaletteResultRow(props: {
         <span className="min-w-12 shrink-0 text-right text-xs tabular-nums text-muted-foreground/70">
           {props.item.timestamp}
         </span>
+      ) : null}
+      {props.item.threadActivityAt ? (
+        <ThreadActivityHint timestamp={props.item.threadActivityAt} />
       ) : null}
       {shortcutLabel ? <CommandShortcut>{shortcutLabel}</CommandShortcut> : null}
       {props.item.kind === "submenu" ? (

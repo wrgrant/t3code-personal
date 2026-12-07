@@ -7,12 +7,8 @@ import {
   type EnvironmentThreadSearchMatch,
   type ShownOrder,
 } from "@t3tools/client-runtime/state/thread-search";
-import {
-  foldSearchQuery,
-  PALETTE_MESSAGE_LIMIT,
-  pickedQuery,
-  rankMessageMatches,
-} from "@t3tools/shared/paletteSearch";
+import { foldSearchQuery, PALETTE_MESSAGE_LIMIT, pickedQuery } from "@t3tools/shared/paletteSearch";
+import { rankMessageMatchesNewestFirst } from "@t3tools/shared/personal/messageSearchRecency";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { MessageSquareIcon } from "lucide-react";
@@ -170,7 +166,7 @@ export function useCommandPaletteThreadItems(input: {
   const itemByValue = new Map(threadItems.map((item) => [item.value, item]));
   const itemForMatch = (match: EnvironmentThreadSearchMatch) =>
     itemByValue.get(`thread:${match.environmentId}:${match.threadId}`);
-  const rankedMessageItems = rankMessageMatches(
+  const rankedMessageItems = rankMessageMatchesNewestFirst(
     messageSearch.matches,
     (match) => itemForMatch(match)?.threadSearch,
     foldSearchQuery(threadSearchQuery),
