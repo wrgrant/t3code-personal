@@ -21,6 +21,7 @@ import {
   NonNegativeInt,
   ProjectId,
   clampedPositiveInt,
+  WorkItemDecisionInput,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
@@ -274,6 +275,14 @@ const SubmitOutputTool = Tool.make("t3_submit_output", {
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const RequestDecisionTool = Tool.make("t3_request_decision", {
+  ...commandTool,
+  description:
+    "Ask the user to decide a work item in this thread. The card stays open while turns continue. Give the question, your recommendation, and optional choices. The user's answer returns as a queued follow-up and closes that revision of the item.",
+  parameters: WorkItemDecisionInput,
+  success: Schema.Struct({ sequence: NonNegativeInt }),
+}).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
@@ -282,6 +291,7 @@ export const ThreadToolkit = Toolkit.make(
   ThreadOrganizeTool,
   ThreadGroupTool,
   PendingRequestTool,
+  RequestDecisionTool,
   QueueTool,
   SubmitOutputTool,
 );

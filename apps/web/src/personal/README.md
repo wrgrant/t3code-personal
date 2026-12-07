@@ -49,13 +49,18 @@ sidebar and palette tests assume upstream's behavior and are not part of the syn
 
 Each thread has a list of work items in flight (W1, W2, and so on) for PRs, deliverables and
 decisions. Agents keep the list with the `item_add`, `item_update` and `item_list` MCP tools. William
-sees it in the strip above the composer and can mark items done or dropped there. Before each turn
-goes to the provider, the server appends a `<state-of-play>` block to the turn's text: the open
+sees it in the strip above the composer and can mark items done or dropped there. Before an ordinary
+turn goes to the provider, the server appends a `<state-of-play>` block covering open
 items, what is waiting on William, and what closed since the last turn. If
 `T3_PERSONAL_TURN_CONTEXT_CMD` is set, the server runs it with the thread id (2-second timeout,
 failures ignored) and adds its stdout to the block. Assigning an item to another thread wakes that
 thread, a `done` wakes the thread that requested it, and `wakeAt` wakes the owner thread at that
-time. Wakes are queued in the store, so they survive restarts.
+time. The outbox survives restarts. Wakes accumulate while a thread is busy. When it becomes
+available, one digest gives it the current assignments, deadlines and requester completions.
+
+Use `t3_request_decision` in the owning thread with an item ref or ID, a question, a
+recommendation and optional choices. The card stays open through later turns and restarts. The
+answer queues a follow-up and closes the same item revision. Dismissing the card leaves the item open.
 
 Items live in `<stateDir>/personal-work-items.sqlite` (WAL, busy timeout), never in
 `statev2.sqlite`. The code is in `apps/server/src/personal/workItems/`. Server hook points:
@@ -71,7 +76,8 @@ Items live in `<stateDir>/personal-work-items.sqlite` (WAL, busy timeout), never
 Code outside T3, such as ea-jobs and a calendar sync, uses `bin/t3-items` (run with node 23 or
 later; it can be symlinked onto `PATH`). It writes the same file through the same rules as the
 tools. An `add` queues a wake for the owner thread (unless `--no-wake`), and the running server
-sends it within about 5 s, by the same path the tools' wakes take. Output is JSON on stdout.
+picks it up on its five-second check when the destination is available, by the same path the tools'
+wakes take. Output is JSON on stdout.
 Errors go to stderr as `{"error":{"code","message"}}`, with exit code 1, or 2 for usage errors.
 
 ```sh

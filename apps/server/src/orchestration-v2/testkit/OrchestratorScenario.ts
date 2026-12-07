@@ -186,6 +186,7 @@ function commandThreadIds(command: OrchestrationV2Command): ReadonlyArray<Thread
     case "queued-run.reorder":
     case "queued-run.cancel":
     case "queued-run.edit":
+    case "work-item.decision.open":
     case "runtime-request.respond":
     case "thread.user-input.dismiss":
     case "checkpoint.rollback":

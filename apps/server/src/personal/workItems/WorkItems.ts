@@ -8,6 +8,7 @@ import {
   type OrchestrationV2Notification,
   OrchestratorMcpFailure,
   ThreadId,
+  type WorkItemDecisionRef,
   type WorkItemWakeRef,
   WorkItemWakeReason,
 } from "@t3tools/contracts";
@@ -261,6 +262,28 @@ export const runDueWakes = Effect.gen(function* () {
     }
   });
   yield* sendQueuedWakes(store);
+});
+
+export const getDecisionItem = Effect.fn("WorkItems.getDecisionItem")(function* (
+  threadId: string,
+  item: string,
+) {
+  const store = yield* requireStore;
+  const match = Rules.decisionItem(store, threadId, item);
+  if (match !== undefined) return match;
+  return yield* new OrchestratorMcpFailure({
+    code: "invalid_request",
+    message: `No open work item ${item} in this thread.`,
+  });
+});
+
+export const closeDecision = Effect.fn("WorkItems.closeDecision")(function* (
+  threadId: string,
+  decision: WorkItemDecisionRef,
+) {
+  const store = yield* requireStore;
+  const now = yield* Clock.currentTimeMillis;
+  yield* Effect.sync(() => Rules.closeDecision(store, threadId, decision, now));
 });
 
 const TURN_CONTEXT_TIMEOUT_MS = 2_000;

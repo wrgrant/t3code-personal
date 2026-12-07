@@ -344,6 +344,7 @@ export interface ThreadPendingUserInput {
   readonly responseCapability: OrchestrationV2RuntimeRequest["responseCapability"]["type"];
   readonly responseMode?: "message";
   readonly dismissible: boolean;
+  readonly workItemDecision?: OrchestrationV2RuntimeRequest["workItemDecision"];
 }
 
 export interface PendingThreadRequests {
@@ -513,6 +514,9 @@ export function derivePendingThreadRequests(
           ...question,
           multiSelect: question.multiSelect ?? false,
         })),
+        ...(request.workItemDecision === undefined
+          ? {}
+          : { workItemDecision: request.workItemDecision }),
         responseCapability,
         dismissible: item.responseMode === "message" || responseCapability === "message",
         ...(item.responseMode === "message" || responseCapability === "message"

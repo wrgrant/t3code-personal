@@ -35,7 +35,7 @@ import {
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
   MessageId,
-  type NodeId,
+  NodeId,
   type ModelSelection,
   OrchestrationV2Command,
   type OrchestrationV2InternalCommand,
@@ -83,6 +83,7 @@ import {
   type ProviderThreadId,
   type ProviderDriverKind,
   RunId,
+  RuntimeRequestId,
   RUN_STOPPED_BY_USER_REASON,
   RuntimeMode,
   ThreadLinkedPullRequest,
@@ -762,6 +763,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "queued-run.reorder":
     case "queued-run.cancel":
     case "queued-run.edit":
+    case "work-item.decision.open":
     case "runtime-request.respond":
     case "runtime-request.delivery.fail":
     case "thread.user-input.dismiss":
@@ -12601,6 +12603,105 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  const dispatchWorkItemDecisionOpen = Effect.fn("Orchestrator.dispatchWorkItemDecisionOpen")(
+    function* (
+      command: Extract<OrchestrationV2Command, { readonly type: "work-item.decision.open" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const { threadId } = command;
+      const thread = yield* refuseNativeSubagentMessage(command);
+      yield* refuseMovedThread(command, thread.handoff);
+      if (thread.archivedAt !== null || thread.deletedAt !== null) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Open decisions in an active thread.",
+        });
+      }
+      const item = yield* WorkItems.getDecisionItem(threadId, command.item).pipe(
+        mapDispatchError(command),
+      );
+      const workItemDecision = { itemId: item.id, revision: item.revision };
+      const requestId = RuntimeRequestId.make(`decision:${item.id}:${item.revision}`);
+      const existing = yield* projectionStore
+        .getRuntimeRequest(threadId, requestId)
+        .pipe(mapDispatchError(command));
+      if (existing !== undefined) return;
+
+      const now = yield* DateTime.now;
+      const nodeId = NodeId.make(`node:${requestId}`);
+      const emitEvent = emit(events, command);
+      const common = { threadId, nodeId, occurredAt: now };
+      const node = {
+        id: nodeId,
+        threadId,
+        runId: null,
+        parentNodeId: null,
+        rootNodeId: nodeId,
+        kind: "user_input_request",
+        status: "waiting",
+        countsForRun: false,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        runtimeRequestId: requestId,
+        checkpointScopeId: null,
+        startedAt: now,
+        completedAt: null,
+      } as const;
+      yield* emitEvent({ ...common, type: "node.updated", payload: node });
+      yield* emitEvent({
+        ...common,
+        type: "runtime-request.updated",
+        payload: {
+          id: requestId,
+          nodeId,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "message" },
+          workItemDecision,
+          createdAt: now,
+          resolvedAt: null,
+        },
+      });
+      yield* emitEvent({
+        ...common,
+        type: "turn-item.updated",
+        payload: {
+          id: TurnItemId.make(`turn-item:${requestId}`),
+          type: "user_input_request",
+          threadId,
+          runId: null,
+          nodeId,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: yield* nextTurnItemOrdinal({ thread }),
+          status: "waiting",
+          title: item.title,
+          startedAt: now,
+          completedAt: null,
+          updatedAt: now,
+          requestId,
+          responseMode: "message",
+          questions: [
+            {
+              id: "decision",
+              header: item.title,
+              question: `${command.question}\n\n${command.recommendation}`,
+              options: command.options ?? [],
+              allowCustomAnswer: true,
+              required: true,
+            },
+          ],
+        },
+      });
+    },
+  );
+
   const dispatchRuntimeRequestRespond = Effect.fn("Orchestrator.dispatchRuntimeRequestRespond")(
     function* (
       command: Extract<OrchestrationV2Command, { readonly type: "runtime-request.respond" }>,
@@ -12944,31 +13045,65 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         >["dispatchMode"] = {
           type: "queue_after_active",
         };
-        const {
-          run: activeRun,
-          providerThread: activeProviderThread,
-          providerTurn: activeProviderTurn,
-        } = yield* projectionStore
-          .getRunningTurnContext(command.threadId)
-          .pipe(mapDispatchError(command));
-        if (activeRun && activeProviderTurn && activeProviderThread?.providerSessionId) {
-          const activeSession = yield* providerSessions
-            .get(activeProviderThread.providerSessionId)
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new OrchestratorDispatchError({
-                    commandId: command.commandId,
-                    commandType: command.type,
-                    cause,
-                  }),
-              ),
-            );
-          if (
-            Option.isSome(activeSession) &&
-            activeSession.value.providerSession.capabilities.turns.supportsActiveSteering
-          ) {
-            dispatchMode = { type: "steer_active", targetRunId: activeRun.id };
+        const workItemDecision = runtimeRequest.workItemDecision;
+        const decisionAnswer = typeof answers?.decision === "string" ? answers.decision.trim() : "";
+        if (workItemDecision !== undefined) {
+          if (decisionAnswer === "") {
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: "Enter a decision before sending.",
+            });
+          }
+          const item = yield* WorkItems.getDecisionItem(
+            command.threadId,
+            workItemDecision.itemId,
+          ).pipe(Effect.orElseSucceed(() => undefined));
+          if (item?.revision !== workItemDecision.revision) {
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: "This work item changed. Dismiss this decision and ask for an updated one.",
+            });
+          }
+          // The receipt and follow-up commit together. The side store closes the same revision
+          // when this replay-safe effect runs, even if the server exited just after the commit.
+          yield* Ref.update(effects, (existing) => [
+            ...existing,
+            {
+              id: `effect:${command.commandId}:decision.close:${command.requestId}`,
+              commandId: command.commandId,
+              threadId: command.threadId,
+              request: { type: "decision.close", decision: workItemDecision },
+            } satisfies PendingOrchestrationEffectV2,
+          ]);
+        } else {
+          const {
+            run: activeRun,
+            providerThread: activeProviderThread,
+            providerTurn: activeProviderTurn,
+          } = yield* projectionStore
+            .getRunningTurnContext(command.threadId)
+            .pipe(mapDispatchError(command));
+          if (activeRun && activeProviderTurn && activeProviderThread?.providerSessionId) {
+            const activeSession = yield* providerSessions
+              .get(activeProviderThread.providerSessionId)
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new OrchestratorDispatchError({
+                      commandId: command.commandId,
+                      commandType: command.type,
+                      cause,
+                    }),
+                ),
+              );
+            if (
+              Option.isSome(activeSession) &&
+              activeSession.value.providerSession.capabilities.turns.supportsActiveSteering
+            ) {
+              dispatchMode = { type: "steer_active", targetRunId: activeRun.id };
+            }
           }
         }
         const answer = {
@@ -12976,7 +13111,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandId: command.commandId,
           threadId: command.threadId,
           messageId: MessageId.make(`async-answer:${command.requestId}`),
-          text: replies.join("\n\n"),
+          text: workItemDecision === undefined ? replies.join("\n\n") : decisionAnswer,
+          ...(workItemDecision === undefined
+            ? {}
+            : {
+                explicitQueue: true as const,
+                context: { version: 1 as const, records: [], workItemDecision },
+              }),
           attachments: Object.values(command.attachmentsByQuestionId ?? {}).flat(),
           createdBy: "user" as const,
           creationSource: "server" as const,
@@ -17605,6 +17746,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "prepared-run.retry":
         yield* dispatchPreparedRunRetry(command, events);
         break;
+      case "work-item.decision.open":
+        yield* dispatchWorkItemDecisionOpen(command, events);
+        break;
       case "runtime-request.respond":
         yield* dispatchRuntimeRequestRespond(command, events, effects);
         break;
@@ -18008,6 +18152,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (command.type === "message.dispatch" &&
             command.notification?.source.kind === "work_item") ||
           isUnobservedAcknowledgement(command) ||
+          command.type === "work-item.decision.open" ||
           command.type === "thread.background-work.settle" ||
           // A stale visit changes no read state.
           command.type === "thread.visit" ||

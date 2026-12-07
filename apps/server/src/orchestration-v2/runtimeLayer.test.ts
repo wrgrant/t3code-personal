@@ -1,3 +1,5 @@
+import * as WorkItems from "../personal/workItems/WorkItems.ts";
+import { WorkItemStore } from "../personal/workItems/WorkItemStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -13,6 +15,7 @@ import { createOrchestrationV2TurnItemVisibility } from "@t3tools/shared/orchest
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
@@ -362,26 +365,29 @@ const layerProjectionReplayTest = ProjectionReplay.layer.pipe(
   ),
 );
 
-const layerTest = Layer.mergeAll(
-  RuntimeLayer.layer,
-  layerProjectionReplayTest,
-  RuntimeLayer.layerEventSink,
-  ProjectStore.layer,
-  ProjectionStore.layer,
-  EffectOutbox.layer,
-  ThreadCommandExecutor.layer,
-).pipe(
-  Layer.provide(McpSessionRegistryTestkit.layer),
-  Layer.provide(McpProviderSessions.layer),
-  Layer.provide(SqlitePersistence.layerMemory),
-  Layer.provide(layerCheckpointStoreTest),
-  Layer.provide(layerServerConfig),
-  Layer.provideMerge(ServerSettings.layerTest()),
-  Layer.provide(layerTestProviderInstanceRegistry),
-  Layer.provide(layerGitWorkflowTest),
-  Layer.provide(layerProjectServiceTest),
-  Layer.provide(layerPlatformTest),
-);
+const makeLayerTest = <E, R>(database: Layer.Layer<SqlClient.SqlClient, E, R>) =>
+  Layer.mergeAll(
+    RuntimeLayer.layer,
+    layerProjectionReplayTest,
+    RuntimeLayer.layerEventSink,
+    ProjectStore.layer,
+    ProjectionStore.layer,
+    EffectOutbox.layer,
+    ThreadCommandExecutor.layer,
+  ).pipe(
+    Layer.provide(McpSessionRegistryTestkit.layer),
+    Layer.provide(McpProviderSessions.layer),
+    Layer.provide(database),
+    Layer.provide(layerCheckpointStoreTest),
+    Layer.provide(layerServerConfig),
+    Layer.provideMerge(ServerSettings.layerTest()),
+    Layer.provide(layerTestProviderInstanceRegistry),
+    Layer.provide(layerGitWorkflowTest),
+    Layer.provide(layerProjectServiceTest),
+    Layer.provide(layerPlatformTest),
+  );
+
+const layerTest = makeLayerTest(SqlitePersistence.layerMemory);
 
 const layerLegacyImportTest = Layer.merge(RuntimeLayer.layer, layerProjectionReplayTest).pipe(
   Layer.provide(McpSessionRegistryTestkit.layer),
@@ -1189,6 +1195,172 @@ const layerSharedApplicationDataPlaneTest = Layer.mergeAll(
   Layer.provide(layerTestProviderInstanceRegistry),
   Layer.provide(layerGitWorkflowTest),
   Layer.provide(layerPlatformTest),
+);
+
+it.effect(
+  "keeps a work-item decision open through a heartbeat and closes just its item after restart",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped();
+      const database = SqlitePersistence.layerFromPath(path.join(directory, "statev2.sqlite"));
+      const itemsPath = path.join(directory, "personal-work-items.sqlite");
+      const threadId = ThreadId.make("maple-workshop");
+      const runServer = <A, E>(
+        run: (
+          store: WorkItemStore,
+        ) => Effect.Effect<
+          A,
+          E,
+          | Orchestrator.OrchestratorV2
+          | EffectWorker.OrchestrationEffectWorkerV2
+          | ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService
+          | EventSink.EventSinkV2
+        >,
+      ) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const store = yield* Effect.acquireRelease(
+              Effect.sync(() => {
+                const store = new WorkItemStore(itemsPath);
+                WorkItems.setStoreForTests(store);
+                return store;
+              }),
+              (store) =>
+                Effect.sync(() => {
+                  WorkItems.setStoreForTests(undefined);
+                  store.close();
+                }),
+            );
+            return yield* run(store).pipe(Effect.provide(makeLayerTest(database)));
+          }),
+        );
+      const heartbeatMessage = (key: string) =>
+        ({
+          type: "message.dispatch",
+          commandId: CommandId.make(`maple-heartbeat:${key}`),
+          threadId,
+          messageId: MessageId.make(`maple-heartbeat-message:${key}`),
+          text: "Workshop heartbeat",
+          attachments: [],
+          createdBy: "agent",
+          creationSource: "server",
+          dispatchMode: { type: "queue_after_active" },
+        }) as const;
+      const decision = yield* runServer((store) =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("maple-create"),
+            createdBy: "user",
+            creationSource: "web",
+            threadId,
+            projectId: ProjectId.make("maple-project"),
+            title: "Workshop planning",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: process.cwd(),
+          });
+          const item = store.add(
+            { ownerThreadId: threadId, requester: "william", title: "Panel finish" },
+            1,
+          );
+          const other = store.add(
+            { ownerThreadId: threadId, requester: "william", title: "Label shelves" },
+            2,
+          );
+          const open = {
+            type: "work-item.decision.open",
+            commandId: CommandId.make("maple-ask"),
+            threadId,
+            item: item.ref,
+            question: "Choose a finish for the sample panels.",
+            recommendation: "Matte matches the existing trim.",
+            options: [
+              { label: "Matte", description: "Matches the trim" },
+              { label: "Satin", description: "Easier to wipe clean" },
+            ],
+          } as const;
+          yield* orchestrator.dispatch(open);
+          yield* orchestrator.dispatch({ ...open, commandId: CommandId.make("maple-ask-repeat") });
+          const pending = yield* orchestrator.getThreadProjection(threadId);
+          assert.lengthOf(pending.runtimeRequests, 1);
+          const request = pending.runtimeRequests[0]!;
+          assert.equal(request.status, "pending");
+          const shell = yield* orchestrator.getThreadShell(threadId);
+          assert.isNotNull(shell);
+          assert.equal(shell?.pendingRuntimeRequest?.id, request.id);
+          assert.equal(shell?.pendingRuntimeRequest?.blocking, false);
+          assert.equal(
+            projectThreadAwarenessV2({
+              thread: shell!,
+              project: { title: "Maple Workshop" },
+              environmentId: EnvironmentId.make("maple"),
+            })?.phase,
+            "waiting_for_input",
+          );
+
+          yield* orchestrator.dispatch(heartbeatMessage("before-restart"));
+          const heartbeat = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(heartbeat.runs[0]?.status, "starting");
+          assert.equal(heartbeat.runtimeRequests[0]?.status, "pending");
+          return { requestId: request.id, item, other };
+        }),
+      );
+      const answer = {
+        type: "runtime-request.respond",
+        commandId: CommandId.make("maple-answer"),
+        threadId,
+        requestId: decision.requestId,
+        answers: { decision: "Matte" },
+      } as const;
+      yield* runServer(() =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          yield* (yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService).reconcile(
+            "startup",
+          );
+          assert.equal(
+            (yield* orchestrator.getThreadProjection(threadId)).runtimeRequests[0]?.status,
+            "pending",
+          );
+          yield* orchestrator.dispatch(heartbeatMessage("after-restart"));
+          const accepted = yield* orchestrator.dispatch(answer);
+          assert.equal((yield* orchestrator.dispatch(answer)).sequence, accepted.sequence);
+          const after = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(after.runtimeRequests[0]?.status, "resolved");
+          assert.equal(
+            after.messages.filter((message) => message.id === `async-answer:${decision.requestId}`)
+              .length,
+            1,
+          );
+          const reply = after.messages.at(-1);
+          assert.equal(after.runs.find((run) => run.id === reply?.runId)?.status, "queued");
+          assert.equal(reply?.text, "Matte");
+          assert.deepEqual(reply?.context?.workItemDecision, {
+            itemId: decision.item.id,
+            revision: decision.item.revision,
+          });
+          // Leave before running the decision receipt to exercise recovery of the close itself.
+        }),
+      );
+      yield* runServer((store) =>
+        Effect.gen(function* () {
+          const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+          yield* recovery.reconcile("startup");
+          yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+          assert.equal(store.get(decision.item.id)?.status, "done");
+          assert.equal(store.get(decision.other.id)?.status, "worker on it");
+          const after = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(threadId);
+          assert.lengthOf(after.runtimeRequests, 1);
+          assert.equal(after.runtimeRequests[0]?.status, "resolved");
+        }),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {

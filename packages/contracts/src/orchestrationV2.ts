@@ -1,4 +1,4 @@
-import { OrchestrationMessageContext } from "./composerContext.ts";
+import { OrchestrationMessageContext, WorkItemDecisionRef } from "./composerContext.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
 import { withCompactShellWire } from "./orchestrationV2ShellWire.ts";
 import * as DateTime from "effect/DateTime";
@@ -1541,6 +1541,7 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
     Schema.Struct({ type: Schema.Literal("message") }),
     Schema.Struct({ type: Schema.Literal("not_resumable"), reason: Schema.String }),
   ]),
+  workItemDecision: Schema.optional(WorkItemDecisionRef),
   createdAt: Schema.DateTimeUtc,
   resolvedAt: Schema.NullOr(Schema.DateTimeUtc),
   decision: Schema.optional(ProviderApprovalDecision),
@@ -3668,6 +3669,20 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
 ]);
 export type OrchestrationV2DomainEventJson = typeof OrchestrationV2DomainEventJson.Type;
 
+export const WorkItemDecisionInput = Schema.Struct({
+  item: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+  question: TrimmedNonEmptyString.check(Schema.isMaxLength(1_000)),
+  recommendation: TrimmedNonEmptyString.check(Schema.isMaxLength(2_000)),
+  options: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        label: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
+        description: TrimmedNonEmptyString.check(Schema.isMaxLength(400)),
+      }),
+    ).check(Schema.isMaxLength(6)),
+  ),
+});
+
 export const OrchestrationV2Command = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("thread.stop"),
@@ -4128,6 +4143,12 @@ export const OrchestrationV2Command = Schema.Union([
     text: Schema.String,
     // Replaces all attachments; absent preserves them for older clients editing text.
     attachments: Schema.optional(Schema.Array(ChatAttachment)),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("work-item.decision.open"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    ...WorkItemDecisionInput.fields,
   }),
   Schema.Struct({
     type: Schema.Literal("runtime-request.respond"),

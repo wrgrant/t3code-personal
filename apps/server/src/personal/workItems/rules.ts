@@ -1,6 +1,7 @@
 // @effect-diagnostics globalDate:off -- plain functions shared with the bare-node CLI.
-import type { WorkItemWakeReason } from "@t3tools/contracts";
+import type { WorkItemDecisionRef, WorkItemWakeReason } from "@t3tools/contracts";
 import {
+  isOpenStatus,
   WORK_ITEM_STATUSES,
   type WorkItem,
   type WorkItemLinks,
@@ -134,23 +135,43 @@ export const updateItem = (
       const title = checkTitle(patch.title);
       if (!title.ok) return title;
     }
-    const after = store.update(before.id, patch, now) ?? before;
-    if (
-      before.status !== "done" &&
-      after.status === "done" &&
-      after.requester !== "william" &&
-      after.requester !== after.ownerThreadId
-    ) {
-      queueWake(
-        store,
-        after.requester,
-        after,
-        { kind: "done", ownerThreadId: after.ownerThreadId },
-        `${after.id}:done:${after.updatedAt}`,
-        now,
-      );
-    }
-    return { ok: true, value: after };
+    return { ok: true, value: applyPatch(store, before, patch, now) };
+  });
+
+const applyPatch = (store: WorkItemStore, before: WorkItem, patch: WorkItemPatch, now: number) => {
+  const after = store.update(before.id, patch, now) ?? before;
+  if (
+    before.status !== "done" &&
+    after.status === "done" &&
+    after.requester !== "william" &&
+    after.requester !== after.ownerThreadId
+  ) {
+    queueWake(
+      store,
+      after.requester,
+      after,
+      { kind: "done", ownerThreadId: after.ownerThreadId },
+      `${after.id}:done:${after.revision}`,
+      now,
+    );
+  }
+  return after;
+};
+
+export const decisionItem = (store: WorkItemStore, threadId: string, idOrRef: string) => {
+  const item = store.find(idOrRef, threadId);
+  return item?.ownerThreadId === threadId && isOpenStatus(item.status) ? item : undefined;
+};
+
+export const closeDecision = (
+  store: WorkItemStore,
+  threadId: string,
+  decision: WorkItemDecisionRef,
+  now: number,
+) =>
+  store.transaction(() => {
+    const item = decisionItem(store, threadId, decision.itemId);
+    if (item?.revision === decision.revision) applyPatch(store, item, { status: "done" }, now);
   });
 
 /** What a tool, the strip or the CLI returns for an item: ISO times, no empty fields. */

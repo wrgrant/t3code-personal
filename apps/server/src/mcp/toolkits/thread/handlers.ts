@@ -277,6 +277,15 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       }),
     ),
   ),
+  t3_request_decision: McpToolAccess.writesThreads(
+    () => [undefined],
+    (input) =>
+      dispatch(undefined, (common) => ({
+        ...common,
+        ...input,
+        type: "work-item.decision.open",
+      })),
+  ),
   t3_pending_request: McpToolAccess.either(
     (input) => input.action !== "respond",
     McpToolAccess.reads((input) =>
@@ -298,10 +307,17 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       Effect.gen(function* () {
         const requestId = yield* required(input.requestId, "requestId");
         const answers = yield* required(input.answers, "answers");
-        const { threads, projection } = yield* readQuestion({
+        const { threads, projection, request } = yield* readQuestion({
           threadId: input.threadId,
           requestId,
         });
+        if (request.workItemDecision !== undefined) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "The user answers work-item decisions from the card.",
+          });
+        }
+
         const result = yield* threads
           .dispatch({
             type: "runtime-request.respond",

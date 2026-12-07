@@ -338,10 +338,17 @@ export function usePendingThreadRequests(input: {
     pendingRequests.approvals.length === 0
       ? NO_PENDING_APPROVALS
       : derivePendingApprovals(pendingRequests.approvals);
-  const pendingUserInputs =
+  const allPendingUserInputs =
     pendingRequests.userInputs.length === 0
       ? NO_PENDING_USER_INPUTS
       : derivePendingUserInputs(pendingRequests.userInputs);
+  const pendingUserInputs =
+    allPendingUserInputs.length === 0
+      ? NO_PENDING_USER_INPUTS
+      : allPendingUserInputs.filter((input) => input.workItemDecision === undefined);
+  const pendingDecision = allPendingUserInputs.find(
+    (input) => input.workItemDecision !== undefined,
+  );
   const activePendingUserInput = pendingUserInputs[0] ?? null;
   const activePendingRequestKey = userInputDraftKey(
     environmentId,
@@ -403,7 +410,7 @@ export function usePendingThreadRequests(input: {
   ) => {
     if (!activeThreadId || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))
       return;
-    const pendingInput = pendingUserInputs.find((input) => input.requestId === requestId);
+    const pendingInput = allPendingUserInputs.find((input) => input.requestId === requestId);
     if (!pendingInput || pendingInput.responseCapability === "not_resumable") return;
     const responseKey = JSON.stringify([environmentId, activeThreadId, requestId]);
     if (userInputResponsesInFlight.current.has(responseKey)) return;
@@ -507,6 +514,8 @@ export function usePendingThreadRequests(input: {
       setRespondingUserInputRequestIds((existing) => existing.filter((id) => id !== requestId));
     });
   };
+
+  const onRespondToUserInputStable = useStableCallback(onRespondToUserInput);
 
   const onDismissUserInput = async (requestId: RuntimeRequestId) => {
     if (!activeThreadId) return;
@@ -715,6 +724,11 @@ export function usePendingThreadRequests(input: {
   return {
     pendingApprovals,
     pendingUserInputs,
+    pendingDecision,
+    pendingDecisionResponding:
+      pendingDecision !== undefined &&
+      respondingUserInputRequestIds.includes(pendingDecision.requestId),
+    onRespondToUserInput: onRespondToUserInputStable,
     activePendingApproval,
     activePendingUserInput,
     activePendingIsResponding,

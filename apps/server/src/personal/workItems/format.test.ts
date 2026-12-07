@@ -14,6 +14,7 @@ const item = (overrides: Partial<WorkItem>): WorkItem => ({
   note: null,
   wakeAt: null,
   wakeVersion: 0,
+  revision: 0,
   createdAt: 0,
   updatedAt: 0,
   ...overrides,

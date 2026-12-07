@@ -1441,10 +1441,14 @@ export const layer: Layer.Layer<
       });
       let effectiveHandoffs = handoffs;
       let resumeFellBack = false;
+      const decision = providerMessage.context?.workItemDecision;
       const messageText = withMessageSenderNote(
         providerMessage,
         projectComposerContextForProvider({
-          text: providerMessage.text,
+          text:
+            decision === undefined
+              ? providerMessage.text
+              : `Work-item decision for ${decision.itemId}, revision ${decision.revision}.\n\n${providerMessage.text}`,
           records: providerMessage.context?.records ?? [],
         }),
       );

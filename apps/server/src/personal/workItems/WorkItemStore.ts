@@ -38,6 +38,7 @@ export interface WorkItem {
   /** Epoch ms. */
   readonly wakeAt: number | null;
   readonly wakeVersion: number;
+  readonly revision: number;
   readonly createdAt: number;
   readonly updatedAt: number;
 }
@@ -84,6 +85,7 @@ interface Row {
   readonly note: string | null;
   readonly wake_at: number | null;
   readonly wake_version: number;
+  readonly revision: number;
   readonly created_at: number;
   readonly updated_at: number;
 }
@@ -100,6 +102,7 @@ CREATE TABLE IF NOT EXISTS work_items (
   note TEXT,
   wake_at INTEGER,
   wake_version INTEGER NOT NULL DEFAULT 0,
+  revision INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   UNIQUE (owner_thread_id, seq)
@@ -149,6 +152,7 @@ const toItem = (row: Row): WorkItem => ({
   note: row.note,
   wakeAt: row.wake_at,
   wakeVersion: row.wake_version,
+  revision: row.revision,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
 });
@@ -167,6 +171,13 @@ export class WorkItemStore {
           .get()
       ) {
         this.#db.exec("ALTER TABLE work_items ADD COLUMN wake_version INTEGER NOT NULL DEFAULT 0");
+      }
+      if (
+        !this.#db
+          .prepare("SELECT 1 FROM pragma_table_info('work_items') WHERE name = 'revision'")
+          .get()
+      ) {
+        this.#db.exec("ALTER TABLE work_items ADD COLUMN revision INTEGER NOT NULL DEFAULT 0");
       }
       if (
         !this.#db
@@ -256,7 +267,7 @@ export class WorkItemStore {
     this.#db
       .prepare(
         `UPDATE work_items SET title = ?, status = ?, links = ?, note = ?, wake_at = ?,
-           wake_version = wake_version + ?, updated_at = ?
+           wake_version = wake_version + ?, revision = revision + 1, updated_at = ?
          WHERE id = ?`,
       )
       .run(
