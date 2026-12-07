@@ -1,3 +1,5 @@
+> **This repo is William's fork (T3 Personal).** Before you change code outside a `personal/` folder, read the Maintenance budget in `apps/web/src/personal/README.md`. `scripts/personal/footprint.ts` checks it on every commit.
+
 # T3 Code
 
 T3 Code is a minimal GUI for coding agents. A Node WebSocket server wraps provider CLIs and agents (Codex, Claude Code, Cursor, Grok, OpenCode, Antigravity, Kiro, Pi, Muse Code, fx) and serves web, desktop, and mobile clients.

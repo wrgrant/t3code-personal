@@ -59,6 +59,34 @@ deny rules, `recordClaudeInit`), `CodexAdapterV2.ts`
 `nativeBlocks` field on `McpProviderSessionTools` in `packages/provider-core`, and
 `provider/agentContextBudget.json` for the extra tool.
 
+## Maintenance budget
+
+Every line the fork changes in an upstream file is a conflict on some future upstream sync.
+`scripts/personal/footprint.ts` measures that footprint: it diffs the merge base with
+`origin/main` against your changes and counts added plus deleted lines in every file outside a
+`personal/` folder (and outside fork-only files such as `bin/t3-items`). The pre-commit hook runs
+it with `--staged`. It fails when a file goes over its allowance in
+`scripts/personal/footprint-budget.json`, when an upstream file changes with no entry, or when a
+forbidden path (`packages/contracts/**`, translation catalogs) is touched beyond its recorded
+exception. Today's contracts and catalog edits from work-item decision cards are those exceptions;
+they can only shrink.
+
+Run `node scripts/personal/footprint.ts` for the table (largest first: lines, added, deleted,
+budget, file), `--json` for scripts, and `--tighten` after a cleanup to lower every allowance to
+today's actual so the gain locks in.
+
+A fork feature, in order of preference:
+
+1. lives in fork-only routes, toolkits and mounts (`PersonalHost`, `/api/personal/*`, MCP
+   toolkits), with no upstream edits;
+2. reaches an upstream file through a one- or two-line hook listed in the table above;
+3. never puts logic inside upstream core files (orchestration, contracts);
+4. when it needs a real seam in core, proposes a small, generic upstream PR that adds the seam.
+   That PR is outward-facing, so it is William's call.
+
+When the check fails, move the logic into `personal/` behind a hook. If the change truly belongs
+in the upstream file, raise its allowance in the same commit and say why in the commit message.
+
 An upstream export that only upstream's replaced UI calls keeps its code and gets a one-line
 `/** @public … */` tag, so Knip passes without deleting upstream code a sync would bring back.
 
