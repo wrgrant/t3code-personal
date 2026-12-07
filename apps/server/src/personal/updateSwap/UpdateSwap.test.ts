@@ -13,7 +13,7 @@ import {
   STALLED_AFTER_MS,
   type SwapRecord,
 } from "./swapState.ts";
-import { type CommandResult, makeUpdateSwap } from "./UpdateSwap.ts";
+import { type CommandResult, defaultSwapConfig, makeUpdateSwap } from "./UpdateSwap.ts";
 
 const T0 = Date.parse("2026-12-07T12:00:00Z");
 const LIVE = "b".repeat(40);
@@ -197,5 +197,19 @@ describe("update swap service", () => {
     const dismissed = await t.service.cancel();
     assert.strictEqual(typeof dismissed === "string" ? null : dismissed.swap.state, "idle");
     assert.deepStrictEqual(t.commands, ["swap"]);
+  });
+});
+
+describe("defaultSwapConfig", () => {
+  it("marks the default swap as the pill's click, so the vault tool lets it swap", () => {
+    const { swapCommand } = defaultSwapConfig({}, "/state");
+    assert.match(swapCommand, /^T3_PERSONAL_SWAP_CLICKED=1 python3 '.+' restart --max-wait 7200$/);
+  });
+
+  it("runs an overriding command as given", () => {
+    assert.strictEqual(
+      defaultSwapConfig({ T3_PERSONAL_SWAP_CMD: "fake-swap" }, "/state").swapCommand,
+      "fake-swap",
+    );
   });
 });

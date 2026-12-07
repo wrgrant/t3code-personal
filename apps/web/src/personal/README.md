@@ -107,7 +107,8 @@ strip works over cookie and bearer connections. It stays hidden over T3 Connect 
 
 When the fork server has a newer build staged (a passing upstream sync or a merged fix runs
 `t3_personal_server.py build`), a small banner at the top of the window offers one button. It
-runs the tool's `restart --max-wait 7200`, which hands itself to launchd, waits until no provider
+runs the tool's `restart --max-wait 7200` with `T3_PERSONAL_SWAP_CLICKED=1`, the only swap the tool
+allows (agents only stage builds). The tool hands itself to launchd, waits until no provider
 turn is running, swaps the slot and restarts. New turns are not held while it waits; Cancel stops
 the wait. Once the server comes back on the requested sha, the window that clicked reloads once
 and says "Updated to <sha>". A failure shows the tool's error, and says when it rolled back.

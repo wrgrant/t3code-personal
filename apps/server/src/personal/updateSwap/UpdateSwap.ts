@@ -159,8 +159,10 @@ export function defaultSwapConfig(env: NodeJS.ProcessEnv, stateDir: string) {
         env.T3_PERSONAL_SERVER_LIVE?.trim() || NodePath.join(home, "Code/t3code-personal-server"),
     },
     recordFile: NodePath.join(stateDir, "personal", "update-swap.json"),
+    // The vault tool swaps only when the pill's click asks; agents can only stage a build.
     swapCommand:
-      env.T3_PERSONAL_SWAP_CMD?.trim() || `python3 ${quote(VAULT_TOOL)} restart --max-wait 7200`,
+      env.T3_PERSONAL_SWAP_CMD?.trim() ||
+      `T3_PERSONAL_SWAP_CLICKED=1 python3 ${quote(VAULT_TOOL)} restart --max-wait 7200`,
     cancelCommand:
       env.T3_PERSONAL_SWAP_CANCEL_CMD?.trim() ||
       `launchctl bootout gui/$(id -u)/local.t3-personal.deploy-once`,
