@@ -24,10 +24,17 @@ export const layer = Layer.unwrap(
     const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
     const runningTurnStarts = () =>
       runPromise(
+        // A provider-native subagent keeps working inside its parent's provider session after the
+        // parent's turn ends, so a restart would kill it too. App-owned subagents run in their own
+        // threads, whose turns the first query already counts.
         sql<{ readonly startedAt: string | null }>`
           SELECT started_at AS "startedAt"
           FROM orchestration_v2_projection_provider_turns
           WHERE status = 'running'
+          UNION ALL
+          SELECT COALESCE(started_at, updated_at) AS "startedAt"
+          FROM orchestration_v2_projection_subagents
+          WHERE origin = 'provider_native' AND status IN ('pending', 'running', 'waiting')
         `.pipe(Effect.map((rows) => rows.map((row) => row.startedAt))),
       );
     const swap = makeUpdateSwap({
