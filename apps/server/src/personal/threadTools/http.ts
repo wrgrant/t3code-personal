@@ -1,0 +1,181 @@
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  CommandId,
+  type OrchestrationV2ThreadShell,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+
+import * as ServerConfig from "../../config.ts";
+import { authenticateRawRouteWithScope } from "../../http.ts";
+import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import { shellIsRunning } from "../settleWhenDone.ts";
+import {
+  configureThreadToolsStore,
+  defaultToolRows,
+  followsDefault,
+  readThreadToolsProfile,
+  type RecentToolUse,
+  serversUsedBy,
+  withDefaultChanges,
+  withKeptOn,
+  writeThreadToolsProfile,
+} from "./threadTools.ts";
+
+/** The "Default tools…" screen reads and sets per-server defaults here. */
+const DEFAULTS_ROUTE = "/api/personal/thread-tools/defaults";
+/** How far back "recent turns" reach: the newest turn items of each open thread. */
+const RECENT_ITEMS = 400;
+
+const NO_STORE = { "cache-control": "no-store" };
+const json = (body: unknown, status = 200) =>
+  HttpServerResponse.jsonUnsafe(body, { status, headers: NO_STORE });
+
+const SaveBody = Schema.Struct({
+  defaults: Schema.Record(Schema.String, Schema.Literals(["on", "off"])),
+  /** Threads that keep each server switched off here, as their own "on" switch. */
+  keepOn: Schema.optional(Schema.Array(Schema.String)),
+});
+
+export const layer = Layer.unwrap(
+  Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    configureThreadToolsStore(config.stateDir);
+    const sql = yield* SqlClient.SqlClient;
+    const engine = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+
+    const readShell = (threadId: string) =>
+      projections.getThreadShell(ThreadId.make(threadId)).pipe(Effect.orElseSucceed(() => null));
+
+    /** Open, unsettled threads and the tool names their newest turn items called. */
+    const recentToolUses = Effect.gen(function* () {
+      const threads = (yield* projections.listActiveThreads()).filter(
+        (thread) => thread.settledOverride !== "settled",
+      );
+      return yield* Effect.forEach(threads, (thread) =>
+        sql<{ readonly tool: string | null }>`
+          SELECT DISTINCT json_extract(payload_json, '$.toolName') AS tool
+          FROM (
+            SELECT type, payload_json FROM orchestration_v2_projection_turn_items
+            WHERE thread_id = ${thread.id}
+            ORDER BY ordinal DESC
+            LIMIT ${RECENT_ITEMS}
+          )
+          WHERE type = 'dynamic_tool'
+        `.pipe(
+          Effect.map((rows): RecentToolUse => ({
+            threadId: thread.id,
+            title: thread.title,
+            toolNames: rows.flatMap((row) => (row.tool === null ? [] : [row.tool])),
+          })),
+        ),
+      );
+    });
+
+    /** The defaults screen: every server, and per server the open threads it would leave. */
+    const describe = Effect.gen(function* () {
+      const profile = readThreadToolsProfile();
+      const used = serversUsedBy(profile, yield* recentToolUses);
+      const shells = new Map<string, OrchestrationV2ThreadShell | null>();
+      const servers = [];
+      for (const row of defaultToolRows(profile)) {
+        const usedBy = [];
+        for (const use of used.get(row.id) ?? []) {
+          if (!shells.has(use.threadId)) shells.set(use.threadId, yield* readShell(use.threadId));
+          const shell = shells.get(use.threadId);
+          if (!shell || !followsDefault(shell.toolOverrides, row.id)) continue;
+          usedBy.push({ threadId: use.threadId, title: use.title, running: shellIsRunning(shell) });
+        }
+        servers.push({ ...row, usedBy });
+      }
+      return { servers };
+    });
+
+    /** Gives each listed thread its own "on" switch for the server, unless it is at work. */
+    const keepOn = Effect.fnUntraced(function* (
+      serverIds: ReadonlyArray<string>,
+      threadIds: ReadonlyArray<string>,
+    ) {
+      const kept: Array<string> = [];
+      const skipped: Array<{ threadId: string; reason: string }> = [];
+      for (const threadId of threadIds) {
+        const shell = yield* readShell(threadId);
+        if (shell === null) {
+          skipped.push({ threadId, reason: "missing" });
+          continue;
+        }
+        // Changing a working thread's switches would end its turn.
+        if (shellIsRunning(shell)) {
+          skipped.push({ threadId, reason: "running" });
+          continue;
+        }
+        const missing = serverIds.filter((id) => followsDefault(shell.toolOverrides, id));
+        if (missing.length === 0) continue;
+        const toolOverrides = missing.reduce(withKeptOn, shell.toolOverrides ?? {});
+        const now = yield* Clock.currentTimeMillis;
+        const result = yield* engine
+          .dispatch({
+            type: "thread.tool-overrides.set",
+            commandId: CommandId.make(`server:thread-tools-keep-on:${threadId}:${now}`),
+            threadId: ThreadId.make(threadId),
+            toolOverrides,
+          })
+          .pipe(Effect.result);
+        if (result._tag === "Success") kept.push(threadId);
+        else skipped.push({ threadId, reason: "refused" });
+      }
+      return { kept, skipped };
+    });
+
+    const getRoute = HttpRouter.add(
+      "GET",
+      DEFAULTS_ROUTE,
+      Effect.gen(function* () {
+        yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+        return json(yield* describe);
+      }),
+    );
+
+    const saveRoute = HttpRouter.add(
+      "POST",
+      DEFAULTS_ROUTE,
+      Effect.gen(function* () {
+        yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+        // Only a JSON request passes CORS preflight, so another site cannot post with the cookie.
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        if (!request.headers["content-type"]?.startsWith("application/json")) {
+          return json({ error: "json_required" }, 415);
+        }
+        const body = yield* request.json.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(SaveBody)),
+          Effect.option,
+        );
+        if (body._tag === "None") return json({ error: "bad_request" }, 400);
+        const { defaults, keepOn: keepOnThreads = [] } = body.value;
+        const profile = withDefaultChanges(readThreadToolsProfile(), defaults);
+        if (typeof profile === "string") return json({ error: profile }, 400);
+        // Switches first: a thread kept on never reads the new default.
+        const offIds = Object.entries(defaults).flatMap(([id, value]) =>
+          value === "off" ? [id] : [],
+        );
+        const outcome = yield* keepOn(offIds, keepOnThreads);
+        const saved = yield* Effect.try({
+          try: () => writeThreadToolsProfile(profile),
+          catch: (cause) => String(cause),
+        }).pipe(Effect.option);
+        if (saved._tag === "None") return json({ error: "could_not_save", ...outcome }, 500);
+        return json({ ...outcome, ...(yield* describe) });
+      }),
+    );
+
+    return Layer.mergeAll(getRoute, saveRoute);
+  }),
+).pipe(Layer.provide(ProjectionStore.layer));

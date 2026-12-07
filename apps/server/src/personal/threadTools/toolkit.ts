@@ -21,6 +21,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import {
   configureThreadToolsStore,
   readThreadToolsProfile,
+  withDefaultChanges,
   writeThreadToolsProfile,
 } from "./threadTools.ts";
 
@@ -130,22 +131,14 @@ export const handlers = McpToolAccess.toLayer(ThreadToolsToolkit, {
       (input: Params) =>
         Effect.gen(function* () {
           if (input.defaults !== undefined) {
-            const profile = readThreadToolsProfile();
-            const defaults = { ...profile.defaults };
-            for (const [name, value] of Object.entries(input.defaults)) {
-              if (name === "t3-code" && value === "off") {
-                return yield* new OrchestratorMcpFailure({
-                  code: "invalid_request",
-                  message: "T3's own tools cannot default to off; turn them off per thread.",
-                });
-              }
-              if (value === "on") delete defaults[name];
-              else defaults[name] = value;
+            const profile = withDefaultChanges(readThreadToolsProfile(), input.defaults);
+            if (typeof profile === "string") {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: profile,
+              });
             }
-            yield* Effect.try({
-              try: () => writeThreadToolsProfile({ ...profile, defaults }),
-              catch: unavailable,
-            });
+            yield* Effect.try({ try: () => writeThreadToolsProfile(profile), catch: unavailable });
           }
           const { context, thread, list } = yield* describe(input.threadId);
           const next = applySwitches(

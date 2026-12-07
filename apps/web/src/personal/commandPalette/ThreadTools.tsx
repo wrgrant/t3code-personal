@@ -20,7 +20,13 @@ export function useCommandPaletteThreadTools(
         kind: "action",
         value: `${THREAD_TOOLS_GROUP}:${server.name}`,
         title: server.name,
-        description: server.enabled ? gt`On` : server.optIn ? gt`Off · opt-in` : gt`Off`,
+        description: server.overridden
+          ? server.enabled
+            ? gt`On · override`
+            : gt`Off · override`
+          : server.enabled
+            ? gt`On · default`
+            : gt`Off · default`,
         searchTerms: [server.name, server.summary],
         icon: <PlugIcon className={ITEM_ICON_CLASS} />,
         titleTrailingContent: server.enabled ? (

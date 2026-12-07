@@ -138,6 +138,132 @@ export function nativeServerRows(
   return [...t3Rows, ...rows];
 }
 
+// ── Defaults ────────────────────────────────────────────────────────
+
+/** One server on the defaults screen. */
+export interface DefaultToolRow {
+  readonly id: string;
+  /** The provider's name for it, made readable: "claude.ai Slack" reads "Slack". */
+  readonly label: string;
+  readonly providers: ReadonlyArray<NativeProvider>;
+  /** Tools seen in Claude sessions; null when no Claude session reported any. */
+  readonly toolCount: number | null;
+  readonly on: boolean;
+  /** T3's own servers: always on by default. */
+  readonly fixed: boolean;
+}
+
+const T3_LABELS: Readonly<Record<string, string>> = {
+  "t3-code": "T3 Code",
+  "t3-code-direct": "T3 Code (direct)",
+};
+
+/** "claude.ai Google Drive" reads "Google Drive"; "chrome-devtools" reads "Chrome devtools". */
+export function readableServerName(name: string): string {
+  const bare = name.replace(/^claude\.ai\s+/i, "").trim();
+  if (/[A-Z ]/.test(bare)) return bare;
+  const spaced = bare.replace(/[-_]+/g, " ").trim();
+  return spaced.length === 0 ? name : spaced[0]!.toUpperCase() + spaced.slice(1);
+}
+
+/** Every server the profile knows, T3's own first, then by name. */
+export function defaultToolRows(profile: ThreadToolsProfile): ReadonlyArray<DefaultToolRow> {
+  const fixed = [...T3_SERVERS].map((id): DefaultToolRow => ({
+    id,
+    label: T3_LABELS[id] ?? id,
+    providers: [],
+    toolCount: null,
+    on: true,
+    fixed: true,
+  }));
+  const ids = new Set([...Object.keys(profile.seen), ...Object.keys(profile.defaults)]);
+  const rows = [...ids]
+    .filter((id) => !T3_SERVERS.has(id))
+    .map((id): DefaultToolRow => {
+      const seen = profile.seen[id];
+      const names = seen?.names ?? {};
+      const providers = (["claude", "codex"] as const).filter((p) => names[p] !== undefined);
+      return {
+        id,
+        label: readableServerName(names.claude ?? names.codex ?? id),
+        providers,
+        toolCount: seen?.tools === undefined ? null : seen.tools.length,
+        on: defaultOn(profile, id),
+        fixed: false,
+      };
+    })
+    .toSorted((left, right) => left.label.localeCompare(right.label));
+  return [...fixed, ...rows];
+}
+
+/**
+ * The profile with these defaults applied; "on" drops the entry. T3's own servers stay on, so
+ * turning one off returns the reason instead of a profile.
+ */
+export function withDefaultChanges(
+  profile: ThreadToolsProfile,
+  changes: Readonly<Record<string, "on" | "off">>,
+): ThreadToolsProfile | string {
+  const defaults: Record<string, "on" | "off"> = { ...profile.defaults };
+  for (const [id, value] of Object.entries(changes)) {
+    if (T3_SERVERS.has(id)) {
+      if (value === "off") return "T3's own tools cannot default to off; turn them off per thread.";
+      continue;
+    }
+    if (value === "on") delete defaults[id];
+    else defaults[id] = "off";
+  }
+  return { ...profile, defaults };
+}
+
+/** The tool-name prefixes a server's calls carry in turn items, from each provider's name. */
+export function serverToolPrefixes(profile: ThreadToolsProfile, id: string): ReadonlyArray<string> {
+  const names = profile.seen[id]?.names ?? {};
+  const prefixes = new Set([`mcp__${claudeToolPrefixName(names.claude ?? id)}__`]);
+  if (names.codex !== undefined) {
+    prefixes.add(`mcp__${claudeToolPrefixName(names.codex)}__`);
+    prefixes.add(`${names.codex}.`);
+  }
+  return [...prefixes];
+}
+
+/** An open thread and the tool names its recent turns called. */
+export interface RecentToolUse {
+  readonly threadId: string;
+  readonly title: string;
+  readonly toolNames: ReadonlyArray<string>;
+}
+
+/** For each switchable server, the threads in `uses` that called one of its tools. */
+export function serversUsedBy(
+  profile: ThreadToolsProfile,
+  uses: ReadonlyArray<RecentToolUse>,
+): ReadonlyMap<string, ReadonlyArray<RecentToolUse>> {
+  const result = new Map<string, Array<RecentToolUse>>();
+  for (const row of defaultToolRows(profile)) {
+    if (row.fixed) continue;
+    const prefixes = serverToolPrefixes(profile, row.id);
+    const users = uses.filter((use) =>
+      use.toolNames.some((tool) => prefixes.some((prefix) => tool.startsWith(prefix))),
+    );
+    if (users.length > 0) result.set(row.id, users);
+  }
+  return result;
+}
+
+/** Whether the thread has its own switch for this server (otherwise it follows the default). */
+export function followsDefault(overrides: ThreadToolOverrides | undefined, id: string): boolean {
+  return switchFor(overrides, id) === undefined;
+}
+
+/** The thread's switches with this server on, so a default of "off" passes it by. */
+export function withKeptOn(
+  overrides: ThreadToolOverrides | undefined,
+  id: string,
+): ThreadToolOverrides {
+  return { ...overrides, mcpServers: { ...overrides?.mcpServers, [id]: true } };
+}
+
 /** Merges what a provider reported into the profile; returns the same object when nothing changed. */
 export function withSeenServers(
   profile: ThreadToolsProfile,

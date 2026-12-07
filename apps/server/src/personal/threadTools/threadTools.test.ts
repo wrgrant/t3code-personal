@@ -12,12 +12,17 @@ import {
   claudeInitServers,
   claudeToolPrefixName,
   configureThreadToolsStore,
+  defaultToolRows,
+  followsDefault,
   nativeServerRows,
   readThreadToolsProfile,
   recordSeenServers,
   resolveNativeBlocks,
   serverId,
+  serversUsedBy,
   type ThreadToolsProfile,
+  withDefaultChanges,
+  withKeptOn,
   withSeenServers,
   writeThreadToolsProfile,
 } from "./threadTools.ts";
@@ -191,5 +196,129 @@ describe("thread tools", () => {
       ),
       { skills: { x: false } },
     );
+  });
+
+  describe("defaults", () => {
+    const seenOnly: ThreadToolsProfile = {
+      defaults: {},
+      seen: {
+        "chrome-devtools": {
+          names: { claude: "chrome-devtools", codex: "chrome-devtools" },
+          tools: ["click", "navigate_page", "take_screenshot"],
+        },
+        claude_ai_slack: { names: { claude: "claude.ai Slack" }, tools: ["slack_send_message"] },
+        garage: { names: { claude: "garage" }, tools: ["find"] },
+        retool: { names: { codex: "retool" } },
+      },
+    };
+
+    it("lists every server with a readable name, providers, tool count and default", () => {
+      const rows = defaultToolRows({ ...seenOnly, defaults: { garage: "off" } });
+      assert.deepStrictEqual(
+        rows.map((row) => [row.id, row.label, row.providers, row.toolCount, row.on, row.fixed]),
+        [
+          ["t3-code", "T3 Code", [], null, true, true],
+          ["t3-code-direct", "T3 Code (direct)", [], null, true, true],
+          ["chrome-devtools", "Chrome devtools", ["claude", "codex"], 3, true, false],
+          ["garage", "Garage", ["claude"], 1, false, false],
+          ["retool", "Retool", ["codex"], null, true, false],
+          ["claude_ai_slack", "Slack", ["claude"], 1, true, false],
+        ],
+      );
+    });
+
+    it("writes defaults through the store, and a new thread's tools leave the off server out", () => {
+      const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "thread-tools-defaults-"));
+      try {
+        configureThreadToolsStore(dir);
+        writeThreadToolsProfile(seenOnly);
+        const off = withDefaultChanges(readThreadToolsProfile(), {
+          "chrome-devtools": "off",
+          retool: "off",
+        });
+        assert.isFalse(typeof off === "string");
+        if (typeof off === "string") return;
+        writeThreadToolsProfile(off);
+        configureThreadToolsStore(dir); // A fresh read from disk, as a restarted server does.
+        assert.deepStrictEqual(readThreadToolsProfile().defaults, {
+          "chrome-devtools": "off",
+          retool: "off",
+        });
+
+        // A new thread has no switches of its own.
+        const fresh = resolveAgentTools(DEFAULT_SERVER_SETTINGS, null, undefined);
+        assert.deepStrictEqual(fresh.nativeBlocks?.claudeDeny, [
+          "mcp__chrome-devtools",
+          "mcp__retool",
+        ]);
+        assert.deepStrictEqual(fresh.nativeBlocks?.codexConfig, {
+          "mcp_servers.chrome-devtools.enabled": false,
+          "mcp_servers.retool.enabled": false,
+        });
+
+        // Back on: the entry goes, and so do the blocks.
+        const on = withDefaultChanges(readThreadToolsProfile(), {
+          "chrome-devtools": "on",
+          retool: "on",
+        });
+        if (typeof on === "string") throw new Error(on);
+        writeThreadToolsProfile(on);
+        assert.deepStrictEqual(readThreadToolsProfile().defaults, {});
+        assert.isUndefined(
+          resolveAgentTools(DEFAULT_SERVER_SETTINGS, null, undefined).nativeBlocks,
+        );
+      } finally {
+        configureThreadToolsStore(undefined);
+        NodeFS.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("refuses to default T3's own tools to off", () => {
+      assert.isString(withDefaultChanges(seenOnly, { "t3-code": "off" }));
+      assert.isString(withDefaultChanges(seenOnly, { "t3-code-direct": "off" }));
+      const kept = withDefaultChanges(seenOnly, { "t3-code": "on" });
+      assert.deepStrictEqual(typeof kept === "string" ? kept : kept.defaults, {});
+    });
+
+    it("finds the open threads that called a server's tools", () => {
+      const used = serversUsedBy(seenOnly, [
+        {
+          threadId: "a",
+          title: "Debug the site",
+          toolNames: [
+            "Read",
+            "mcp__chrome-devtools__click",
+            "mcp__claude_ai_Slack__slack_send_message",
+          ],
+        },
+        { threadId: "b", title: "Codex run", toolNames: ["chrome-devtools.navigate_page"] },
+        { threadId: "c", title: "Quiet", toolNames: ["Bash", "mcp__t3-code__t3_thread_read"] },
+      ]);
+      assert.deepStrictEqual(
+        [...used].map(([id, users]) => [id, users.map((use) => use.threadId)]),
+        [
+          ["chrome-devtools", ["a", "b"]],
+          ["claude_ai_slack", ["a"]],
+        ],
+      );
+    });
+
+    it("keeps a server on for a thread with its own switch, which then outlives the default", () => {
+      const overrides = { mcpServers: { garage: true }, skills: { x: false } };
+      assert.isTrue(followsDefault(overrides, "chrome-devtools"));
+      const kept = withKeptOn(overrides, "chrome-devtools");
+      assert.deepStrictEqual(kept, {
+        mcpServers: { garage: true, "chrome-devtools": true },
+        skills: { x: false },
+      });
+      assert.isFalse(followsDefault(kept, "chrome-devtools"));
+      assert.deepStrictEqual(withKeptOn(undefined, "retool"), { mcpServers: { retool: true } });
+
+      const offProfile = { ...seenOnly, defaults: { "chrome-devtools": "off" as const } };
+      assert.deepStrictEqual(resolveNativeBlocks(offProfile, kept).claudeDeny, []);
+      assert.deepStrictEqual(resolveNativeBlocks(offProfile, undefined).claudeDeny, [
+        "mcp__chrome-devtools",
+      ]);
+    });
   });
 });

@@ -20,6 +20,8 @@ export interface ThreadToolSwitch {
   readonly enabled: boolean;
   /** Off until a thread turns it on. */
   readonly optIn: boolean;
+  /** The thread has its own switch for it, rather than following the default. */
+  readonly overridden: boolean;
 }
 
 /**
@@ -60,6 +62,7 @@ export function useThreadToolSwitches(thread: EnvironmentThreadShell | null, vis
     summary: server.summary,
     enabled: overrides?.mcpServers?.[server.name] ?? server.enabled,
     optIn: !server.settingsEnabled,
+    overridden: overrides?.mcpServers?.[server.name] !== undefined,
   }));
   const settingsEnabled = new Map(
     (query.data?.mcpServers ?? []).map((server) => [server.name, server.settingsEnabled]),

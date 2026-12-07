@@ -17,7 +17,7 @@ renders from source, and those files conflict on every upstream sync.
 | `composerVim`    | `ComposerPromptEditorTiptap.tsx` adds `ComposerVimExtension` to the editor's extensions; the "Toggle composer vim mode" palette item comes through `usePersonalPaletteItems`. Esc in insert mode enters normal mode only after the composer's own Esc (menus, suggestion, held send) declines it; Esc in normal mode passes through to the chat                                                                                                                                                                                   |
 | `notifications`  | `ThreadNotificationCoordinator.tsx` gates `present` with `notifiesPersonally`: a finished thread never toasts, pops up or chimes; one that needs input still does                                                                                                                                                                                                                                                                                                                                                                 |
 | `workItems`      | `ChatView.tsx` mounts `WorkItemsStrip` above `ChildThreadApprovals`, over the composer. Server side, see Work items below                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `threadTools`    | `ComposerControlsBar.tsx` mounts `ThreadToolsMenu` (switches for this thread's MCP servers) beside the model picker; the palette's "Thread tools…" submenu (`commandPalette/ThreadTools.tsx`) shares its `useThreadToolSwitches` hook. Server side, see below                                                                                                                                                                                                                                                                     |
+| `threadTools`    | `ComposerControlsBar.tsx` mounts `ThreadToolsMenu` (switches for this thread's MCP servers, each marked default or override, and a "Default tools…" link) beside the model picker; the palette's "Thread tools…" submenu (`commandPalette/ThreadTools.tsx`) shares its `useThreadToolSwitches` hook. `PersonalHost` mounts the defaults screen and `usePersonalPaletteItems` adds "Default tools…". Server side, see below                                                                                                        |
 | `updateSwap`     | `PersonalHost` mounts `UpdateSwapBanner` (no other upstream edits). Server side, `server.ts` adds `UpdateSwapHttp.layer` to the routes; see Update swap below                                                                                                                                                                                                                                                                                                                                                                     |
 
 Message search lists threads found through their messages newest first, by their latest matching
@@ -43,9 +43,18 @@ Thread tools (`apps/server/src/personal/threadTools`) switch the MCP servers a p
 itself (Claude's config, claude.ai connectors, `--chrome`; Codex's stdio servers) per thread. A
 thread's switches ride in upstream's `toolOverrides.mcpServers` as `<id>` or `<id>/<tool>`, so they
 persist, sync and restart sessions like T3's own server switches. `<state>/personal/thread-tools.json`
-holds per-server defaults (`"off"` = opt-in) and the servers each provider reported. Hooks:
+holds per-server defaults (`"off"` = opt-in) and the servers each provider reported. William sets
+the defaults on the "Default tools…" screen, which reads and writes them through
+`/api/personal/thread-tools/defaults` (`threadTools/http.ts`) on the open thread's environment, or
+on the first connected fork server when no thread is open. A default applies to every thread
+without its own switch, running ones included, on their next turn. Before saving an "off", the
+screen lists the open, unsettled threads following the default whose newest 400 turn items called
+that server (`dynamic_tool` items named `mcp__<server>__…` or `<codexName>.…`); "Keep it on for
+these" gives each idle one its own "on" switch first. A working thread is skipped, since changing
+its switches would end its turn. The agent tool `thread_tools` sets the same defaults. Hooks:
 `mcp/resolveAgentTools.ts` (`withThreadNativeBlocks`, `withNativeServerRows`),
-`ClaudeAdapterV2.ts` (`withClaudeNativeBlocks` deny rules, `recordClaudeInit`), `CodexAdapterV2.ts`
+`server.ts` (`ThreadToolsHttp.layer` in the routes), `ClaudeAdapterV2.ts` (`withClaudeNativeBlocks`
+deny rules, `recordClaudeInit`), `CodexAdapterV2.ts`
 (`codexNativeBlockConfig`), `McpHttpServer.ts` (the `thread_tools` agent tool and the store), the
 `nativeBlocks` field on `McpProviderSessionTools` in `packages/provider-core`, and
 `provider/agentContextBudget.json` for the extra tool.
