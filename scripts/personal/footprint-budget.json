@@ -61,14 +61,9 @@
       "why": "A thread's MCP server list is resolved only here, so the per-thread blocks and native server rows apply where the list is built."
     },
     "apps/server/src/mcp/toolkits/thread/handlers.ts": {
-      "lines": 18,
+      "lines": 2,
       "feature": "workItems",
-      "why": "t3_request_decision dispatches an orchestrator command, so it uses upstream's thread command handler plumbing."
-    },
-    "apps/server/src/mcp/toolkits/thread/tools.ts": {
-      "lines": 10,
-      "feature": "workItems",
-      "why": "t3_request_decision is declared beside upstream's other thread command tools, which share the commandTool shape and visibility rules."
+      "why": "t3_pending_request answers questions here, so one line refuses a decision card, which only the user answers from the card."
     },
     "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts": {
       "lines": 8,
@@ -81,24 +76,24 @@
       "why": "Codex's session config is assembled only inside the adapter; one spread adds the fork's disabled servers."
     },
     "apps/server/src/orchestration-v2/EffectOutbox.ts": {
-      "lines": 6,
+      "lines": 3,
       "feature": "workItems",
-      "why": "Closing a decision's item revision must commit with the answer, so it rides upstream's durable effect outbox as a decision.close effect instead of a fork-side write a restart could lose."
+      "why": "Closing a decision's item revision must commit with the answer, so the fork's decision.close request joins upstream's durable effect union (and its replay-safe list) instead of a fork-side write a restart could lose."
     },
     "apps/server/src/orchestration-v2/EffectWorker.ts": {
-      "lines": 12,
+      "lines": 3,
       "feature": "workItems",
-      "why": "The worker runs outbox effects; the decision.close case delegates to WorkItems.closeDecision."
+      "why": "The worker runs outbox effects; the decision.close case is one line that delegates to the fork's decisionEffect."
     },
     "apps/server/src/orchestration-v2/Orchestrator.ts": {
-      "lines": 285,
+      "lines": 16,
       "feature": "workItems",
-      "why": "Decision cards are runtime requests the orchestrator owns (open, answer, survive restarts), and a queued wake must be revalidated when its run starts, which only the orchestrator's dispatch sees; upstream has no seam for either, so this is the fork's largest core edit and the first candidate for a generic upstream seam."
+      "why": "Runtime requests, queued runs and their commit under the thread lock belong to the orchestrator and have no seam, so one-line hooks plan the fork's extension.dispatch command, shape a decision answer, revalidate a queued work-item wake and allow those commands to commit no events; the logic is in personal/workItems/orchestratorHooks.ts."
     },
     "apps/server/src/orchestration-v2/ProviderTurnStartService.ts": {
-      "lines": 17,
+      "lines": 13,
       "feature": "workItems",
-      "why": "The provider turn's text is built only here, so the state-of-play block and the decision preface wrap it with one call each."
+      "why": "The provider turn's text is built only here, so the state-of-play block and the decision preface (derived from the answer's message id) wrap it with one call each."
     },
     "apps/server/src/orchestration-v2/ThreadManagementService.ts": {
       "lines": 2,
@@ -114,16 +109,6 @@
       "lines": 26,
       "feature": "messageSearch",
       "why": "Newest-first has to be applied in the search query before its limit cuts results, which only ThreadSearch can do."
-    },
-    "apps/server/src/orchestration-v2/runtimeLayer.test.ts": {
-      "lines": 212,
-      "feature": "workItems",
-      "why": "Decision cards and wakes run through the real orchestrator runtime, and upstream's runtime harness is the only place to test that end to end."
-    },
-    "apps/server/src/orchestration-v2/testkit/OrchestratorScenario.ts": {
-      "lines": 1,
-      "feature": "workItems",
-      "why": "The scenario harness switches over every command type, so the decision command needs its case."
     },
     "apps/server/src/provider/agentContextBudget.json": {
       "lines": 2,
@@ -146,9 +131,9 @@
       "why": "Upstream installs its chat.new keybinding scope here, and the quick-thread scope must install after it to take Command-N."
     },
     "apps/web/src/components/ChatView.tsx": {
-      "lines": 17,
+      "lines": 2,
       "feature": "workItems",
-      "why": "The area above the composer is laid out inline in ChatView with no slot, so the strip and the decision card mount there."
+      "why": "The area above the composer is laid out inline in ChatView with no slot, so one line mounts WorkItemsStrip, which also renders the decision card."
     },
     "apps/web/src/components/CommandPalette.logic.ts": {
       "lines": 10,
@@ -205,20 +190,10 @@
       "feature": "threadTools",
       "why": "The model picker's bar is the only control row beside the composer."
     },
-    "apps/web/src/components/chat/TimelineWorkEntryRow.logic.ts": {
-      "lines": 1,
-      "feature": "workItems",
-      "why": "An exhaustive switch over notification sources needs a case for the work_item wake source."
-    },
-    "apps/web/src/components/chat/WorkItemDecisionCard.tsx": {
-      "lines": 95,
-      "feature": "workItems",
-      "why": "A new file beside upstream's pending-input UI; it imports only public pieces and could move to personal/workItems to leave the budget."
-    },
     "apps/web/src/components/chat/usePendingThreadRequests.ts": {
-      "lines": 18,
+      "lines": 3,
       "feature": "workItems",
-      "why": "Pending runtime requests are split here, so a decision request is taken out of the ordinary question prompts at the source."
+      "why": "Pending questions are derived here for upstream's blocking question panel, so one call leaves decision cards out of it."
     },
     "apps/web/src/components/sidebar/SidebarChrome.tsx": {
       "lines": 5,
@@ -260,30 +235,10 @@
       "feature": "maintenance",
       "why": "Knip has no include file, so fork-only entry points (scripts/personal, the work-items CLI) are listed here or flagged unused."
     },
-    "packages/client-runtime/src/state/threadExecution.ts": {
-      "lines": 1,
-      "feature": "workItems",
-      "why": "An exhaustive switch over notification sources needs a case for the work_item wake source added in contracts."
-    },
-    "packages/client-runtime/src/state/threadRequests.ts": {
-      "lines": 4,
-      "feature": "workItems",
-      "why": "Pending requests are projected here for every client; the decision ref has to be carried through or the web cannot tell a decision from a question."
-    },
-    "packages/client-runtime/src/work-log/threadFeed.ts": {
-      "lines": 1,
-      "feature": "workItems",
-      "why": "An exhaustive switch over notification sources needs a case for the work_item wake source added in contracts."
-    },
-    "packages/contracts/src/composerContext.ts": {
+    "packages/contracts/src/orchestrationV2.ts": {
       "lines": 7,
       "feature": "workItems",
-      "why": "WorkItemDecisionRef rides in the message context schema so an answer stays tied to the item revision it decides."
-    },
-    "packages/contracts/src/orchestrationV2.ts": {
-      "lines": 37,
-      "feature": "workItems",
-      "why": "Decision requests and work-item wakes cross the server-client wire in upstream's command, runtime-request and notification schemas, which are closed unions with no opaque field to carry them."
+      "why": "A generic internal extension.dispatch command (opaque Json payload) is the one way fork code can have the orchestrator commit events under the thread lock with a receipt; decision cards need that because the pending runtime request drives the non-blocking card and the relay's push. Everything else rides in request and message ids or fork storage."
     },
     "packages/provider-core/src/server/mcpSession.ts": {
       "lines": 5,

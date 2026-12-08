@@ -207,37 +207,40 @@ outside jobs through `bin/t3-items`, shown in a strip above the composer, replay
 every turn, with wakes, event follow-ups and decision cards. Details: Work items below.
 
 - **Hooks:** `server.ts` adds `WorkItems.layer` and `WorkItemsHttp.layer`;
-  `mcp/McpHttpServer.ts` registers `WorkItemsToolkit` beside `layerTools`;
-  `mcp/toolkits/thread/tools.ts` and `handlers.ts` add `t3_request_decision`; `ChatView.tsx` mounts
-  `WorkItemsStrip` and `WorkItemDecisionCard` above the composer;
-  `chat/usePendingThreadRequests.ts` separates a decision from ordinary questions;
-  `chat/TimelineWorkEntryRow.logic.ts` handles the `work_item` notification source.
-  `chat/WorkItemDecisionCard.tsx` is a new file that imports only public pieces and could move to
-  `personal/workItems` to leave the budget.
-- **Why there:** the area above the composer has no slot, so the strip and card mount in
-  `ChatView`; the toolkit registers beside upstream's so the agent-context budget still measures
-  only upstream's tools.
-- **Core edits:**
+  `mcp/McpHttpServer.ts` registers `WorkItemsToolkit` (which includes `t3_request_decision`)
+  beside `layerTools`; `mcp/toolkits/thread/handlers.ts` has `t3_pending_request` refuse a decision
+  card; `ChatView.tsx` mounts `WorkItemsStrip`, which renders the decision card after the strip;
+  `chat/usePendingThreadRequests.ts` leaves decision cards out of upstream's question panel.
+- **Why there:** the area above the composer has no slot, so the strip mounts in `ChatView`; the
+  toolkit registers beside upstream's so the agent-context budget still measures only upstream's
+  tools.
+- **Core edits:** all of them call `personal/workItems/orchestratorHooks.ts`, which does nothing for
+  anything that is not a decision card or a work-item wake.
+  - `packages/contracts/src/orchestrationV2.ts` adds one generic internal command,
+    `extension.dispatch` (`commandId`, `threadId`, an opaque Json `payload`). Only the orchestrator
+    can commit events under the thread lock with a command receipt, and a decision card has to be
+    a real pending runtime request: that is what keeps it non-blocking, survives restarts and
+    makes the relay push "waiting for input" to the phone. Nothing else needs contracts: a
+    decision's item and revision ride in its request id (`decision:<item id>:<revision>`) and so
+    in its answer's message id (`async-answer:<request id>`), and a wake's item references live in
+    the item store keyed by its message id (`personal-work-item-batch-message:<batch>`), with a
+    `system` notification source. A generic upstream seam (extension commands) is the candidate PR.
+  - `Orchestrator.ts`: one-line hooks plan `extension.dispatch` (`Personal.plan`), shape a decision
+    answer into a queued follow-up and queue its close effect (`Personal.answer`), revalidate a
+    queued work-item wake at dispatch and when its run starts (`orStaleWake`, `orCurrentWake`,
+    `isStaleWake`, `refreshWake`), and let those commands commit no events (`allowsNoEvents`).
   - `ProviderTurnStartService.ts` wraps the turn text in `WorkItems.withTurnContext` (the
-    state-of-play block) and prefixes a decision answer: the provider's text is built only there.
-  - `Orchestrator.ts` opens decision cards as runtime requests and revalidates a queued wake when
-    its run starts; `ThreadManagementService.ts` carries the wake's notification onto the stored
-    message for that. Runtime requests and queued runs are owned by the orchestrator, and upstream
-    has no seam for either. This is the fork's largest core edit and the first candidate for a
-    generic upstream seam (a pluggable runtime-request kind and a queued-run revalidation hook).
-  - `EffectOutbox.ts` and `EffectWorker.ts` add a `decision.close` effect, so closing the item
-    revision commits with the answer through upstream's durable outbox instead of a fork-side
-    write a restart could lose.
-  - `packages/contracts`: `WorkItemDecisionRef`, `WorkItemWakeRef`, the `work_item` notification
-    source and the `work-item.decision.open` command, because decisions and wakes cross the
-    server-client wire inside upstream's closed unions, which have no opaque field to carry them.
-  - `packages/client-runtime`: `threadRequests.ts` carries the decision ref to every client;
-    `threadExecution.ts` and `threadFeed.ts` add the `work_item` case their exhaustive switches
-    need once contracts has it.
-  - Tests: `runtimeLayer.test.ts` and `testkit/OrchestratorScenario.ts` run decisions and wakes
-    through the real runtime harness.
+    state-of-play block) and prefixes a decision answer with `Work-item decision for <item id>,
+    revision N.`: the provider's text is built only there.
+  - `ThreadManagementService.ts` carries a wake's notification onto the stored message.
+  - `EffectOutbox.ts` and `EffectWorker.ts` add a `decision.close` effect (schema in
+    `schemas.ts`, runner in `decisionEffect.ts`), so closing the item revision commits with the
+    answer through upstream's durable outbox instead of a fork-side write a restart could lose.
+- **Tests:** `personal/workItems/decisions.test.ts` runs a decision through the real orchestration
+  runtime across two restarts; `WorkItems.test.ts` covers wakes and their revalidation hooks;
+  `apps/web/src/personal/workItems/decisionCards.test.ts` covers the question-panel filter.
 
-Files: `apps/server/src/personal/workItems/`, `apps/web/src/personal/workItems/`, `bin/t3-items`, `apps/server/src/server.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/mcp/toolkits/thread/tools.ts`, `apps/server/src/mcp/toolkits/thread/handlers.ts`, `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`, `apps/server/src/orchestration-v2/Orchestrator.ts`, `apps/server/src/orchestration-v2/ThreadManagementService.ts`, `apps/server/src/orchestration-v2/EffectOutbox.ts`, `apps/server/src/orchestration-v2/EffectWorker.ts`, `apps/server/src/orchestration-v2/runtimeLayer.test.ts`, `apps/server/src/orchestration-v2/testkit/OrchestratorScenario.ts`, `packages/contracts/src/orchestrationV2.ts`, `packages/contracts/src/composerContext.ts`, `packages/client-runtime/src/state/threadRequests.ts`, `packages/client-runtime/src/state/threadExecution.ts`, `packages/client-runtime/src/work-log/threadFeed.ts`, `apps/web/src/components/ChatView.tsx`, `apps/web/src/components/chat/WorkItemDecisionCard.tsx`, `apps/web/src/components/chat/usePendingThreadRequests.ts`, `apps/web/src/components/chat/TimelineWorkEntryRow.logic.ts`
+Files: `apps/server/src/personal/workItems/`, `apps/web/src/personal/workItems/`, `bin/t3-items`, `apps/server/src/server.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/mcp/toolkits/thread/handlers.ts`, `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`, `apps/server/src/orchestration-v2/Orchestrator.ts`, `apps/server/src/orchestration-v2/ThreadManagementService.ts`, `apps/server/src/orchestration-v2/EffectOutbox.ts`, `apps/server/src/orchestration-v2/EffectWorker.ts`, `packages/contracts/src/orchestrationV2.ts`, `apps/web/src/components/ChatView.tsx`, `apps/web/src/components/chat/usePendingThreadRequests.ts`
 
 ### `threadTools`
 
@@ -392,12 +395,14 @@ its own item, an item not in `worker on it` (for runs), a closed item, or one al
 wakes join the same outbox and coalescing as the others. One event wakes with one line
 ("Worker finished W3 Ship the login fix. Verify the work, then close or update the item."), and
 every wake's notification summary names the item and the event, so the owner thread shows it as
-one quiet row rather than a message bubble. The contract's wake reasons have no event kind, so an
+one quiet row rather than a message bubble. The wake reasons (`schemas.ts`) have no event kind, so an
 event rides as an assignment from `event:<kind>` (`eventRules.ts`).
 
 Use `t3_request_decision` in the owning thread with an item ref or ID, a question, a
-recommendation and optional choices. The card stays open through later turns and restarts. The
-answer queues a follow-up and closes the same item revision. Dismissing the card leaves the item open.
+recommendation and optional choices. The card stays open through later turns and restarts, and the
+phone gets the same "waiting for input" push as any question. The answer queues a follow-up that
+the agent reads as `Work-item decision for <item id>, revision N.` then the answer, and closes the
+same item revision. Dismissing the card leaves the item open.
 
 Items live in `<stateDir>/personal-work-items.sqlite` (WAL, busy timeout), never in
 `statev2.sqlite`. The code is in `apps/server/src/personal/workItems/`. Server hook points:
