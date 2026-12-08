@@ -1,3 +1,4 @@
+import { AgentRolesSync } from "./agents/AgentRolesSync";
 import { ThreadPeekHost } from "./peek/ThreadPeekDialog";
 import { QuickThreadDialogHost } from "./quickThread/QuickThreadDialog";
 import { SettleWhenDoneSync } from "./settleWhenDone/SettleWhenDoneSync";
@@ -10,6 +11,7 @@ import { WatchSync } from "./watch/WatchSync";
 export function PersonalHost() {
   return (
     <>
+      <AgentRolesSync />
       <QuickThreadDialogHost />
       <SettleWhenDoneSync />
       <DefaultToolsHost />

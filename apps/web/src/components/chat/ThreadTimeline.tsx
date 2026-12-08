@@ -1,4 +1,5 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
+import { useAgentCheckIn } from "~/personal/agents/useAgentCheckIn";
 import { type ComponentProps, useLayoutEffect } from "react";
 import { useIncrementalTimelineEntries } from "../../hooks/useIncrementalTimelineEntries";
 import type { TimelineEntriesInput, TimelineEntry } from "../../session-logic";
@@ -59,7 +60,6 @@ export function ThreadTimeline({
     }
     rememberReadyThreadTimeline({ threadKey: activeThreadKey, entries });
   }, [activeThreadKey, detailLoading, entries]);
-  return (
-    <MessagesTimeline {...timelineProps} syncing={syncing} timelineEntries={displayedEntries} />
-  );
+  const checkIn = useAgentCheckIn(activeThreadKey, displayedEntries, timelineProps.historyControls);
+  return <MessagesTimeline {...timelineProps} {...checkIn} syncing={syncing} />;
 }

@@ -3,7 +3,7 @@ import type { WorkItem } from "./workItemsClient";
 import { createJSONStorage, persist } from "zustand/middleware";
 
 interface WorkItemsStripState {
-  /** Thread keys whose strip is open; every other thread's starts collapsed. */
+  /** Thread keys whose strip the user flipped from its default (open for agents, else closed). */
   expanded: Record<string, true>;
 }
 

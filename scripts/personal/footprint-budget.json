@@ -121,8 +121,15 @@
       "why": "The relay decides what each phone push says; one call publishes a finished thread as the clear state."
     },
     "apps/server/src/server.ts": {
-      "lines": 12,
-      "feature": ["workItems", "settleWhenDone", "watch", "updateSwap", "threadTools"],
+      "lines": 14,
+      "feature": [
+        "workItems",
+        "settleWhenDone",
+        "watch",
+        "updateSwap",
+        "threadTools",
+        "agentsShelf"
+      ],
       "why": "server.ts composes every route and core layer, so each fork server feature adds its Layer here with one line."
     },
     "apps/web/src/appInit.tsx": {
@@ -166,9 +173,9 @@
       "why": "The status pill is resolved here; a completion flag lets the quiet sidebar tell a finished thread from an idle one."
     },
     "apps/web/src/components/Sidebar.tsx": {
-      "lines": 35,
-      "feature": ["sidebar", "settleWhenDone", "watch", "messageSearch"],
-      "why": "The thread menu, search ranking and quiet layout are built inline here; each feature adds one menu item, filter call or QUIET_SIDEBAR guard."
+      "lines": 46,
+      "feature": ["sidebar", "settleWhenDone", "watch", "messageSearch", "agentsShelf"],
+      "why": "The thread menu, thread partition, search ranking and quiet layout are built inline here; each feature adds one menu item, filter call, mount or QUIET_SIDEBAR guard."
     },
     "apps/web/src/components/ThreadCommandSubtitle.tsx": {
       "lines": 1,
@@ -189,6 +196,11 @@
       "lines": 8,
       "feature": "threadTools",
       "why": "The model picker's bar is the only control row beside the composer."
+    },
+    "apps/web/src/components/chat/ThreadTimeline.tsx": {
+      "lines": 6,
+      "feature": "agentsShelf",
+      "why": "ThreadTimeline holds both the built timeline entries and the history controls just before MessagesTimeline, so one hook call windows an agent thread to its latest reply without forking ChatView or MessagesTimeline."
     },
     "apps/web/src/components/chat/usePendingThreadRequests.ts": {
       "lines": 3,

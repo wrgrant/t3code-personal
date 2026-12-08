@@ -3,6 +3,7 @@ import {
   withSettleWhenDoneMenuItem,
 } from "~/personal/settleWhenDone/settleWhenDoneActions";
 import { handleWatchChoice, withWatchMenuItem } from "~/personal/watch/watchActions";
+import * as Agents from "~/personal/agents/sidebarHooks";
 import { QUIET_SIDEBAR } from "~/personal/sidebar/quietSidebar";
 
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -1447,7 +1448,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     serverConfigs,
     connectedEnvironmentIds,
     optimisticDrop,
-    threads: listedThreads,
+    threads: Agents.useWithoutAgentThreads(listedThreads),
     delegatedUnderParent,
     routeRowThreadKey,
     departingThreadKey,
@@ -3069,7 +3070,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         // Search results also reach threads in collapsed shelves, which are not rendered rows.
         const thread =
           threadByKeyRef.current.get(threadKey) ??
-          searchableThreads.find((candidate) => threadShellKey(candidate) === threadKey);
+          searchableThreads.find((candidate) => threadShellKey(candidate) === threadKey) ??
+          threads.find((candidate) => threadShellKey(candidate) === threadKey);
         if (!thread) return;
         const threadWorkspacePath =
           thread.worktreePath ??
@@ -3145,7 +3147,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               snoozePresets,
             })
               .flatMap(withSettleWhenDoneMenuItem(threadRef))
-              .flatMap(withWatchMenuItem(threadRef)),
+              .flatMap(withWatchMenuItem(threadRef))
+              .flatMap(Agents.withAgentRoleMenuItem(threadRef)),
             position,
             source,
           ),
@@ -3153,6 +3156,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         if (clicked._tag === "Failure" || clicked.value === null) return;
         if (handleSettleWhenDoneChoice(clicked.value, threadRef)) return;
         if (handleWatchChoice(clicked.value, threadRef)) return;
+        if (Agents.handleAgentRoleChoice(clicked.value, threadRef)) return;
         if (
           threadActionRequiresOperate(clicked.value) &&
           !checkThreadOperations([thread], isThreadTriageAction(clicked.value))
@@ -3870,6 +3874,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               </p>
             )
           ) : null}
+          {isSearchingThreads ? null : (
+            <Agents.AgentsShelf onContextMenu={handleThreadContextMenu} />
+          )}
           {/* A scope can hide every active thread; say so even when its project still has settled ones. */}
           {showEmptyState ? (
             <div className="flex flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground/60">

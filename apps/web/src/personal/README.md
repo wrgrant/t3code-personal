@@ -150,6 +150,30 @@ thread is settled, archived or deleted.
 
 Files: `apps/server/src/personal/watch.ts`, `apps/web/src/personal/watch/`, `apps/server/src/server.ts`, `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/ThreadStatusIndicators.tsx`
 
+### `agentsShelf`
+
+Standing agents (inner circle and area-of-focus agents) leave the thread list for a one-line-per-agent
+"Agents" shelf above Pinned, and open as a check-in: the latest reply, its open items, the composer.
+
+- **Hooks:** server: `apps/server/src/personal/agentRoles.ts` adds one Layer in `server.ts`, keeps
+  `<stateDir>/personal/agent-roles.json` (`{ roles: { <threadId>: "inner" | "area" } }`), serves
+  `/api/personal/agent-roles` (GET the roles, POST `{ threadId, role | null }`), and drops a role
+  on `thread.deleted`. Web: `PersonalHost` mounts `AgentRolesSync`; `Sidebar.tsx` filters agent
+  threads out with `Agents.useWithoutAgentThreads(listedThreads)`, mounts `Agents.AgentsShelf`
+  above the list, finds a shelf row's thread in the unfiltered list for its context menu, and adds
+  `.flatMap(Agents.withAgentRoleMenuItem(threadRef))` ("Make agent ▸ Inner circle / Area of focus /
+  Not an agent") with `Agents.handleAgentRoleChoice`; the palette items come through
+  `usePersonalPaletteItems`. Each row reads its next wake (earliest open item `wakeAt`) and its
+  "N for you" count from the work-items route, polled every 30 s into the strip's store.
+  `ThreadTimeline.tsx` spreads `useAgentCheckIn`, which windows an agent thread's entries to start at
+  the latest assistant message when it was opened and hands upstream's "Load earlier turns" control
+  (and its scroll-to-top auto-load) a handler that shows the rest; then upstream's paging takes
+  over. `WorkItemsStrip` starts expanded for agents.
+- **Why there:** the partition, menu and timeline are built inline in those files, and filtering
+  the partition's input moves agent threads out of every section without touching the sections.
+
+Files: `apps/server/src/personal/agentRoles.ts`, `apps/web/src/personal/agents/`, `apps/server/src/server.ts`, `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/chat/ThreadTimeline.tsx`
+
 ### `peek`
 
 Option-click a sidebar row, or Option+Enter in Cmd+K, to read and reply to a thread without

@@ -19,6 +19,7 @@ import { Button } from "~/components/ui/button";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { useEnvironmentHttpBaseUrl } from "~/state/environments";
 import { WorkItemDecisionCard } from "./WorkItemDecisionCard";
+import { useAgentRole } from "../agents/agentRolesStore";
 import {
   fetchWorkItems,
   setWorkItemStatus,
@@ -213,9 +214,12 @@ function ItemsStrip({ threadRef }: { threadRef: ScopedThreadRef | null }) {
   const gt = useGT();
   const { items, close } = useThreadWorkItems(threadRef);
   const threadKey = threadRef === null ? null : scopedThreadKey(threadRef);
-  const expanded = useWorkItemsStripStore((state) =>
+  // An agent's strip starts open (its check-in view); the stored key flips the default either way.
+  const isAgent = useAgentRole(threadKey) !== null;
+  const toggled = useWorkItemsStripStore((state) =>
     threadKey === null ? false : threadKey in state.expanded,
   );
+  const expanded = isAgent !== toggled;
   if (threadRef === null || threadKey === null || items.length === 0) return null;
   const waiting = items.filter((item) => item.status === "waiting on William").length;
   const summary =
@@ -224,7 +228,7 @@ function ItemsStrip({ threadRef }: { threadRef: ScopedThreadRef | null }) {
       : gt`${{ open: items.length }} open · ${{ waiting }} waiting on you`;
   const Chevron = expanded ? ChevronDownIcon : ChevronRightIcon;
   return (
-    <section data-testid="work-items-strip" className="mb-2 text-xs">
+    <section data-testid="work-items-strip" className="mb-2 rounded-md bg-background text-xs">
       <button
         type="button"
         aria-expanded={expanded}
