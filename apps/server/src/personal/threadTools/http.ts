@@ -2,6 +2,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   CommandId,
+  mcpServerTransportSummary,
   type OrchestrationV2ThreadShell,
   ThreadId,
 } from "@t3tools/contracts";
@@ -16,11 +17,13 @@ import * as ServerConfig from "../../config.ts";
 import { authenticateRawRouteWithScope } from "../../http.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import { shellIsRunning } from "../settleWhenDone.ts";
 import {
   configureThreadToolsStore,
   defaultToolRows,
   followsDefault,
+  type ManagedServer,
   readThreadToolsProfile,
   type RecentToolUse,
   serversUsedBy,
@@ -51,6 +54,19 @@ export const layer = Layer.unwrap(
     const sql = yield* SqlClient.SqlClient;
     const engine = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const settingsService = yield* ServerSettings.ServerSettingsService;
+
+    /** The servers T3's own settings define, which the defaults screen lists as T3's. */
+    const managedServers = settingsService.getSettings.pipe(
+      Effect.map((settings) =>
+        Object.entries(settings.mcpServers).map(([name, server]): ManagedServer => ({
+          name,
+          summary: mcpServerTransportSummary(server.transport),
+          enabled: server.enabled,
+        })),
+      ),
+      Effect.orElseSucceed((): ReadonlyArray<ManagedServer> => []),
+    );
 
     const readShell = (threadId: string) =>
       projections.getThreadShell(ThreadId.make(threadId)).pipe(Effect.orElseSucceed(() => null));
@@ -86,7 +102,7 @@ export const layer = Layer.unwrap(
       const used = serversUsedBy(profile, yield* recentToolUses);
       const shells = new Map<string, OrchestrationV2ThreadShell | null>();
       const servers = [];
-      for (const row of defaultToolRows(profile)) {
+      for (const row of defaultToolRows(profile, yield* managedServers)) {
         const usedBy = [];
         for (const use of used.get(row.id) ?? []) {
           if (!shells.has(use.threadId)) shells.set(use.threadId, yield* readShell(use.threadId));

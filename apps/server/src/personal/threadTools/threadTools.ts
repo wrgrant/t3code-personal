@@ -19,10 +19,22 @@ export interface SeenServer {
   readonly tools?: ReadonlyArray<string>;
 }
 
+/** What a server's tool definitions cost a prompt, as Claude counted them in a session. */
+export interface ServerSize {
+  /** Every tool definition plus the server's instructions, in tokens. */
+  readonly tokens: number;
+  /** The part Claude puts in the prompt up front; the rest it loads when a tool is searched for. */
+  readonly upfront: number;
+  readonly tools: number;
+  readonly measuredAt: string;
+}
+
 export interface ThreadToolsProfile {
   /** Per-server default; `"off"` keeps a server off until a thread turns it on. */
   readonly defaults: Readonly<Record<string, "on" | "off">>;
   readonly seen: Readonly<Record<string, SeenServer>>;
+  /** Per server id, T3's own and T3-managed servers included. */
+  readonly sizes?: Readonly<Record<string, ServerSize>>;
 }
 
 /** What a session needs to hide the provider's own servers and tools. */
@@ -117,6 +129,11 @@ export function nativeServerRows(
 ): ReadonlyArray<AgentToolsMcpServer> {
   const taken = new Set(t3Rows.map((row) => row.name));
   const ids = new Set([...Object.keys(profile.seen), ...Object.keys(profile.defaults)]);
+  // A default of "off" covers the servers T3's settings define too (`withDefaultSwitches`).
+  const managed = t3Rows.map((row): AgentToolsMcpServer => {
+    if (!row.settingsEnabled || profile.defaults[row.name] !== "off") return row;
+    return { ...row, settingsEnabled: false, enabled: switchFor(overrides, row.name) ?? false };
+  });
   const rows = [...ids]
     .filter((id) => !taken.has(id) && !T3_SERVERS.has(id))
     .map((id): AgentToolsMcpServer => {
@@ -135,7 +152,23 @@ export function nativeServerRows(
       };
     })
     .toSorted((left, right) => left.name.localeCompare(right.name));
-  return [...t3Rows, ...rows];
+  return [...managed, ...rows];
+}
+
+/**
+ * The thread's switches plus an "off" for each server defaulted off that it has no switch for,
+ * so a T3-managed server follows its default the way a provider's own servers do.
+ */
+export function withDefaultSwitches(
+  profile: ThreadToolsProfile,
+  overrides: ThreadToolOverrides | undefined,
+): ThreadToolOverrides | undefined {
+  const off = Object.entries(profile.defaults).flatMap(([id, value]) =>
+    value === "off" && !T3_SERVERS.has(id) && switchFor(overrides, id) === undefined ? [id] : [],
+  );
+  if (off.length === 0) return overrides;
+  const defaults = Object.fromEntries(off.map((id) => [id, false]));
+  return { ...overrides, mcpServers: { ...defaults, ...overrides?.mcpServers } };
 }
 
 // ── Defaults ────────────────────────────────────────────────────────
@@ -151,6 +184,19 @@ export interface DefaultToolRow {
   readonly on: boolean;
   /** T3's own servers: always on by default. */
   readonly fixed: boolean;
+  /** `t3`: T3's own servers and the ones its settings define; `provider`: the provider loads it. */
+  readonly source: "t3" | "provider";
+  /** Where it comes from: a T3-managed server's URL or command, or a connector's "claude.ai". */
+  readonly detail: string;
+  readonly size: ServerSize | null;
+}
+
+/** A server T3's settings define, as the defaults screen lists it. */
+export interface ManagedServer {
+  readonly name: string;
+  /** Its URL or command. */
+  readonly summary: string;
+  readonly enabled: boolean;
 }
 
 const T3_LABELS: Readonly<Record<string, string>> = {
@@ -166,8 +212,12 @@ export function readableServerName(name: string): string {
   return spaced.length === 0 ? name : spaced[0]!.toUpperCase() + spaced.slice(1);
 }
 
-/** Every server the profile knows, T3's own first, then by name. */
-export function defaultToolRows(profile: ThreadToolsProfile): ReadonlyArray<DefaultToolRow> {
+/** Every server the profile and T3's settings know: T3's own first, then by name. */
+export function defaultToolRows(
+  profile: ThreadToolsProfile,
+  managed: ReadonlyArray<ManagedServer> = [],
+): ReadonlyArray<DefaultToolRow> {
+  const size = (id: string) => profile.sizes?.[id] ?? null;
   const fixed = [...T3_SERVERS].map((id): DefaultToolRow => ({
     id,
     label: T3_LABELS[id] ?? id,
@@ -175,25 +225,48 @@ export function defaultToolRows(profile: ThreadToolsProfile): ReadonlyArray<Defa
     toolCount: null,
     on: true,
     fixed: true,
+    source: "t3",
+    detail: "",
+    size: size(id),
   }));
+  const managedRows = managed
+    .filter((server) => !T3_SERVERS.has(server.name))
+    .map((server): DefaultToolRow => ({
+      id: server.name,
+      label: readableServerName(server.name),
+      providers: [],
+      toolCount: size(server.name)?.tools ?? null,
+      on: server.enabled && defaultOn(profile, server.name),
+      fixed: false,
+      source: "t3",
+      detail: server.summary,
+      size: size(server.name),
+    }));
+  const taken = new Set(managed.map((server) => server.name));
   const ids = new Set([...Object.keys(profile.seen), ...Object.keys(profile.defaults)]);
   const rows = [...ids]
-    .filter((id) => !T3_SERVERS.has(id))
+    .filter((id) => !T3_SERVERS.has(id) && !taken.has(id))
     .map((id): DefaultToolRow => {
       const seen = profile.seen[id];
       const names = seen?.names ?? {};
       const providers = (["claude", "codex"] as const).filter((p) => names[p] !== undefined);
+      const name = names.claude ?? names.codex ?? id;
       return {
         id,
-        label: readableServerName(names.claude ?? names.codex ?? id),
+        label: readableServerName(name),
         providers,
-        toolCount: seen?.tools === undefined ? null : seen.tools.length,
+        toolCount: seen?.tools === undefined ? (size(id)?.tools ?? null) : seen.tools.length,
         on: defaultOn(profile, id),
         fixed: false,
+        source: "provider",
+        detail: /^claude\.ai\s/i.test(name) ? "claude.ai" : "",
+        size: size(id),
       };
-    })
-    .toSorted((left, right) => left.label.localeCompare(right.label));
-  return [...fixed, ...rows];
+    });
+  return [
+    ...fixed,
+    ...[...managedRows, ...rows].toSorted((a, b) => a.label.localeCompare(b.label)),
+  ];
 }
 
 /**
@@ -303,6 +376,71 @@ export function claudeInitServers(
   });
 }
 
+// ── Sizes ───────────────────────────────────────────────────────────
+
+/** The parts of Claude's context-usage reply (`getContextUsage`) that sizes come from. */
+export interface ClaudeContextUsage {
+  readonly mcpTools?: ReadonlyArray<{
+    readonly serverName: string;
+    readonly tokens: number;
+    readonly isLoaded?: boolean;
+  }>;
+  readonly mcpInstructions?: ReadonlyArray<{
+    readonly serverName: string;
+    readonly tokens: number;
+  }>;
+}
+
+/** Per server id, the tokens Claude counted for its tool definitions and instructions. */
+export function sizesFromContextUsage(
+  usage: ClaudeContextUsage,
+  measuredAt: string,
+): Record<string, ServerSize> {
+  const sizes: Record<string, { tokens: number; upfront: number; tools: number }> = {};
+  const entry = (name: string) => (sizes[serverId(name)] ??= { tokens: 0, upfront: 0, tools: 0 });
+  for (const tool of usage.mcpTools ?? []) {
+    const size = entry(tool.serverName);
+    size.tools += 1;
+    size.tokens += tool.tokens;
+    // A CLI without tool search loads every tool, so an absent flag counts as loaded.
+    if (tool.isLoaded !== false) size.upfront += tool.tokens;
+  }
+  // Instructions sit in the prompt whether or not a tool loads.
+  for (const instructions of usage.mcpInstructions ?? []) {
+    const id = serverId(instructions.serverName);
+    if (sizes[id] === undefined) continue;
+    sizes[id].tokens += instructions.tokens;
+    sizes[id].upfront += instructions.tokens;
+  }
+  return Object.fromEntries(
+    Object.entries(sizes).map(([id, size]) => [id, { ...size, measuredAt }]),
+  );
+}
+
+/**
+ * Whether a session's init frame shows a server whose size is unknown or whose tool count
+ * changed, so it is worth asking Claude to count again.
+ */
+export function needsMeasuring(
+  profile: ThreadToolsProfile,
+  servers: ReadonlyArray<{ readonly name: string; readonly tools: ReadonlyArray<string> }>,
+): boolean {
+  return servers.some((server) => {
+    if (server.tools.length === 0) return false;
+    const size = profile.sizes?.[serverId(server.name)];
+    return size === undefined || size.tools !== server.tools.length;
+  });
+}
+
+/** The profile with these sizes replacing the ones it had for the same servers. */
+export function withSizes(
+  profile: ThreadToolsProfile,
+  sizes: Readonly<Record<string, ServerSize>>,
+): ThreadToolsProfile {
+  if (Object.keys(sizes).length === 0) return profile;
+  return { ...profile, sizes: { ...profile.sizes, ...sizes } };
+}
+
 // ── The profile file ────────────────────────────────────────────────
 
 let profilePath: string | undefined;
@@ -320,9 +458,11 @@ function decodeProfile(text: string): ThreadToolsProfile {
   if (raw === null || typeof raw !== "object") return EMPTY_PROFILE;
   const defaults = Reflect.get(raw, "defaults");
   const seen = Reflect.get(raw, "seen");
+  const sizes = Reflect.get(raw, "sizes");
   return {
     defaults: defaults !== null && typeof defaults === "object" ? defaults : {},
     seen: seen !== null && typeof seen === "object" ? seen : {},
+    ...(sizes !== null && typeof sizes === "object" ? { sizes } : {}),
   };
 }
 
@@ -346,6 +486,16 @@ export function writeThreadToolsProfile(profile: ThreadToolsProfile): void {
   NodeFS.writeFileSync(temp, `${JSON.stringify(profile, null, 2)}\n`);
   NodeFS.renameSync(temp, profilePath);
   cached = { mtimeMs: NodeFS.statSync(profilePath).mtimeMs, profile };
+}
+
+/** Records sizes Claude counted. Never throws, like `recordSeenServers`. */
+export function recordSizes(sizes: Readonly<Record<string, ServerSize>>): void {
+  if (profilePath === undefined || Object.keys(sizes).length === 0) return;
+  try {
+    writeThreadToolsProfile(withSizes(readThreadToolsProfile(), sizes));
+  } catch {
+    // A meter aid; the session goes on.
+  }
 }
 
 /** Records servers a provider reported. Never throws: a listing aid must not break a session. */
@@ -383,13 +533,28 @@ export function withNativeServerRows(
   return [...nativeServerRows(readThreadToolsProfile(), overrides, rows)];
 }
 
-/** For `resolveAgentTools`: a session's tools with the thread's provider-side blocks attached. */
+/**
+ * For `resolveAgentTools`: a session's tools without the T3-managed servers the thread follows an
+ * "off" default for, and with its provider-side blocks attached.
+ */
 export function withThreadNativeBlocks<
-  Tools extends { readonly fingerprint: string; readonly nativeBlocks?: NativeToolBlocks },
+  Tools extends {
+    readonly servers: ReadonlyArray<{ readonly name: string }>;
+    readonly fingerprint: string;
+    readonly nativeBlocks?: NativeToolBlocks;
+  },
 >(tools: Tools, overrides: ThreadToolOverrides | undefined): Tools {
+  const switches = withDefaultSwitches(readThreadToolsProfile(), overrides)?.mcpServers ?? {};
+  const servers = tools.servers.filter((server) => switches[server.name] !== false);
+  const dropped = tools.servers.length - servers.length;
   const nativeBlocks = threadNativeBlocks(overrides);
-  if (nativeBlocks === undefined) return tools;
-  // A changed block changes the fingerprint, so a live process reads as stale.
-  const fingerprint = JSON.stringify({ tools: tools.fingerprint, nativeBlocks });
-  return { ...tools, nativeBlocks, fingerprint };
+  if (nativeBlocks === undefined && dropped === 0) return tools;
+  // A changed block or server list changes the fingerprint, so a live process reads as stale.
+  const fingerprint = JSON.stringify({ tools: tools.fingerprint, servers, nativeBlocks });
+  return {
+    ...tools,
+    servers,
+    ...(nativeBlocks === undefined ? {} : { nativeBlocks }),
+    fingerprint,
+  };
 }

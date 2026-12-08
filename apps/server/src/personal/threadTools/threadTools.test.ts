@@ -15,15 +15,18 @@ import {
   defaultToolRows,
   followsDefault,
   nativeServerRows,
+  needsMeasuring,
   readThreadToolsProfile,
   recordSeenServers,
   resolveNativeBlocks,
   serverId,
   serversUsedBy,
+  sizesFromContextUsage,
   type ThreadToolsProfile,
   withDefaultChanges,
   withKeptOn,
   withSeenServers,
+  withSizes,
   writeThreadToolsProfile,
 } from "./threadTools.ts";
 import { applySwitches } from "./toolkit.ts";
@@ -319,6 +322,128 @@ describe("thread tools", () => {
       assert.deepStrictEqual(resolveNativeBlocks(offProfile, undefined).claudeDeny, [
         "mcp__chrome-devtools",
       ]);
+    });
+  });
+  describe("T3-managed servers", () => {
+    // A server T3's settings define reaches Claude by the same name, so Claude's init frame
+    // reports it and the profile once recorded it as Claude's own.
+    const fusionSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      mcpServers: {
+        fusion: {
+          enabled: true,
+          transport: { type: "http" as const, url: "http://127.0.0.1:27182/mcp", headers: [] },
+        },
+      },
+    };
+    const fusionOff: ThreadToolsProfile = {
+      defaults: { fusion: "off" },
+      seen: { fusion: { names: { claude: "fusion" } } },
+    };
+
+    it("shows a T3-managed server defaulted off as off, and as T3's", () => {
+      const listed = (overrides?: { mcpServers: Record<string, boolean> }) => {
+        const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "thread-tools-fusion-"));
+        try {
+          configureThreadToolsStore(dir);
+          writeThreadToolsProfile(fusionOff);
+          const list = listAgentTools({
+            settings: fusionSettings,
+            projectId: null,
+            overrides,
+            providers: [],
+          });
+          const tools = resolveAgentTools(fusionSettings, null, overrides);
+          return {
+            row: list.mcpServers.find((row) => row.name === "fusion"),
+            sent: tools.servers.map((server) => server.name),
+          };
+        } finally {
+          configureThreadToolsStore(undefined);
+          NodeFS.rmSync(dir, { recursive: true, force: true });
+        }
+      };
+      const fresh = listed();
+      assert.strictEqual(fresh.row?.summary, "http://127.0.0.1:27182/mcp");
+      assert.isFalse(fresh.row?.settingsEnabled);
+      assert.isFalse(fresh.row?.enabled);
+      assert.deepStrictEqual(fresh.sent, []);
+
+      const switchedOn = listed({ mcpServers: { fusion: true } });
+      assert.isTrue(switchedOn.row?.enabled);
+      assert.deepStrictEqual(switchedOn.sent, ["fusion"]);
+
+      const rows = defaultToolRows(fusionOff, [
+        { name: "fusion", summary: "http://127.0.0.1:27182/mcp", enabled: true },
+      ]);
+      const fusion = rows.filter((row) => row.id === "fusion");
+      assert.deepStrictEqual(
+        fusion.map((row) => [row.label, row.source, row.detail, row.on]),
+        [["Fusion", "t3", "http://127.0.0.1:27182/mcp", false]],
+      );
+    });
+  });
+
+  describe("sizes", () => {
+    // Trimmed from a real `getContextUsage({ detail: "full" })` reply.
+    const usage = {
+      mcpTools: [
+        {
+          name: "mcp__claude_ai_Gmail__search_threads",
+          serverName: "claude_ai_Gmail",
+          tokens: 900,
+          isLoaded: false,
+        },
+        {
+          name: "mcp__claude_ai_Gmail__get_thread",
+          serverName: "claude_ai_Gmail",
+          tokens: 600,
+          isLoaded: false,
+        },
+        {
+          name: "mcp__claude_ai_Claude_Docs__guide",
+          serverName: "claude_ai_Claude_Docs",
+          tokens: 300,
+          isLoaded: true,
+        },
+        { name: "mcp__t3-code__t3_thread_read", serverName: "t3-code", tokens: 400 },
+      ],
+      mcpInstructions: [
+        { serverName: "claude.ai Gmail", tokens: 49 },
+        { serverName: "claude.ai Wispr Flow", tokens: 342 },
+      ],
+    };
+
+    it("sums Claude's per-tool counts by server, instructions included", () => {
+      const sizes = sizesFromContextUsage(usage, "2026-12-08T00:00:00.000Z");
+      assert.deepStrictEqual(sizes, {
+        claude_ai_gmail: {
+          tokens: 1549,
+          upfront: 49,
+          tools: 2,
+          measuredAt: "2026-12-08T00:00:00.000Z",
+        },
+        claude_ai_claude_docs: {
+          tokens: 300,
+          upfront: 300,
+          tools: 1,
+          measuredAt: "2026-12-08T00:00:00.000Z",
+        },
+        "t3-code": { tokens: 400, upfront: 400, tools: 1, measuredAt: "2026-12-08T00:00:00.000Z" },
+      });
+      const measured = withSizes(profile, sizes);
+      const gmail = defaultToolRows(measured).find((row) => row.id === "claude_ai_gmail");
+      assert.strictEqual(gmail?.size?.tokens, 1549);
+      assert.strictEqual(gmail?.detail, "claude.ai");
+      assert.strictEqual(defaultToolRows(measured)[0]?.size?.tokens, 400);
+    });
+
+    it("counts again only when a server is new or its tools changed", () => {
+      const measured = withSizes(profile, sizesFromContextUsage(usage, "2026-12-08T00:00:00.000Z"));
+      const gmail = { name: "claude.ai Gmail", tools: ["search_threads", "get_thread"] };
+      assert.isFalse(needsMeasuring(measured, [gmail, { name: "claude.ai duda", tools: [] }]));
+      assert.isTrue(needsMeasuring(measured, [{ ...gmail, tools: ["search_threads"] }]));
+      assert.isTrue(needsMeasuring(measured, [{ name: "garage", tools: ["find"] }]));
     });
   });
 });

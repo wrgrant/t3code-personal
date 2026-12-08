@@ -74,6 +74,7 @@ import {
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import {
+  type ClaudeContextUsage,
   recordClaudeInit,
   withClaudeNativeBlocks,
 } from "../../personal/threadTools/providerHooks.ts";
@@ -889,6 +890,8 @@ export interface ClaudeAgentSdkQuerySession {
     ReadonlyArray<ClaudeMcpServerStatus>,
     ClaudeAgentSdkQueryRunnerError
   >;
+  /** Claude's own token counts per tool, as `/context` shows them. */
+  readonly contextUsage?: Effect.Effect<ClaudeContextUsage, ClaudeAgentSdkQueryRunnerError>;
   readonly readMcpResource: (input: {
     readonly server: string;
     readonly uri: string;
@@ -2288,6 +2291,10 @@ export const layerQueryRunner: Layer.Layer<
         mcpServerStatus: Effect.tryPromise({
           try: () => queryRuntime.mcpServerStatus(),
           catch: (cause) => queryRunnerError(cause, "mcpServerStatus"),
+        }),
+        contextUsage: Effect.tryPromise({
+          try: () => queryRuntime.getContextUsage({ detail: "full" }),
+          catch: (cause) => queryRunnerError(cause, "getContextUsage"),
         }),
         readMcpResource: ({ server, uri }) =>
           Effect.tryPromise({
@@ -15316,7 +15323,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     }
                   }
                   if (message.type === "system" && message.subtype === "init") {
-                    recordClaudeInit(message.mcp_servers, message.tools);
+                    yield* recordClaudeInit(message, context.query);
                     for (const server of message.mcp_servers ?? []) {
                       if (server.status === "connected") {
                         announcedMcpSignIns.delete(
