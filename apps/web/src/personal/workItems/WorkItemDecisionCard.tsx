@@ -200,7 +200,7 @@ export function DecisionCardView({
               {options.map((option) => (
                 <div key={option.label} className="flex min-w-36 flex-1 flex-col gap-1">
                   <Button
-                    size="sm"
+                    size="sm-multiline"
                     variant={chosen === option.label ? "default" : "outline"}
                     aria-pressed={chosen === option.label}
                     disabled={disabled}
