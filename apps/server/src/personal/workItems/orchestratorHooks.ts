@@ -37,6 +37,7 @@ import {
   isWakeMessageId,
   parseDecisionRequestId,
 } from "./schemas.ts";
+import { attachmentFallback } from "./cardAttachments.ts";
 import * as Rules from "./rules.ts";
 import * as WorkItems from "./WorkItems.ts";
 import { WITHDRAWN_STATES } from "./WorkItemStore.ts";
@@ -262,6 +263,7 @@ const openCard = Effect.fn("WorkItems.openCard")(function* <E>(
     revision: item.revision,
     question: input.question,
     expiresAt: expiresAt.value ?? undefined,
+    attachment: input.attachment,
   });
   // An open card amended in place keeps its request as it is, so nothing notifies again.
   const amending = existing.request?.status === "pending";
@@ -331,7 +333,7 @@ const openCard = Effect.fn("WorkItems.openCard")(function* <E>(
         {
           id: "decision",
           header: item.title,
-          question: `${input.question}\n\n${input.recommendation}`,
+          question: `${input.question}\n\n${input.recommendation}${attachmentFallback(input.attachment)}`,
           options: input.options ?? [],
           allowCustomAnswer: true,
           required: true,

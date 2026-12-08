@@ -77,3 +77,28 @@ export const setWorkItemStatus = async (
     body: JSON.stringify({ threadId: input.threadId, item: input.itemId, status: input.status }),
   });
 };
+
+/** Mirrors the server's `CardAttachment`: what a decision card shows inside itself. */
+export interface CardAttachment {
+  readonly title?: string;
+  /** An html attachment id, shown as a page. */
+  readonly page?: string;
+  /** An image attachment id. */
+  readonly image?: string;
+  /** Verbatim text, shown in full. */
+  readonly text?: string;
+  readonly open?: ReadonlyArray<{ readonly target: string; readonly label: string }>;
+}
+
+/**
+ * A decision card's attachment, and the markdown copy its question text ends with (for clients
+ * that render only the question), which the card strips before showing the question.
+ */
+export const fetchDecisionAttachment = async (
+  environmentId: EnvironmentId,
+  requestId: string,
+): Promise<{ readonly attachment: CardAttachment | null; readonly fallback: string }> =>
+  (await requestEnvironmentRoute(
+    environmentId,
+    `${ROUTE}/decision-attachment?requestId=${encodeURIComponent(requestId)}`,
+  )) as { attachment: CardAttachment | null; fallback: string };

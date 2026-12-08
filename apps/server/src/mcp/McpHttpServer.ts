@@ -1980,5 +1980,5 @@ export const layer = layerMcpTransport(
     layerMilestoneEvents,
     // Fork-only, outside layerTools so upstream's agent-context budget still measures upstream.
     toolkitRegistration(WorkItemsToolkit, WorkItemsHandlers.layer),
-  ).pipe(Layer.provide(ToolFailures.layer)),
+  ).pipe(Layer.provide([ToolFailures.layer, HtmlRender.layer])),
 );

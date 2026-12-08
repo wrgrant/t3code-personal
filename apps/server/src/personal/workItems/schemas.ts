@@ -39,6 +39,63 @@ export const DECISION_LIMITS = {
   options: 6,
 } as const;
 
+/** What a card can carry beside its question. `text` is never cut; the tool refuses past `text`. */
+export const CARD_ATTACHMENT_LIMITS = { text: 100_000, title: 120, open: 6, label: 60 } as const;
+
+const OpenLink = Schema.Struct({
+  target: TrimmedNonEmptyString.annotate({
+    description: "An http(s) URL or an absolute file path.",
+  }),
+  label: Schema.optional(
+    TrimmedNonEmptyString.annotate({ description: 'A few words, such as "DNS records".' }),
+  ),
+});
+
+/** What `t3_request_decision` takes as `attachment`: one page, image or text, plus Open links. */
+export const CardAttachmentInput = Schema.Struct({
+  page: Schema.optional(
+    TrimmedNonEmptyString.annotate({
+      description:
+        "An html_render attachmentId, or an absolute .html file path (full-access threads), for a chart, mockup or preview.",
+    }),
+  ),
+  image: Schema.optional(
+    TrimmedNonEmptyString.annotate({
+      description:
+        "Absolute path to a PNG, JPEG, GIF or WebP image (full-access threads), such as a screenshot or graph.",
+    }),
+  ),
+  text: Schema.optional(
+    Schema.String.annotate({
+      description: `Verbatim text, such as the post to approve, shown in full and never cut (up to ${CARD_ATTACHMENT_LIMITS.text} characters).`,
+    }),
+  ),
+  title: Schema.optional(
+    TrimmedNonEmptyString.annotate({ description: "A few words naming the page, image or text." }),
+  ),
+  open: Schema.optional(
+    Schema.Array(OpenLink).annotate({
+      description: `Up to ${CARD_ATTACHMENT_LIMITS.open} links shown as Open buttons on the card, such as the settings page an action needs.`,
+    }),
+  ),
+}).annotate({
+  description:
+    "The thing being decided, shown inside the card: one of page, image or text, plus optional open links. Pass it whenever the decision is about something the user has to see.",
+});
+export type CardAttachmentInput = typeof CardAttachmentInput.Type;
+
+/** A card's attachment as stored and shown: files copied into the attachment store, by id. */
+export const CardAttachment = Schema.Struct({
+  title: Schema.optional(Schema.String),
+  page: Schema.optional(TrimmedNonEmptyString),
+  image: Schema.optional(TrimmedNonEmptyString),
+  text: Schema.optional(Schema.String),
+  open: Schema.optional(
+    Schema.Array(Schema.Struct({ target: TrimmedNonEmptyString, label: TrimmedNonEmptyString })),
+  ),
+});
+export type CardAttachment = typeof CardAttachment.Type;
+
 export const WorkItemDecisionInput = Schema.Struct({
   item: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
   question: TrimmedNonEmptyString.check(Schema.isMaxLength(DECISION_LIMITS.question)),
@@ -52,6 +109,7 @@ export const WorkItemDecisionInput = Schema.Struct({
     ).check(Schema.isMaxLength(DECISION_LIMITS.options)),
   ),
   expiresAt: Schema.optional(Schema.String),
+  attachment: Schema.optional(CardAttachment),
 });
 export type WorkItemDecisionInput = typeof WorkItemDecisionInput.Type;
 
@@ -71,6 +129,7 @@ export const WorkItemDecisionToolInput = Schema.Struct({
         "ISO 8601 time the question stops mattering, such as the end of a decision window. The card then withdraws itself and you wake to re-ask or decide without the answer.",
     }),
   ),
+  attachment: Schema.optional(CardAttachmentInput),
 });
 export type WorkItemDecisionToolInput = typeof WorkItemDecisionToolInput.Type;
 

@@ -3,7 +3,10 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
+import type { ReactNode } from "react";
+
 import { render } from "../../../test/render";
+import { CardAttachmentView, OpenButtons } from "./CardAttachment";
 import { DecisionCardView } from "./WorkItemDecisionCard";
 
 const options = [
@@ -92,4 +95,119 @@ it("says a late answer's card was withdrawn, with nothing to retry", async () =>
   await expect.element(page.getByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   await expect.element(screen.getByRole("button", { name: "Satin" })).toBeDisabled();
   expect(onSend.mock.calls).toEqual([["Matte"]]);
+});
+
+const longText = Array.from(
+  { length: 40 },
+  (_, index) => `Line ${index + 1} of the post, word for word.`,
+).join("\n");
+
+const cardWith = (attachment: ReactNode, actions?: ReactNode) => (
+  <DecisionCardView
+    header="Post"
+    body={<p>Post this?</p>}
+    attachment={attachment}
+    actions={actions}
+    options={options}
+    canOperate
+    onSend={() => Promise.resolve(undefined)}
+    onDismiss={() => Promise.resolve(undefined)}
+  />
+);
+
+it("shows long text whole below the options, and expands it in place", async () => {
+  await using screen = await render(
+    cardWith(<CardAttachmentView attachment={{ title: "Draft", text: longText }} src={null} />),
+    { router: false },
+  );
+  const region = screen.getByRole("region", { name: "Draft" });
+  // Every line is there, never cut; the box scrolls.
+  await expect
+    .element(region.getByText("Line 40 of the post, word for word.", { exact: false }))
+    .toBeInTheDocument();
+  expect(region.element().textContent).toContain(longText);
+  // The question and its options come first.
+  const options = screen.getByRole("button", { name: "Matte" }).element();
+  expect(
+    options.compareDocumentPosition(region.element()) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  const box = region.element().querySelector("[tabindex='0']") as HTMLElement;
+  const collapsed = box.clientHeight;
+  expect(box.scrollHeight).toBeGreaterThan(collapsed);
+
+  await userEvent.click(region.getByRole("button", { name: "Expand" }));
+  await expect
+    .element(region.getByRole("button", { name: "Collapse" }))
+    .toHaveAttribute("aria-expanded", "true");
+  expect(box.clientHeight).toBeGreaterThan(collapsed);
+  // Nothing covers the options.
+  await expect.element(screen.getByRole("button", { name: "Matte" })).toBeVisible();
+});
+
+it("keeps short text compact, with no Expand", async () => {
+  await using screen = await render(
+    cardWith(<CardAttachmentView attachment={{ text: "Two words" }} src={null} />),
+    { router: false },
+  );
+  await expect
+    .element(screen.getByRole("region", { name: "Text" }).getByText("Two words"))
+    .toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Expand" })).not.toBeInTheDocument();
+});
+
+const PIXEL =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+it("shows an image inside the card", async () => {
+  await using screen = await render(
+    cardWith(
+      <CardAttachmentView attachment={{ title: "Signups graph", image: "img-1" }} src={PIXEL} />,
+    ),
+    { router: false },
+  );
+  const image = screen.getByRole("region", { name: "Signups graph" }).getByRole("img", {
+    name: "Signups graph",
+  });
+  await expect.element(image).toHaveAttribute("src", PIXEL);
+});
+
+it("shows a page inside the card, framed", async () => {
+  await using screen = await render(
+    cardWith(
+      <CardAttachmentView
+        attachment={{ title: "Pricing chart", page: "page-1-html" }}
+        src="data:text/html,<p>chart</p>"
+      />,
+    ),
+    { router: false },
+  );
+  const region = screen.getByRole("region", { name: "Pricing chart" });
+  await expect.element(region).toHaveAttribute("data-attachment-kind", "page");
+  const frame = region.element().querySelector("iframe");
+  expect(frame?.getAttribute("title")).toBe("Pricing chart");
+  expect(frame?.getAttribute("src")).toMatch(/^data:text\/html,<p>chart<\/p>#/u);
+});
+
+it("puts Open buttons beside the card's title, each opening its target", async () => {
+  const onOpen = vi.fn<(target: string) => void>();
+  await using screen = await render(
+    cardWith(
+      null,
+      <OpenButtons
+        links={[
+          { target: "https://dash.example.com/dns", label: "DNS records" },
+          { target: "/Users/sam/notes/plan.md", label: "plan.md" },
+        ]}
+        onOpen={onOpen}
+      />,
+    ),
+    { router: false },
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Open DNS records" }));
+  await userEvent.click(screen.getByRole("button", { name: "Open plan.md" }));
+  expect(onOpen.mock.calls).toEqual([
+    ["https://dash.example.com/dns"],
+    ["/Users/sam/notes/plan.md"],
+  ]);
+  await expect.element(page.getByRole("region", { name: "Text" })).not.toBeInTheDocument();
 });

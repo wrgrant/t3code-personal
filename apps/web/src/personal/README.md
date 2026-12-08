@@ -321,6 +321,20 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
   | superseded | Asking after the item changed                                                                                                          | One quiet row on the old card, `Replaced by a newer card`, and the new card                                                         |
   | expired    | `expiresAt` passed                                                                                                                     | The quiet row `Withdrawn: expired`, and one wake row for the asking thread (`Decision expired W3 …`) to re-ask or decide without it |
 
+- **Card attachments:** a card can carry the thing being decided (`attachment`): one page (an
+  html_render attachment id, or an `.html` path prepared as html_render prepares one), image or
+  verbatim text, plus up to six Open links. `resolveCardAttachment.ts` copies a local page or image
+  into the attachment store under the thread (full-access threads only), so the card shows what was
+  asked about even if the file changes. The card record keeps the attachment (`decision_cards.attachment`,
+  JSON), and `GET /api/personal/work-items/decision-attachment?requestId=` serves it with its
+  markdown copy. That copy (`attachmentFallback` in `cardAttachments.ts`) ends the card's question
+  text, so a client that renders only the question shows it: the phone shows the text in full in a
+  code block, the Open links as links, and a line naming the page or image. The web card strips the
+  copy and renders the attachment below the options (`CardAttachment.tsx`): text whole in a
+  scrolling box, a page in html_render's frame, an image, each expanding in place; Open buttons sit
+  beside the title and open a URL in the preview (or browser) and a file in the side panel. Text is
+  never cut; over 100,000 characters the tool refuses and asks for a page.
+
   A click on a withdrawn, superseded or expired card (a stale window, the phone) is refused with
   `This card was withdrawn: <reason>`, shown on the card, and sends nothing.
   `t3_list_decisions` and `bin/t3-items decisions` list open cards with their age. A withdrawal
@@ -330,7 +344,8 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
 
 - **Hooks:** `server.ts` adds `WorkItems.layer` and `WorkItemsHttp.layer`;
   `mcp/McpHttpServer.ts` registers `WorkItemsToolkit` (which includes `t3_request_decision`,
-  `t3_withdraw_decision` and `t3_list_decisions`) beside `layerTools`; `mcp/toolkits/thread/handlers.ts` has `t3_pending_request` refuse a decision
+  `t3_withdraw_decision` and `t3_list_decisions`) beside `layerTools`, with upstream's
+  `HtmlRender.layer` for a page attachment; `mcp/toolkits/thread/handlers.ts` has `t3_pending_request` refuse a decision
   card; `ChatView.tsx` mounts `WorkItemsStrip`, which renders the decision card after the strip;
   `chat/usePendingThreadRequests.ts` leaves decision cards out of upstream's question panel.
 - **Why there:** the area above the composer has no slot, so the strip mounts in `ChatView`; the
@@ -362,9 +377,11 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
     answer through upstream's durable outbox instead of a fork-side write a restart could lose.
 - **Tests:** `personal/workItems/decisions.test.ts` runs a decision through the real orchestration
   runtime across two restarts, and each lifecycle state (withdrawn, auto-withdrawn on done and
-  dropped, expired, amended, superseded, answered, late answers); `WorkItems.test.ts` covers wakes and their revalidation hooks;
-  `apps/web/src/personal/workItems/decisionCards.test.ts` covers the question-panel filter and
-  `DecisionCardView.browser.test.tsx` the card's failure state.
+  dropped, expired, amended, superseded, answered, late answers, attachments); `WorkItems.test.ts` covers wakes and their revalidation hooks;
+  `cardAttachments.test.ts` the attachment's schema, checks, markdown copy and file copies;
+  `apps/web/src/personal/workItems/decisionCards.test.ts` covers the question-panel filter and the
+  copy's stripping, and `DecisionCardView.browser.test.tsx` the card's failure state and each
+  attachment kind.
 
 Files: `apps/server/src/personal/workItems/`, `apps/web/src/personal/workItems/`, `bin/t3-items`, `apps/server/src/server.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/mcp/toolkits/thread/handlers.ts`, `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`, `apps/server/src/orchestration-v2/Orchestrator.ts`, `apps/server/src/orchestration-v2/ThreadManagementService.ts`, `apps/server/src/orchestration-v2/EffectOutbox.ts`, `apps/server/src/orchestration-v2/EffectWorker.ts`, `packages/contracts/src/orchestrationV2.ts`, `apps/web/src/components/ChatView.tsx`, `apps/web/src/components/chat/usePendingThreadRequests.ts`
 
@@ -666,7 +683,8 @@ one quiet row rather than a message bubble. The wake reasons (`schemas.ts`) have
 event rides as an assignment from `event:<kind>` (`eventRules.ts`).
 
 Use `t3_request_decision` in the owning thread with an item ref or ID, a question, a
-recommendation and optional choices. The card stays open through later turns and restarts, and the
+recommendation, optional choices and an optional `attachment` (the post, chart, page or links the
+decision is about; see Card attachments above). The card stays open through later turns and restarts, and the
 phone gets the same "waiting for input" push as any question. The answer queues a follow-up that
 the agent reads as `Work-item decision for <item id>, revision N.` then the answer, and closes the
 same item revision. Dismissing the card leaves the item open. If the item changed after the card was
@@ -790,8 +808,10 @@ The script starts a second fork server (its own home, fake build slots, Replay (
 web dev server, and dev Electron with the local environment off, its own `HOME` and a mock
 keychain, so it never meets the live window. It pairs Electron to the server through the UI,
 prints the connection kind (`dpop-access-token`), checks that the work items strip and the update
-pill appear, that a Watch set from the palette survives a reload, that the palette's "Default
-tools…" opens Settings › Personal with the server's defaults listed, that an agent's SOUL.md
-dialog reads the paired server and the ACP agent is sent the committed soul, saves screenshots, and stops everything. Extend its checks when a new feature calls a
+pill appear, that a decision card raised by an agent (a mock ACP agent whose turn stays open, called
+through its own MCP credential) shows its text attachment and Open button, that a Watch set from the
+palette survives a reload, that the palette's "Default tools…" opens Settings › Personal with the
+server's defaults listed, that an agent's SOUL.md dialog reads the paired server and the ACP agent is
+sent the committed soul, saves screenshots, and stops everything. Extend its checks when a new feature calls a
 fork route. It launches Electron directly: `dev-electron.mjs` would take over `t3code-dev://`
 links from the live window.

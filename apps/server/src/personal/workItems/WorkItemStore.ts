@@ -106,6 +106,8 @@ export interface DecisionCard {
   /** Closed here, but the thread's card is still up: the server's wake check takes it down. */
   readonly pendingClose: boolean;
   readonly history: ReadonlyArray<CardEvent>;
+  /** The page, image, text or links shown inside the card (`cardAttachments.ts`), as JSON. */
+  readonly attachment: unknown;
 }
 
 export interface CardRaise {
@@ -115,6 +117,7 @@ export interface CardRaise {
   readonly revision: number;
   readonly question: string;
   readonly expiresAt?: number | undefined;
+  readonly attachment?: unknown;
 }
 
 interface CardRow {
@@ -131,6 +134,7 @@ interface CardRow {
   readonly closed_at: number | null;
   readonly pending_close: number;
   readonly history: string;
+  readonly attachment: string | null;
 }
 
 const toCard = (row: CardRow): DecisionCard => ({
@@ -148,6 +152,13 @@ const toCard = (row: CardRow): DecisionCard => ({
   expiresAt: row.expires_at,
   closedAt: row.closed_at,
   pendingClose: row.pending_close === 1,
+  attachment: (() => {
+    try {
+      return row.attachment === null ? undefined : (JSON.parse(row.attachment) as unknown);
+    } catch {
+      return undefined;
+    }
+  })(),
   history: (() => {
     try {
       const parsed = JSON.parse(row.history) as Array<CardEvent & { reason?: string | null }>;
@@ -247,7 +258,8 @@ CREATE TABLE IF NOT EXISTS decision_cards (
   expires_at INTEGER,
   closed_at INTEGER,
   pending_close INTEGER NOT NULL DEFAULT 0,
-  history TEXT NOT NULL DEFAULT '[]'
+  history TEXT NOT NULL DEFAULT '[]',
+  attachment TEXT
 );
 CREATE INDEX IF NOT EXISTS decision_cards_item ON decision_cards (item_id, state);
 CREATE TABLE IF NOT EXISTS next_wakes (
@@ -329,6 +341,13 @@ export class WorkItemStore {
           .get()
       ) {
         this.#db.exec("ALTER TABLE wake_outbox ADD COLUMN batch_id TEXT");
+      }
+      if (
+        !this.#db
+          .prepare("SELECT 1 FROM pragma_table_info('decision_cards') WHERE name = 'attachment'")
+          .get()
+      ) {
+        this.#db.exec("ALTER TABLE decision_cards ADD COLUMN attachment TEXT");
       }
     });
   }
@@ -461,13 +480,15 @@ export class WorkItemStore {
    */
   raiseCard(input: CardRaise, now: number): "raised" | "amended" | "reopened" {
     const existing = this.card(input.requestId);
+    // An amendment replaces the whole card, attachment included.
+    const attachmentJson = input.attachment === undefined ? null : JSON.stringify(input.attachment);
     if (existing === undefined) {
       this.#db
         .prepare(
           `INSERT INTO decision_cards
             (request_id, item_id, thread_id, revision, question, state, raised_at, updated_at,
-             expires_at, history)
-           VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, json_array(json_object('at', CAST(? AS INTEGER), 'event', 'raised')))`,
+             expires_at, attachment, history)
+           VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, json_array(json_object('at', CAST(? AS INTEGER), 'event', 'raised')))`,
         )
         .run(
           input.requestId,
@@ -478,6 +499,7 @@ export class WorkItemStore {
           now,
           now,
           input.expiresAt ?? null,
+          attachmentJson,
           now,
         );
       return "raised";
@@ -486,13 +508,14 @@ export class WorkItemStore {
     this.#db
       .prepare(
         `UPDATE decision_cards SET question = ?, state = 'open', reason = NULL, closed_at = NULL,
-           pending_close = 0, updated_at = ?, expires_at = ?, ${APPEND_HISTORY}
+           pending_close = 0, updated_at = ?, expires_at = ?, attachment = ?, ${APPEND_HISTORY}
          WHERE request_id = ?`,
       )
       .run(
         input.question,
         now,
         input.expiresAt ?? (event === "amended" ? existing.expiresAt : null),
+        attachmentJson,
         now,
         event,
         null,

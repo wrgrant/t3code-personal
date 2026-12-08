@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 
 import { assert, describe, it } from "@effect/vitest";
 
@@ -131,5 +132,30 @@ describe("WorkItemStore", () => {
     });
     store.settleCard(card.requestId, 4);
     assert.lengthOf(store.cardsPendingClose(), 0);
+  });
+
+  it("adds the card attachment column to a store from before it, keeping its cards", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "work-items-attachment-"));
+    try {
+      const path = NodePath.join(dir, "items.sqlite");
+      const before = new NodeSqlite.DatabaseSync(path);
+      before.exec(`CREATE TABLE decision_cards (
+        request_id TEXT PRIMARY KEY, item_id TEXT NOT NULL, thread_id TEXT NOT NULL,
+        revision INTEGER NOT NULL, question TEXT NOT NULL, state TEXT NOT NULL, reason TEXT,
+        raised_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, expires_at INTEGER,
+        closed_at INTEGER, pending_close INTEGER NOT NULL DEFAULT 0,
+        history TEXT NOT NULL DEFAULT '[]');
+        INSERT INTO decision_cards (request_id, item_id, thread_id, revision, question, state,
+          raised_at, updated_at) VALUES ('decision:old:0', 'old', 'a', 0, 'Q?', 'open', 1, 1);`);
+      before.close();
+      const store = new WorkItemStore(path);
+      assert.strictEqual(store.card("decision:old:0")?.attachment, undefined);
+      const card = { requestId: "decision:old:0", itemId: "old", threadId: "a", revision: 0 };
+      store.raiseCard({ ...card, question: "Q?", attachment: { text: "Exact" } }, 2);
+      assert.deepStrictEqual(store.card(card.requestId)?.attachment, { text: "Exact" });
+      store.close();
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
