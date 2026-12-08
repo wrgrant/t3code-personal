@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { useEffect, useState } from "react";
 
@@ -12,6 +13,8 @@ import {
 } from "~/components/ui/dialog";
 import { Switch } from "~/components/ui/switch";
 import { toastManager } from "~/components/ui/toast";
+import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "~/state/environments";
+import { personalServerCandidates } from "../environmentRequest";
 import {
   closeDefaultTools,
   type DefaultToolServer,
@@ -25,11 +28,17 @@ import {
 /** Mounted once by `PersonalHost`; shows the defaults screen while it is open. */
 export function DefaultToolsHost() {
   const open = useDefaultToolsStore((state) => state.open);
-  return open ? <DefaultToolsDialog /> : null;
+  const target = useDefaultToolsStore((state) => state.environmentId);
+  return open ? <DefaultToolsDialog target={target} /> : null;
 }
 
-function DefaultToolsDialog() {
+function DefaultToolsDialog(props: { target: EnvironmentId | null }) {
   const gt = useGT();
+  const primary = usePrimaryEnvironmentId();
+  const connected = useConnectedEnvironmentIds();
+  const [candidates] = useState(() => personalServerCandidates(primary, connected));
+  /** The environment whose server answered the listing; saves go there too. */
+  const [environmentId, setEnvironmentId] = useState<EnvironmentId | null>(null);
   const [listing, setListing] = useState<DefaultToolsListing | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState<string | null>(null);
@@ -39,19 +48,24 @@ function DefaultToolsDialog() {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads the server's listing once when the dialog opens
   useEffect(() => {
     let live = true;
-    loadDefaultTools().then(
-      (next) => live && setListing(next),
+    loadDefaultTools(props.target, candidates).then(
+      (next) => {
+        if (!live) return;
+        setEnvironmentId(next.environmentId);
+        setListing(next.listing);
+      },
       (cause: unknown) => live && setError(cause instanceof Error ? cause.message : String(cause)),
     );
     return () => {
       live = false;
     };
-  }, []);
+  }, [props.target, candidates]);
 
   const save = async (server: DefaultToolServer, on: boolean, keepOn: ReadonlyArray<string>) => {
+    if (environmentId === null) return;
     setSaving(server.id);
     try {
-      const result = await saveDefaultTool(server.id, on, keepOn);
+      const result = await saveDefaultTool(environmentId, server.id, on, keepOn);
       setListing(result);
       setConfirming(null);
       const working = result.skipped.filter((entry) => entry.reason === "running").length;

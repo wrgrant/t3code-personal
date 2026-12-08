@@ -91,7 +91,7 @@ export function ThreadToolsMenu(props: {
         <MenuItem
           onClick={() => {
             setOpen(false);
-            openDefaultTools();
+            openDefaultTools(props.threadRef?.environmentId ?? null);
           }}
         >
           {gt`Default tools…`}

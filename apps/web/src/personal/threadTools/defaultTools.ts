@@ -1,6 +1,7 @@
+import type { EnvironmentId } from "@t3tools/contracts";
 import { create } from "zustand";
 
-import { requestPrimaryServer } from "../primaryServerRequest";
+import { requestEnvironmentRoute, requestFirstAnswering } from "../environmentRequest";
 
 /** The server's route (apps/server/src/personal/threadTools/http.ts) owns the profile file. */
 const ROUTE = "/api/personal/thread-tools/defaults";
@@ -33,18 +34,41 @@ export interface DefaultToolsSaveResult extends DefaultToolsListing {
   readonly skipped: ReadonlyArray<{ readonly threadId: string; readonly reason: string }>;
 }
 
-export const useDefaultToolsStore = create<{ open: boolean }>(() => ({ open: false }));
+interface DefaultToolsState {
+  readonly open: boolean;
+  /** The environment whose defaults to show: the open thread's, or null for the first fork server. */
+  readonly environmentId: EnvironmentId | null;
+}
 
-export function openDefaultTools(): void {
-  useDefaultToolsStore.setState({ open: true });
+export const useDefaultToolsStore = create<DefaultToolsState>(() => ({
+  open: false,
+  environmentId: null,
+}));
+
+/** Each environment's server keeps its own defaults; pass the thread's environment when there is one. */
+export function openDefaultTools(environmentId: EnvironmentId | null = null): void {
+  useDefaultToolsStore.setState({ open: true, environmentId });
 }
 
 export function closeDefaultTools(): void {
   useDefaultToolsStore.setState({ open: false });
 }
 
-export async function loadDefaultTools(): Promise<DefaultToolsListing> {
-  return (await requestPrimaryServer(ROUTE)) as DefaultToolsListing;
+/**
+ * The listing from `target`, or, without one, from the first of `candidates` (this machine's
+ * environment first) whose server answers the route. Rejects when none does.
+ */
+export async function loadDefaultTools(
+  target: EnvironmentId | null,
+  candidates: ReadonlyArray<EnvironmentId>,
+): Promise<{ readonly environmentId: EnvironmentId; readonly listing: DefaultToolsListing }> {
+  if (target !== null) {
+    const listing = (await requestEnvironmentRoute(target, ROUTE)) as DefaultToolsListing;
+    return { environmentId: target, listing };
+  }
+  const answer = await requestFirstAnswering(candidates, ROUTE);
+  if (answer === null) throw new Error("No connected T3 server serves default tools.");
+  return { environmentId: answer.environmentId, listing: answer.body as DefaultToolsListing };
 }
 
 /**
@@ -52,12 +76,16 @@ export async function loadDefaultTools(): Promise<DefaultToolsListing> {
  * turning the default off leaves them as they are.
  */
 export async function saveDefaultTool(
+  environmentId: EnvironmentId,
   id: string,
   on: boolean,
   keepOn: ReadonlyArray<string> = [],
 ): Promise<DefaultToolsSaveResult> {
   const body = JSON.stringify({ defaults: { [id]: on ? "on" : "off" }, keepOn });
-  return (await requestPrimaryServer(ROUTE, { method: "POST", body })) as DefaultToolsSaveResult;
+  return (await requestEnvironmentRoute(environmentId, ROUTE, {
+    method: "POST",
+    body,
+  })) as DefaultToolsSaveResult;
 }
 
 /** "Claude · Codex · 12 tools", or "T3" for T3's own servers. */

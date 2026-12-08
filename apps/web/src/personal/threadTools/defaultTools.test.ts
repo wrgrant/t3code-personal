@@ -1,0 +1,61 @@
+import { EnvironmentId } from "@t3tools/contracts";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+
+const requestEnvironmentRoute =
+  vi.fn<
+    (environmentId: string, route: string, init?: { method?: string; body?: string }) => unknown
+  >();
+vi.mock("../environmentRequest", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../environmentRequest")>();
+  return {
+    requestEnvironmentRoute: async (...args: Parameters<typeof requestEnvironmentRoute>) =>
+      requestEnvironmentRoute(...args),
+    requestFirstAnswering: (candidates: ReadonlyArray<EnvironmentId>, route: string) =>
+      actual.requestFirstAnswering(candidates, route, async (environmentId, path) =>
+        requestEnvironmentRoute(environmentId, path),
+      ),
+  };
+});
+
+const { loadDefaultTools, saveDefaultTool } = await import("./defaultTools");
+
+const ROUTE = "/api/personal/thread-tools/defaults";
+const env = (id: string) => EnvironmentId.make(id);
+
+afterEach(() => requestEnvironmentRoute.mockReset());
+
+describe("default tools (client)", () => {
+  it("reads the open thread's environment", async () => {
+    requestEnvironmentRoute.mockResolvedValue({ servers: [] });
+    const result = await loadDefaultTools(env("env-thread"), [env("env-local")]);
+    expect(result.environmentId).toBe("env-thread");
+    expect(requestEnvironmentRoute).toHaveBeenCalledWith("env-thread", ROUTE);
+  });
+
+  it("without a thread, uses the first environment whose server answers", async () => {
+    requestEnvironmentRoute.mockImplementation(async (environmentId) => {
+      if (environmentId === "env-upstream") throw { status: 404 };
+      return { servers: [] };
+    });
+    const result = await loadDefaultTools(null, [env("env-upstream"), env("env-fork")]);
+    expect(result.environmentId).toBe("env-fork");
+  });
+
+  it("rejects when no connected server serves the route", async () => {
+    requestEnvironmentRoute.mockRejectedValue({ status: 404 });
+    await expect(loadDefaultTools(null, [env("env-upstream")])).rejects.toBeInstanceOf(Error);
+  });
+
+  it("saves to the environment that listed the defaults", async () => {
+    requestEnvironmentRoute.mockResolvedValue({ servers: [], kept: [], skipped: [] });
+    await saveDefaultTool(env("env-fork"), "github", false, ["thread-1"]);
+    const [environmentId, route, init] = requestEnvironmentRoute.mock.calls[0]!;
+    expect(environmentId).toBe("env-fork");
+    expect(route).toBe(ROUTE);
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init!.body))).toEqual({
+      defaults: { github: "off" },
+      keepOn: ["thread-1"],
+    });
+  });
+});

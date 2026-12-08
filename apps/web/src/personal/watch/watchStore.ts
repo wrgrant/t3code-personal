@@ -2,8 +2,7 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { create } from "zustand";
 
-import { canSettleWhenDone } from "../settleWhenDone/settleWhenDoneStore";
-import { requestPrimaryServer } from "../primaryServerRequest";
+import { requestEnvironmentRoute } from "../environmentRequest";
 
 /** The server's route (apps/server/src/personal/watch.ts) owns the list and clears it on settle. */
 const ROUTE = "/api/personal/watch";
@@ -11,27 +10,59 @@ const ROUTE = "/api/personal/watch";
 interface WatchState {
   /** A mirror of the server's watched threads, by thread key. */
   watched: Record<string, true>;
+  /** Each environment's watched keys, so one environment's refresh leaves the others' marks. */
+  byEnvironment: Record<string, ReadonlyArray<string>>;
+  /** Environments whose server answered the list without the fork's route (an upstream server). */
+  unserved: Record<string, true>;
 }
 
-export const useWatchStore = create<WatchState>()(() => ({ watched: {} }));
+export const useWatchStore = create<WatchState>()(() => ({
+  watched: {},
+  byEnvironment: {},
+  unserved: {},
+}));
 
 export function useIsWatched(threadKey: string): boolean {
   return useWatchStore((state) => threadKey in state.watched);
 }
 
-/** Only this machine's server keeps the list; a linked environment's threads can't be watched. */
-export const canWatch = (threadRef: ScopedThreadRef): boolean => canSettleWhenDone(threadRef);
+/** The thread's own server keeps its watch, so any environment running the fork server offers it. */
+export function canWatch(threadRef: ScopedThreadRef): boolean {
+  return !(threadRef.environmentId in useWatchStore.getState().unserved);
+}
 
-const request = (init?: { method: "POST"; body: string }) => requestPrimaryServer(ROUTE, init);
+const isNotFound = (error: unknown) =>
+  typeof error === "object" && error !== null && "status" in error && error.status === 404;
 
-/** Replaces the mirror with the server's list. */
+function setEnvironmentWatched(environmentId: EnvironmentId, keys: ReadonlyArray<string>) {
+  useWatchStore.setState((state) => {
+    const watched: Record<string, true> = { ...state.watched };
+    for (const key of state.byEnvironment[environmentId] ?? []) delete watched[key];
+    for (const key of keys) watched[key] = true;
+    return { watched, byEnvironment: { ...state.byEnvironment, [environmentId]: keys } };
+  });
+}
+
+/** Replaces the environment's part of the mirror with its server's list. */
 export async function refreshWatch(environmentId: EnvironmentId): Promise<void> {
-  const body = (await request()) as { threadIds?: ReadonlyArray<string> };
-  const watched: Record<string, true> = {};
-  for (const threadId of body.threadIds ?? []) {
-    watched[scopedThreadKey({ environmentId, threadId } as ScopedThreadRef)] = true;
+  let body: { threadIds?: ReadonlyArray<string> };
+  try {
+    body = (await requestEnvironmentRoute(environmentId, ROUTE)) as typeof body;
+  } catch (error) {
+    if (isNotFound(error)) {
+      setEnvironmentWatched(environmentId, []);
+      useWatchStore.setState((state) => ({
+        unserved: { ...state.unserved, [environmentId]: true },
+      }));
+    }
+    throw error;
   }
-  useWatchStore.setState({ watched });
+  setEnvironmentWatched(
+    environmentId,
+    (body.threadIds ?? []).map((threadId) =>
+      scopedThreadKey({ environmentId, threadId } as ScopedThreadRef),
+    ),
+  );
 }
 
 function setLocal(key: string, on: boolean) {
@@ -44,8 +75,8 @@ function setLocal(key: string, on: boolean) {
 }
 
 /**
- * Watches or stops watching the thread on the server and returns whether it is now watched. The
- * mirror moves at once; a failed request puts it back and calls `onError`.
+ * Watches or stops watching the thread on its own environment's server and returns whether it is
+ * now watched. The mirror moves at once; a failed request puts it back and calls `onError`.
  */
 export function toggleWatch(
   threadRef: ScopedThreadRef,
@@ -54,7 +85,7 @@ export function toggleWatch(
   const key = scopedThreadKey(threadRef);
   const watched = !(key in useWatchStore.getState().watched);
   setLocal(key, watched);
-  request({
+  requestEnvironmentRoute(threadRef.environmentId, ROUTE, {
     method: "POST",
     body: JSON.stringify({ threadId: threadRef.threadId, watched }),
   }).catch((error: unknown) => {
