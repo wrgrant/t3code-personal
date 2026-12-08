@@ -485,6 +485,7 @@ The script starts a second fork server (its own home, fake build slots, Replay (
 web dev server, and dev Electron with the local environment off, its own `HOME` and a mock
 keychain, so it never meets the live window. It pairs Electron to the server through the UI,
 prints the connection kind (`dpop-access-token`), checks that the work items strip and the update
-pill appear, saves a screenshot, and stops everything. Extend its checks when a new feature calls a
+pill appear, that a Watch set from the palette survives a reload and that the Default tools screen
+lists the server's defaults, saves screenshots, and stops everything. Extend its checks when a new feature calls a
 fork route. It launches Electron directly: `dev-electron.mjs` would take over `t3code-dev://`
 links from the live window.

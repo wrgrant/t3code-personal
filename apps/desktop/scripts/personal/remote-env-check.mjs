@@ -259,9 +259,40 @@ try {
   await page.getByText(itemTitle).waitFor({ timeout: 10_000 });
   const screenshot = NodePath.join(outDir, "remote-env-check.png");
   await page.screenshot({ path: screenshot });
+
+  // Palette commands run against the open thread's environment.
+  const runCommand = async (title) => {
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Meta+K");
+    const input = page.getByPlaceholder("Search threads · Tab or > for commands");
+    await input.waitFor({ timeout: 10_000 });
+    await input.fill(`>${title}`);
+    await page.getByRole("option", { name: title }).first().click({ timeout: 10_000 });
+  };
+
+  // Watch: the ring shows at once and only survives a reload if the server kept the watch.
+  await runCommand("Watch this thread");
+  await page.locator("[data-watch-mark]").first().waitFor({ timeout: 10_000 });
+  await sleep(2_000);
+  await page.reload();
+  await page.getByText("Remote env check").first().waitFor({ timeout: 30_000 });
+  await page.locator("[data-watch-mark]").first().waitFor({ timeout: 30_000 });
+
+  // Default tools: the screen lists the server's defaults instead of an error.
+  await page.getByText("Remote env check").first().click();
+  await runCommand("Default tools…");
+  const defaults = page.getByTestId("default-tools");
+  await defaults.waitFor({ timeout: 10_000 });
+  await defaults.getByText("Loading tools…").waitFor({ state: "hidden", timeout: 30_000 });
+  const defaultTools = await defaults.locator("[data-default-tool]").count();
+  if (defaultTools === 0) throw new Error(`Default tools: ${await defaults.innerText()}`);
+  await page.screenshot({ path: NodePath.join(outDir, "remote-env-check-default-tools.png") });
+
   console.log(`Connection: ${session}`);
   console.log(`Update pill: ${await banner.innerText()}`);
   console.log(`Work items strip: ${itemTitle}`);
+  console.log("Watch: kept by the server across a reload");
+  console.log(`Default tools: ${defaultTools} servers listed`);
   console.log(`PASS. Screenshot: ${screenshot}`);
 } catch (error) {
   console.error(`FAIL: ${error instanceof Error ? error.message : String(error)}`);
