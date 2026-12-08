@@ -1,4 +1,4 @@
-import type { WorkItemWakeReason } from "@t3tools/contracts";
+import type { WorkItemWakeReason } from "./schemas.ts";
 
 import { EVENT_HINT, EVENT_LABEL, itemEventOf } from "./eventRules.ts";
 import type { WorkItem } from "./WorkItemStore.ts";

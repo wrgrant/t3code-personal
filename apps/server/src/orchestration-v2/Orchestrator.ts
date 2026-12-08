@@ -17,7 +17,7 @@ import {
 } from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadIssueKeysEqual } from "@t3tools/contracts";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
-import * as WorkItems from "../personal/workItems/WorkItems.ts";
+import * as Personal from "../personal/workItems/orchestratorHooks.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import {
   normalizeThreadPullRequestKey,
@@ -35,7 +35,7 @@ import {
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
   MessageId,
-  NodeId,
+  type NodeId,
   type ModelSelection,
   OrchestrationV2Command,
   type OrchestrationV2InternalCommand,
@@ -83,7 +83,6 @@ import {
   type ProviderThreadId,
   type ProviderDriverKind,
   RunId,
-  RuntimeRequestId,
   RUN_STOPPED_BY_USER_REASON,
   RuntimeMode,
   ThreadLinkedPullRequest,
@@ -756,6 +755,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "prepared-run.retry":
     case "subagent.stop":
     case "run.interrupt":
+    case "extension.dispatch":
     case "run.output.submit":
     case "queued-message.promote-to-steer":
     case "queued-run.start":
@@ -763,7 +763,6 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "queued-run.reorder":
     case "queued-run.cancel":
     case "queued-run.edit":
-    case "work-item.decision.open":
     case "runtime-request.respond":
     case "runtime-request.delivery.fail":
     case "thread.user-input.dismiss":
@@ -2761,52 +2760,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : projection.runs.find(
               (run) => run.id === options.queuedRunId && run.status === "queued",
             );
-      while (storedQueuedRun !== undefined) {
-        const messageId = storedQueuedRun.userMessageId;
-        const message = projection.messages.find((candidate) => candidate.id === messageId);
-        const source = message?.notification?.source;
-        const itemWake =
-          source?.kind === "work_item" ? WorkItems.refreshWake(threadId, source.items) : undefined;
-        if (
-          (source?.kind === "work_item" && itemWake === undefined) ||
-          isStalePullRequestWatchWake(projection, storedQueuedRun)
-        ) {
-          yield* writeSystemEvents(
-            queuedRunCancellationEvents(projection, storedQueuedRun, yield* DateTime.now),
-          );
-          projection = yield* readCommandProjection(threadId, recentRuns);
-          storedQueuedRun = nextQueuedRun(projection);
-          continue;
-        }
-
-        const currentWake =
-          itemWake !== undefined && message !== undefined
-            ? itemWake.text === message.text &&
-              itemWake.notification.source.items.length ===
-                (source?.kind === "work_item" ? source.items.length : 0)
-              ? undefined
-              : { ...message, ...itemWake }
-            : currentPullRequestWatchWake(projection, storedQueuedRun);
-        if (currentWake !== undefined) {
-          const now = yield* DateTime.now;
-          yield* writeSystemEvents([
-            {
-              type: "message.updated",
-              threadId,
-              runId: storedQueuedRun.id,
-              ...(storedQueuedRun.rootNodeId === null
-                ? {}
-                : { nodeId: storedQueuedRun.rootNodeId }),
-              providerInstanceId: storedQueuedRun.providerInstanceId,
-              occurredAt: now,
-              payload: { ...currentWake, updatedAt: now },
-            },
-          ]);
-          const runId = storedQueuedRun.id;
-          projection = yield* readCommandProjection(threadId, recentRuns);
-          storedQueuedRun = projection.runs.find((run) => run.id === runId);
-        }
-        break;
+      while (
+        storedQueuedRun !== undefined &&
+        Personal.orStaleWake(isStalePullRequestWatchWake)(projection, storedQueuedRun)
+      ) {
+        yield* writeSystemEvents(
+          queuedRunCancellationEvents(projection, storedQueuedRun, yield* DateTime.now),
+        );
+        projection = yield* readCommandProjection(threadId, recentRuns);
+        storedQueuedRun = nextQueuedRun(projection);
+      }
+      // A wake that outlived some of its pull requests tells only the current ones.
+      const currentWake =
+        storedQueuedRun === undefined
+          ? undefined
+          : Personal.orCurrentWake(currentPullRequestWatchWake)(projection, storedQueuedRun);
+      if (storedQueuedRun !== undefined && currentWake !== undefined) {
+        const now = yield* DateTime.now;
+        yield* writeSystemEvents([
+          {
+            type: "message.updated",
+            threadId,
+            runId: storedQueuedRun.id,
+            ...(storedQueuedRun.rootNodeId === null ? {} : { nodeId: storedQueuedRun.rootNodeId }),
+            providerInstanceId: storedQueuedRun.providerInstanceId,
+            occurredAt: now,
+            payload: { ...currentWake, updatedAt: now },
+          },
+        ]);
+        const runId = storedQueuedRun.id;
+        projection = yield* readCommandProjection(threadId, recentRuns);
+        storedQueuedRun = projection.runs.find((run) => run.id === runId);
       }
       if (storedQueuedRun === undefined) {
         return;
@@ -7939,12 +7923,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return;
       }
     }
-    const itemWakeSource = command.notification?.source;
-    if (itemWakeSource?.kind === "work_item") {
-      const wake = WorkItems.refreshWake(command.threadId, itemWakeSource.items);
-      if (wake === undefined) return;
-      command = { ...command, ...wake };
-    }
+    if (Personal.isStaleWake(command)) return;
+    command = Personal.refreshWake(command);
     if (yield* isStaleQuestionWake(projection, command.messageId, command.notification)) {
       yield* emit(
         events,
@@ -12603,105 +12583,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
-  const dispatchWorkItemDecisionOpen = Effect.fn("Orchestrator.dispatchWorkItemDecisionOpen")(
-    function* (
-      command: Extract<OrchestrationV2Command, { readonly type: "work-item.decision.open" }>,
-      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
-    ) {
-      const { threadId } = command;
-      const thread = yield* refuseNativeSubagentMessage(command);
-      yield* refuseMovedThread(command, thread.handoff);
-      if (thread.archivedAt !== null || thread.deletedAt !== null) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "Open decisions in an active thread.",
-        });
-      }
-      const item = yield* WorkItems.getDecisionItem(threadId, command.item).pipe(
-        mapDispatchError(command),
-      );
-      const workItemDecision = { itemId: item.id, revision: item.revision };
-      const requestId = RuntimeRequestId.make(`decision:${item.id}:${item.revision}`);
-      const existing = yield* projectionStore
-        .getRuntimeRequest(threadId, requestId)
-        .pipe(mapDispatchError(command));
-      if (existing !== undefined) return;
-
-      const now = yield* DateTime.now;
-      const nodeId = NodeId.make(`node:${requestId}`);
-      const emitEvent = emit(events, command);
-      const common = { threadId, nodeId, occurredAt: now };
-      const node = {
-        id: nodeId,
-        threadId,
-        runId: null,
-        parentNodeId: null,
-        rootNodeId: nodeId,
-        kind: "user_input_request",
-        status: "waiting",
-        countsForRun: false,
-        providerThreadId: null,
-        providerTurnId: null,
-        nativeItemRef: null,
-        runtimeRequestId: requestId,
-        checkpointScopeId: null,
-        startedAt: now,
-        completedAt: null,
-      } as const;
-      yield* emitEvent({ ...common, type: "node.updated", payload: node });
-      yield* emitEvent({
-        ...common,
-        type: "runtime-request.updated",
-        payload: {
-          id: requestId,
-          nodeId,
-          providerTurnId: null,
-          nativeRequestRef: null,
-          kind: "user_input",
-          status: "pending",
-          responseCapability: { type: "message" },
-          workItemDecision,
-          createdAt: now,
-          resolvedAt: null,
-        },
-      });
-      yield* emitEvent({
-        ...common,
-        type: "turn-item.updated",
-        payload: {
-          id: TurnItemId.make(`turn-item:${requestId}`),
-          type: "user_input_request",
-          threadId,
-          runId: null,
-          nodeId,
-          providerThreadId: null,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
-          ordinal: yield* nextTurnItemOrdinal({ thread }),
-          status: "waiting",
-          title: item.title,
-          startedAt: now,
-          completedAt: null,
-          updatedAt: now,
-          requestId,
-          responseMode: "message",
-          questions: [
-            {
-              id: "decision",
-              header: item.title,
-              question: `${command.question}\n\n${command.recommendation}`,
-              options: command.options ?? [],
-              allowCustomAnswer: true,
-              required: true,
-            },
-          ],
-        },
-      });
-    },
-  );
-
   const dispatchRuntimeRequestRespond = Effect.fn("Orchestrator.dispatchRuntimeRequestRespond")(
     function* (
       command: Extract<OrchestrationV2Command, { readonly type: "runtime-request.respond" }>,
@@ -13045,65 +12926,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         >["dispatchMode"] = {
           type: "queue_after_active",
         };
-        const workItemDecision = runtimeRequest.workItemDecision;
-        const decisionAnswer = typeof answers?.decision === "string" ? answers.decision.trim() : "";
-        if (workItemDecision !== undefined) {
-          if (decisionAnswer === "") {
-            return yield* new OrchestratorDispatchError({
-              commandId: command.commandId,
-              commandType: command.type,
-              cause: "Enter a decision before sending.",
-            });
-          }
-          const item = yield* WorkItems.getDecisionItem(
-            command.threadId,
-            workItemDecision.itemId,
-          ).pipe(Effect.orElseSucceed(() => undefined));
-          if (item?.revision !== workItemDecision.revision) {
-            return yield* new OrchestratorDispatchError({
-              commandId: command.commandId,
-              commandType: command.type,
-              cause: "This work item changed. Dismiss this decision and ask for an updated one.",
-            });
-          }
-          // The receipt and follow-up commit together. The side store closes the same revision
-          // when this replay-safe effect runs, even if the server exited just after the commit.
-          yield* Ref.update(effects, (existing) => [
-            ...existing,
-            {
-              id: `effect:${command.commandId}:decision.close:${command.requestId}`,
-              commandId: command.commandId,
-              threadId: command.threadId,
-              request: { type: "decision.close", decision: workItemDecision },
-            } satisfies PendingOrchestrationEffectV2,
-          ]);
-        } else {
-          const {
-            run: activeRun,
-            providerThread: activeProviderThread,
-            providerTurn: activeProviderTurn,
-          } = yield* projectionStore
-            .getRunningTurnContext(command.threadId)
-            .pipe(mapDispatchError(command));
-          if (activeRun && activeProviderTurn && activeProviderThread?.providerSessionId) {
-            const activeSession = yield* providerSessions
-              .get(activeProviderThread.providerSessionId)
-              .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new OrchestratorDispatchError({
-                      commandId: command.commandId,
-                      commandType: command.type,
-                      cause,
-                    }),
-                ),
-              );
-            if (
-              Option.isSome(activeSession) &&
-              activeSession.value.providerSession.capabilities.turns.supportsActiveSteering
-            ) {
-              dispatchMode = { type: "steer_active", targetRunId: activeRun.id };
-            }
+        const fork = yield* mapDispatchError(command)(Personal.answer(command, answers, effects));
+        const {
+          run: activeRun,
+          providerThread: activeProviderThread,
+          providerTurn: activeProviderTurn,
+        } = yield* projectionStore
+          .getRunningTurnContext(command.threadId)
+          .pipe(mapDispatchError(command));
+        if (activeRun && activeProviderTurn && activeProviderThread?.providerSessionId) {
+          const activeSession = yield* providerSessions
+            .get(activeProviderThread.providerSessionId)
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestratorDispatchError({
+                    commandId: command.commandId,
+                    commandType: command.type,
+                    cause,
+                  }),
+              ),
+            );
+          if (
+            Option.isSome(activeSession) &&
+            activeSession.value.providerSession.capabilities.turns.supportsActiveSteering
+          ) {
+            dispatchMode = { type: "steer_active", targetRunId: activeRun.id };
           }
         }
         const answer = {
@@ -13111,17 +12959,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandId: command.commandId,
           threadId: command.threadId,
           messageId: MessageId.make(`async-answer:${command.requestId}`),
-          text: workItemDecision === undefined ? replies.join("\n\n") : decisionAnswer,
-          ...(workItemDecision === undefined
-            ? {}
-            : {
-                explicitQueue: true as const,
-                context: { version: 1 as const, records: [], workItemDecision },
-              }),
+          text: replies.join("\n\n"),
           attachments: Object.values(command.attachmentsByQuestionId ?? {}).flat(),
           createdBy: "user" as const,
           creationSource: "server" as const,
           dispatchMode,
+          ...fork,
         };
         yield* dispatchMessage(answer, events, effects);
         return yield* recordSubagentFollowup(answer, events).pipe(mapDispatchError(answer));
@@ -17746,9 +17589,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "prepared-run.retry":
         yield* dispatchPreparedRunRetry(command, events);
         break;
-      case "work-item.decision.open":
-        yield* dispatchWorkItemDecisionOpen(command, events);
-        break;
       case "runtime-request.respond":
         yield* dispatchRuntimeRequestRespond(command, events, effects);
         break;
@@ -17952,6 +17792,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "run.output.submit":
         yield* dispatchRunOutputSubmit(command, events);
         break;
+      case "extension.dispatch":
+        yield* mapDispatchError(command)(
+          Personal.plan(command, projectionStore, emit(events, command)),
+        );
+        break;
       case "checkpoint.rollback":
         yield* dispatchCheckpointRollback(command, events, effects);
         break;
@@ -18149,10 +17994,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           planned.events.length > 0 ||
           // A pending restart may already have a stop marker from another command.
           pendingRestartStop !== undefined ||
-          (command.type === "message.dispatch" &&
-            command.notification?.source.kind === "work_item") ||
           isUnobservedAcknowledgement(command) ||
-          command.type === "work-item.decision.open" ||
+          Personal.allowsNoEvents(command) ||
           command.type === "thread.background-work.settle" ||
           // A stale visit changes no read state.
           command.type === "thread.visit" ||

@@ -3,7 +3,9 @@ import * as Effect from "effect/Effect";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
+import { dispatchFailure, newCommandId, readThread } from "../../mcp/threadAccess.ts";
 import * as Rules from "./rules.ts";
+import { decisionOpenPayload } from "./schemas.ts";
 import { WorkItemsToolkit } from "./tools.ts";
 import * as WorkItems from "./WorkItems.ts";
 
@@ -50,6 +52,23 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
       });
       return toToolItem(item);
     }),
+  ),
+  // Opens the card through upstream's extension command, under the thread's lock and receipts.
+  t3_request_decision: McpToolAccess.writesThreads(
+    () => [undefined],
+    (input) =>
+      Effect.gen(function* () {
+        const { threads, projection } = yield* readThread();
+        const result = yield* threads
+          .dispatch({
+            type: "extension.dispatch",
+            commandId: yield* newCommandId(),
+            threadId: projection.thread.id,
+            payload: decisionOpenPayload(input),
+          })
+          .pipe(Effect.mapError(dispatchFailure));
+        return { sequence: result.sequence };
+      }),
   ),
   item_list: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {

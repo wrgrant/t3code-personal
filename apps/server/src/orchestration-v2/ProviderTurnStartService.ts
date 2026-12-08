@@ -97,7 +97,7 @@ import {
   restartCancelledBackgroundWorkNote,
   stoppedDelegatedTasksNote,
 } from "./RestartBackgroundNote.ts";
-import * as WorkItems from "../personal/workItems/WorkItems.ts";
+import * as WorkItems from "../personal/workItems/orchestratorHooks.ts";
 
 export class ProviderTurnStartError extends Schema.TaggedError<ProviderTurnStartError>()(
   "ProviderTurnStartError",
@@ -1441,14 +1441,10 @@ export const layer: Layer.Layer<
       });
       let effectiveHandoffs = handoffs;
       let resumeFellBack = false;
-      const decision = providerMessage.context?.workItemDecision;
       const messageText = withMessageSenderNote(
         providerMessage,
         projectComposerContextForProvider({
-          text:
-            decision === undefined
-              ? providerMessage.text
-              : `Work-item decision for ${decision.itemId}, revision ${decision.revision}.\n\n${providerMessage.text}`,
+          text: WorkItems.decisionAnswerText(providerMessage.id, providerMessage.text),
           records: providerMessage.context?.records ?? [],
         }),
       );
@@ -1461,7 +1457,7 @@ export const layer: Layer.Layer<
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
       const userText = yield* WorkItems.withTurnContext(
         projection.thread.id,
-        providerMessage.notification?.source.kind === "work_item" ||
+        WorkItems.isWakeMessageId(providerMessage.id) ||
           slashCommand ||
           goalCommand ||
           isProviderCommand(providerMessage),

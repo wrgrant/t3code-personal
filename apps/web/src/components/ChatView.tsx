@@ -327,7 +327,6 @@ import {
 } from "../state/entities";
 import { useEnvironmentShellHasSnapshot } from "../state/shell";
 import { ChatComposer, type ChatComposerHandle } from "./chat/ChatComposer";
-import { WorkItemDecisionCard } from "./chat/WorkItemDecisionCard";
 import {
   buildComposerPromptHistoryEntries,
   type ComposerPromptHistory,
@@ -1627,9 +1626,6 @@ export default function ChatView(props: ChatViewProps) {
   const {
     pendingApprovals,
     pendingUserInputs,
-    pendingDecision,
-    pendingDecisionResponding,
-    onRespondToUserInput: onRespondToUserInputStable,
     activePendingApproval,
     activePendingUserInput,
     activePendingIsResponding,
@@ -4138,19 +4134,8 @@ export default function ChatView(props: ChatViewProps) {
                         : undefined
                     }
                   >
-                    <WorkItemsStrip threadRef={activeThreadRef} />
+                    <WorkItemsStrip threadRef={activeThreadRef} cwd={workspacePath} />
                     <ChildThreadApprovals threadRef={activeThreadRef} />
-                    {pendingDecision && activeThreadRef && (
-                      <WorkItemDecisionCard
-                        key={pendingDecision.requestId}
-                        prompt={pendingDecision}
-                        cwd={workspacePath}
-                        disabled={!canOperateThread || pendingDecisionResponding}
-                        threadRef={activeThreadRef}
-                        onAnswer={onRespondToUserInputStable}
-                        onDismiss={onDismissUserInputStable}
-                      />
-                    )}
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host

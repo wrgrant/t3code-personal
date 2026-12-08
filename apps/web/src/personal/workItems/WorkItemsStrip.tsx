@@ -18,6 +18,7 @@ import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { useEnvironmentHttpBaseUrl } from "~/state/environments";
+import { WorkItemDecisionCard } from "./WorkItemDecisionCard";
 import {
   fetchWorkItems,
   setWorkItemStatus,
@@ -190,10 +191,25 @@ function ItemRow({
 }
 
 /**
- * The thread's open work items, just above the composer: one line until clicked. Hidden when the
- * thread has none.
+ * The thread's open work items, just above the composer: one line until clicked, hidden when the
+ * thread has none. Its open decision card, if any, follows.
  */
-export function WorkItemsStrip({ threadRef }: { threadRef: ScopedThreadRef | null }) {
+export function WorkItemsStrip({
+  threadRef,
+  cwd,
+}: {
+  threadRef: ScopedThreadRef | null;
+  cwd?: string | undefined;
+}) {
+  return (
+    <>
+      <ItemsStrip threadRef={threadRef} />
+      {threadRef === null ? null : <WorkItemDecisionCard threadRef={threadRef} cwd={cwd} />}
+    </>
+  );
+}
+
+function ItemsStrip({ threadRef }: { threadRef: ScopedThreadRef | null }) {
   const gt = useGT();
   const { items, close } = useThreadWorkItems(threadRef);
   const threadKey = threadRef === null ? null : scopedThreadKey(threadRef);

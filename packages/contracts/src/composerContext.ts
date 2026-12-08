@@ -327,17 +327,10 @@ export const GuestMessageAttribution = Schema.Struct({
 });
 export type GuestMessageAttribution = typeof GuestMessageAttribution.Type;
 
-export const WorkItemDecisionRef = Schema.Struct({
-  itemId: TrimmedNonEmptyString,
-  revision: NonNegativeInt,
-});
-export type WorkItemDecisionRef = typeof WorkItemDecisionRef.Type;
-
 /** Structured context riding on a user message. Undecodable records are dropped, not fatal. */
 export const OrchestrationMessageContext = Schema.Struct({
   version: Schema.Literal(1),
   guest: Schema.optional(GuestMessageAttribution),
-  workItemDecision: Schema.optional(WorkItemDecisionRef),
   records: Schema.Array(Schema.Unknown)
     .check(
       Schema.isMaxLength(COMPOSER_CONTEXT_MAX_RECORDS),

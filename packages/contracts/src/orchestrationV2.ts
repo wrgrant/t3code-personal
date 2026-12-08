@@ -1,4 +1,4 @@
-import { OrchestrationMessageContext, WorkItemDecisionRef } from "./composerContext.ts";
+import { OrchestrationMessageContext } from "./composerContext.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
 import { withCompactShellWire } from "./orchestrationV2ShellWire.ts";
 import * as DateTime from "effect/DateTime";
@@ -1541,7 +1541,6 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
     Schema.Struct({ type: Schema.Literal("message") }),
     Schema.Struct({ type: Schema.Literal("not_resumable"), reason: Schema.String }),
   ]),
-  workItemDecision: Schema.optional(WorkItemDecisionRef),
   createdAt: Schema.DateTimeUtc,
   resolvedAt: Schema.NullOr(Schema.DateTimeUtc),
   decision: Schema.optional(ProviderApprovalDecision),
@@ -1577,19 +1576,6 @@ const MonitorPullRequestStamp = Schema.Struct({
   /** Set on a wake covering several pull requests. */
   section: Schema.optional(PullRequestWakeSection),
 });
-
-export const WorkItemWakeReason = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("assigned"), from: TrimmedNonEmptyString }),
-  Schema.Struct({ kind: Schema.Literal("due"), wakeVersion: Schema.optional(NonNegativeInt) }),
-  Schema.Struct({ kind: Schema.Literal("done"), ownerThreadId: TrimmedNonEmptyString }),
-]);
-export type WorkItemWakeReason = typeof WorkItemWakeReason.Type;
-
-export const WorkItemWakeRef = Schema.Struct({
-  itemId: TrimmedNonEmptyString,
-  reason: WorkItemWakeReason,
-});
-export type WorkItemWakeRef = typeof WorkItemWakeRef.Type;
 
 /** Encode legacy background_command/background_task shapes first so older clients accept command/subagent sources. */
 export const OrchestrationV2NotificationSource = kindUnionWithFallback(
@@ -1628,7 +1614,6 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
     }),
     Schema.Struct({ kind: Schema.Literal("background_task") }),
     Schema.Struct({ kind: Schema.Literal("system") }),
-    Schema.Struct({ kind: Schema.Literal("work_item"), items: Schema.Array(WorkItemWakeRef) }),
   ],
   (kind) => Schema.Struct({ kind }),
   () => ({ kind: "background_task" }),
@@ -3669,20 +3654,6 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
 ]);
 export type OrchestrationV2DomainEventJson = typeof OrchestrationV2DomainEventJson.Type;
 
-export const WorkItemDecisionInput = Schema.Struct({
-  item: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
-  question: TrimmedNonEmptyString.check(Schema.isMaxLength(1_000)),
-  recommendation: TrimmedNonEmptyString.check(Schema.isMaxLength(2_000)),
-  options: Schema.optional(
-    Schema.Array(
-      Schema.Struct({
-        label: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
-        description: TrimmedNonEmptyString.check(Schema.isMaxLength(400)),
-      }),
-    ).check(Schema.isMaxLength(6)),
-  ),
-});
-
 export const OrchestrationV2Command = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("thread.stop"),
@@ -4145,12 +4116,6 @@ export const OrchestrationV2Command = Schema.Union([
     attachments: Schema.optional(Schema.Array(ChatAttachment)),
   }),
   Schema.Struct({
-    type: Schema.Literal("work-item.decision.open"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    ...WorkItemDecisionInput.fields,
-  }),
-  Schema.Struct({
     type: Schema.Literal("runtime-request.respond"),
     commandId: CommandId,
     threadId: ThreadId,
@@ -4252,6 +4217,13 @@ export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
+  // A server extension's own command: its registered planner decodes `payload` and plans events.
+  Schema.Struct({
+    type: Schema.Literal("extension.dispatch"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    payload: Schema.Json,
+  }),
   // The server issues this after checking the value against the run's declared schema.
   Schema.Struct({
     type: Schema.Literal("run.output.submit"),

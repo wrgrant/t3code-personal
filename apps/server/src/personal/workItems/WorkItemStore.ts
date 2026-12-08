@@ -116,6 +116,11 @@ CREATE TABLE IF NOT EXISTS wake_outbox (
   reason TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS wake_messages (
+  message_id TEXT PRIMARY KEY,
+  items TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS thread_marks (
   thread_id TEXT PRIMARY KEY,
   last_block_at INTEGER NOT NULL
@@ -379,6 +384,33 @@ export class WorkItemStore {
     this.#db
       .prepare("DELETE FROM wake_outbox WHERE key IN (SELECT value FROM json_each(?))")
       .run(JSON.stringify(keys));
+  }
+
+  /**
+   * The item references a sent wake message covers, kept beside the message so it can be
+   * re-rendered or dropped before it starts. Rows older than `keepAfter` are pruned on write.
+   */
+  putWakeMessage(messageId: string, items: string, now: number, keepAfter: number): void {
+    this.#db.prepare("DELETE FROM wake_messages WHERE created_at < ?").run(keepAfter);
+    this.#db
+      .prepare(
+        `INSERT INTO wake_messages (message_id, items, created_at) VALUES (?, ?, ?)
+         ON CONFLICT (message_id) DO UPDATE SET items = excluded.items`,
+      )
+      .run(messageId, items, now);
+  }
+
+  setWakeMessageItems(messageId: string, items: string): void {
+    this.#db
+      .prepare("UPDATE wake_messages SET items = ? WHERE message_id = ?")
+      .run(items, messageId);
+  }
+
+  wakeMessage(messageId: string): string | undefined {
+    const row = this.#db
+      .prepare("SELECT items FROM wake_messages WHERE message_id = ?")
+      .get(messageId) as { items: string } | undefined;
+    return row?.items;
   }
 
   /** The last value an outside signal (a worker run, a PR's state) had for an item. */

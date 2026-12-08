@@ -1,9 +1,11 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { NonNegativeInt, OrchestratorMcpFailure } from "@t3tools/contracts";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import { WorkItemDecisionInput } from "./schemas.ts";
 import { WORK_ITEM_STATUSES } from "./WorkItemStore.ts";
 
 const Status = Schema.Literals(WORK_ITEM_STATUSES).annotate({
@@ -103,4 +105,19 @@ const ItemListTool = thread(
   }).annotate(Tool.Readonly, true),
 );
 
-export const WorkItemsToolkit = Toolkit.make(ItemAddTool, ItemUpdateTool, ItemListTool);
+// Not marked always-loaded: the agent reaches for it only when an item needs William's call.
+const RequestDecisionTool = Tool.make("t3_request_decision", {
+  ...shared,
+  dependencies: [...shared.dependencies, SecureRandom.SecureRandom],
+  description:
+    "Ask the user to decide a work item in this thread. The card stays open while turns continue. Give the question, your recommendation, and optional choices. The user's answer returns as a queued follow-up and closes that revision of the item.",
+  parameters: WorkItemDecisionInput,
+  success: Schema.Struct({ sequence: NonNegativeInt }),
+}).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+export const WorkItemsToolkit = Toolkit.make(
+  ItemAddTool,
+  ItemUpdateTool,
+  ItemListTool,
+  RequestDecisionTool,
+);

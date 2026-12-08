@@ -16,7 +16,6 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
-  WorkItemDecisionRef,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -32,13 +31,11 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { DecisionCloseRequest } from "../personal/workItems/schemas.ts";
 import { forkParked } from "../serverActivation.ts";
 
 export const OrchestrationEffectRequestV2 = Schema.Union([
-  Schema.Struct({
-    type: Schema.Literal("decision.close"),
-    decision: WorkItemDecisionRef,
-  }),
+  DecisionCloseRequest,
   Schema.Struct({
     type: Schema.Literal("provider-runtime.continue"),
     sourceRunId: RunId,

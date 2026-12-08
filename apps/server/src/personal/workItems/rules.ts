@@ -1,5 +1,5 @@
 // @effect-diagnostics globalDate:off -- plain functions shared with the bare-node CLI.
-import type { WorkItemDecisionRef, WorkItemWakeReason } from "@t3tools/contracts";
+import type { WorkItemDecisionRef, WorkItemWakeReason } from "./schemas.ts";
 import {
   isOpenStatus,
   WORK_ITEM_STATUSES,

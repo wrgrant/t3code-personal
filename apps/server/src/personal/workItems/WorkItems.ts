@@ -9,9 +9,6 @@ import {
   type OrchestrationV2Notification,
   OrchestratorMcpFailure,
   ThreadId,
-  type WorkItemDecisionRef,
-  type WorkItemWakeRef,
-  WorkItemWakeReason,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -24,6 +21,12 @@ import { forkParked } from "../../serverActivation.ts";
 import { applyItemSignal, itemEventOf, itemSignalOf } from "./eventRules.ts";
 import { formatTurnBlock, formatWakeDigest, formatWakeLine } from "./format.ts";
 import * as Rules from "./rules.ts";
+import {
+  WAKE_MESSAGE_PREFIX,
+  type WorkItemDecisionRef,
+  WorkItemWakeRef,
+  WorkItemWakeReason,
+} from "./schemas.ts";
 import {
   isOpenStatus,
   type QueuedWake,
@@ -69,6 +72,11 @@ const threadExists = Effect.fn("WorkItems.threadExists")(function* (threadId: st
 });
 
 const decodeWakeReason = Schema.decodeUnknownOption(Schema.fromJsonString(WorkItemWakeReason));
+const WakeRefsJson = Schema.fromJsonString(Schema.Array(WorkItemWakeRef));
+const decodeWakeRefs = Schema.decodeUnknownOption(WakeRefsJson);
+const encodeWakeRefs = Schema.encodeSync(WakeRefsJson);
+// A queued wake that waits this long has long since started or been cancelled.
+const WAKE_MESSAGE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 const wakeRefs = (rows: ReadonlyArray<QueuedWake>): WorkItemWakeRef[] =>
   rows.flatMap(({ itemId, reason }) => {
@@ -111,19 +119,34 @@ const renderWake = (
   // The thread shows the summary as one quiet row: the item and what happened to it.
   const summary = live.size === 1 ? formatWakeLine(wakes[0]!) : `${live.size} work item updates`;
   return {
+    items: entries.map(({ ref }) => ref),
     text: formatWakeDigest(wakes),
     notification: {
-      source: { kind: "work_item", items: entries.map(({ ref }) => ref) },
+      source: { kind: "system" },
       outcome: "updated",
       summary,
     } satisfies OrchestrationV2Notification,
   };
 };
 
-export const refreshWake = (threadId: string, items: ReadonlyArray<WorkItemWakeRef>) => {
-  if (current === undefined) throw new Error("The work item store is unavailable.");
-  return renderWake(current, threadId, items);
+/**
+ * A queued work-item wake re-rendered from the items still current: `undefined` when the message
+ * is not a work-item wake (or predates the stored references), `"stale"` when none is current.
+ * `narrowed` says some references dropped out; `narrowWakeMessage` stores the shorter list.
+ */
+export const renderWakeMessage = (threadId: string, messageId: string) => {
+  const store = current;
+  if (store === undefined || !messageId.startsWith(WAKE_MESSAGE_PREFIX)) return;
+  const stored = store.wakeMessage(messageId);
+  const refs = stored === undefined ? undefined : decodeWakeRefs(stored);
+  if (refs === undefined || refs._tag === "None") return;
+  const wake = renderWake(store, threadId, refs.value);
+  if (wake === undefined) return "stale" as const;
+  return { ...wake, narrowed: wake.items.length !== refs.value.length };
 };
+
+export const narrowWakeMessage = (messageId: string, items: ReadonlyArray<WorkItemWakeRef>) =>
+  current?.setWakeMessageItems(messageId, encodeWakeRefs(items));
 
 const sendWakeBatch = Effect.fn("WorkItems.sendWakeBatch")(function* (
   store: WorkItemStore,
@@ -151,12 +174,16 @@ const sendWakeBatch = Effect.fn("WorkItems.sendWakeBatch")(function* (
   // Freeze the membership before crossing databases. A crash after the receipt but before the
   // delete retries the same command, even when another writer has since added new rows.
   const batchId = frozenId ?? store.freezeWakeBatch(batchKeys);
+  const messageId = MessageId.make(`${WAKE_MESSAGE_PREFIX}${batchId}`);
+  const now = yield* Clock.currentTimeMillis;
+  const { items, ...message } = wake;
+  store.putWakeMessage(messageId, encodeWakeRefs(items), now, now - WAKE_MESSAGE_RETENTION_MS);
   const sent = yield* Effect.result(
     threads.sendToThread({
-      ...wake,
+      ...message,
       projectId: shell.projectId,
       commandId: CommandId.make(`personal-work-item-batch:${batchId}`),
-      messageId: MessageId.make(`personal-work-item-batch-message:${batchId}`),
+      messageId,
       threadId: shell.id,
       attachments: [],
       mode: "queue",

@@ -1,12 +1,19 @@
 // @effect-diagnostics processEnvInEffect:off -- the test sets the hook command the server reads.
 import { assert, describe, it } from "@effect/vitest";
-import { type OrchestrationV2DomainEvent, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  CommandId,
+  MessageId,
+  type OrchestrationV2DomainEvent,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { TestClock } from "effect/testing";
 
 import { liveThreadShell } from "../../mcp/McpToolAccess.testkit.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
+import * as WorkItemHooks from "./orchestratorHooks.ts";
 import * as Rules from "./rules.ts";
 import * as WorkItems from "./WorkItems.ts";
 import { WorkItemStore } from "./WorkItemStore.ts";
@@ -16,6 +23,7 @@ interface Sent {
   readonly threadId: string;
   readonly text: string;
   readonly commandId: string;
+  readonly messageId: string;
   readonly summary?: string | undefined;
 }
 
@@ -42,6 +50,7 @@ const withStore = <A, E, R>(
             threadId: input.threadId,
             text: input.text,
             commandId: input.commandId,
+            messageId: input.messageId,
             summary: input.notification?.summary,
           });
           return {} as never;
@@ -324,6 +333,41 @@ describe("WorkItems", () => {
           yield* WorkItems.applyEvent(workerRun("run-1"));
           yield* WorkItems.runDueWakes;
           assert.lengthOf(sent, 1);
+        }),
+      ),
+    );
+
+    it.effect("re-renders a queued wake under the thread lock and drops it once stale", () =>
+      withStore((store, sent) =>
+        Effect.gen(function* () {
+          yield* addWorked;
+          yield* WorkItems.applyEvent(workerRun("run-1"));
+          yield* WorkItems.runDueWakes;
+          const wake = sent[0]!;
+          const command = {
+            type: "message.dispatch",
+            commandId: CommandId.make(wake.commandId),
+            threadId: ThreadId.make("david"),
+            messageId: MessageId.make(wake.messageId),
+            text: "outdated text",
+            attachments: [],
+            createdBy: "agent",
+            creationSource: "server",
+            dispatchMode: { type: "queue_after_active" },
+          } as const;
+          assert.isTrue(WorkItemHooks.allowsNoEvents(command));
+          assert.isFalse(WorkItemHooks.isStaleWake(command));
+          const refreshed = WorkItemHooks.refreshWake(command);
+          assert.strictEqual(refreshed.text, wake.text);
+          assert.deepStrictEqual(refreshed.notification?.source, { kind: "system" });
+          // A message that is not a work-item wake passes through untouched.
+          const other = { ...command, messageId: MessageId.make("other") };
+          assert.strictEqual(WorkItemHooks.refreshWake(other), other);
+          assert.isFalse(WorkItemHooks.allowsNoEvents(other));
+
+          const item = store.list("david")[0]!;
+          yield* WorkItems.updateItem("david", item.ref, { status: "done" });
+          assert.isTrue(WorkItemHooks.isStaleWake(command));
         }),
       ),
     );

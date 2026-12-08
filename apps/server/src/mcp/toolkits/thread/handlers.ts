@@ -29,6 +29,7 @@ import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
+import * as WorkItems from "../../../personal/workItems/orchestratorHooks.ts";
 import { ThreadToolkit } from "./tools.ts";
 
 function queueEntry(
@@ -277,15 +278,6 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       }),
     ),
   ),
-  t3_request_decision: McpToolAccess.writesThreads(
-    () => [undefined],
-    (input) =>
-      dispatch(undefined, (common) => ({
-        ...common,
-        ...input,
-        type: "work-item.decision.open",
-      })),
-  ),
   t3_pending_request: McpToolAccess.either(
     (input) => input.action !== "respond",
     McpToolAccess.reads((input) =>
@@ -307,17 +299,11 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       Effect.gen(function* () {
         const requestId = yield* required(input.requestId, "requestId");
         const answers = yield* required(input.answers, "answers");
-        const { threads, projection, request } = yield* readQuestion({
+        yield* WorkItems.refuseAgentAnswer(requestId);
+        const { threads, projection } = yield* readQuestion({
           threadId: input.threadId,
           requestId,
         });
-        if (request.workItemDecision !== undefined) {
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "The user answers work-item decisions from the card.",
-          });
-        }
-
         const result = yield* threads
           .dispatch({
             type: "runtime-request.respond",
