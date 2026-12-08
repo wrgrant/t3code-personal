@@ -38,7 +38,7 @@ const withStore = <A, E, R>(
     const threads = Layer.mock(ThreadManagement.ThreadManagementService)({
       getThreadShell: (threadId) =>
         Effect.succeed(
-          threadId === "gone"
+          threadId === "gone" || threadId.endsWith(":gone")
             ? null
             : liveThreadShell(threadId, {
                 activeRunId: held.has(threadId) ? RunId.make("run:held") : null,
@@ -171,6 +171,82 @@ describe("WorkItems", () => {
         const missing = yield* Effect.flip(WorkItems.updateItem("david", "W9", { status: "done" }));
         assert.strictEqual(missing.code, "invalid_request");
       }),
+    ),
+  );
+
+  it.effect("assigns to a thread named by any of its id forms, stored under its own id", () =>
+    withStore((store, sent) =>
+      Effect.gen(function* () {
+        const foreman =
+          "thread:project:5d398b5d-28fd-4a66-9c85-0ce4e060692d:f9af6eff-00ff-4b83-b1ab-b79f50b4aa5e";
+        const agent = "mcp:6f04bb6d-e349-4ec3-a3da-1fe45cc1db0f";
+        const hash = "cf6431a8dcf241b85fc39bab2fd53489bc978ab75a710b6d217da90aaa2e1e18";
+        const launched = `mcp:launch:${hash}`;
+        const live = new Set([foreman, agent, launched, "1e7669da-f300-4057-b8cd-b52dce506c6d"]);
+        WorkItems.setThreadFinderForTests((query) =>
+          Effect.succeed(
+            [...live].filter(
+              (id) =>
+                query.exact.includes(id) ||
+                (query.projectScopedSuffix !== null &&
+                  id.startsWith("thread:project:") &&
+                  id.endsWith(`:${query.projectScopedSuffix}`)),
+            ),
+          ),
+        );
+        {
+          for (const [input, stored] of [
+            ["f9af6eff-00ff-4b83-b1ab-b79f50b4aa5e", foreman],
+            [foreman, foreman],
+            [" f9af6eff-00ff-4b83-b1ab-b79f50b4aa5e ", foreman],
+            ["6f04bb6d-e349-4ec3-a3da-1fe45cc1db0f", agent],
+            [agent, agent],
+            [hash, launched],
+            [launched, launched],
+          ] as const) {
+            const item = yield* WorkItems.addItem("1e7669da-f300-4057-b8cd-b52dce506c6d", {
+              title: `for ${input}`,
+              ownerThreadId: input,
+              links: { workerThreadId: "f9af6eff-00ff-4b83-b1ab-b79f50b4aa5e" },
+            });
+            assert.strictEqual(item.ownerThreadId, stored, input);
+            assert.strictEqual(item.requester, "1e7669da-f300-4057-b8cd-b52dce506c6d");
+            assert.strictEqual(item.links.workerThreadId, foreman);
+          }
+          // A thread naming itself by its bare uuid keeps the item: William's, no wake.
+          const own = yield* WorkItems.addItem(foreman, {
+            title: "mine",
+            ownerThreadId: "f9af6eff-00ff-4b83-b1ab-b79f50b4aa5e",
+          });
+          assert.strictEqual(own.requester, "william");
+          yield* WorkItems.runDueWakes;
+          assert.deepStrictEqual(
+            [...new Set(sent.map((s) => s.threadId))].toSorted(),
+            [foreman, agent, launched].toSorted(),
+          );
+          const listed = yield* WorkItems.listItemsFor(
+            "f9af6eff-00ff-4b83-b1ab-b79f50b4aa5e",
+            true,
+          );
+          assert.strictEqual(listed.length, store.list(foreman, { includeClosed: true }).length);
+
+          const missing = yield* Effect.flip(
+            WorkItems.addItem(foreman, {
+              title: "x",
+              ownerThreadId: "00000000-0000-4000-8000-000000000000",
+            }),
+          );
+          assert.strictEqual(missing.code, "thread_not_found");
+          live.add("thread:project:other:f9af6eff-00ff-4b83-b1ab-b79f50b4aa5e");
+          const ambiguous = yield* Effect.flip(
+            WorkItems.addItem("david", {
+              title: "x",
+              ownerThreadId: "f9af6eff-00ff-4b83-b1ab-b79f50b4aa5e",
+            }),
+          );
+          assert.match(ambiguous.message, /more than one thread/);
+        }
+      }).pipe(Effect.ensuring(Effect.sync(() => WorkItems.setThreadFinderForTests(undefined)))),
     ),
   );
 

@@ -440,6 +440,12 @@ characters, the recommendation to 2000, a choice's label to 80 (its full text mo
 description) and description to 400, each cut with "…"; choices past the sixth are listed in the
 recommendation.
 
+A thread can be named by its stored id or by the uuid or hash at its end: `thread:project:<project>:<uuid>`
+(a thread a scheduled task or workflow made in a project), `mcp:<uuid>` and `mcp:launch:<hash>` (threads
+agents made or launched) all resolve to the stored id (`threadIds.ts`). `item_add`'s owner,
+`item_list`'s thread, a `workerThreadId` link and the CLI's `--thread`, `--worker` and `--requester`
+are resolved on the way in, so items, wakes and event follow-ups always key on the stored id.
+
 Items live in `<stateDir>/personal-work-items.sqlite` (WAL, busy timeout), never in
 `statev2.sqlite`. The code is in `apps/server/src/personal/workItems/`. Server hook points:
 

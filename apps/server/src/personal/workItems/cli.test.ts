@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 
 import { assert, describe, it } from "@effect/vitest";
 
@@ -69,6 +70,57 @@ describe("work items CLI", () => {
       );
     } finally {
       store.close();
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("accepts a thread's bare uuid, hash or prefixed id and stores the thread's own id", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "work-items-cli-ids-"));
+    const db = NodePath.join(dir, "personal-work-items.sqlite");
+    const uuid = "f9af6eff-00ff-4b83-b1ab-b79f50b4aa5e";
+    const foreman = `thread:project:5d398b5d-28fd-4a66-9c85-0ce4e060692d:${uuid}`;
+    const hash = "84d55c9a15f5d980fe70a0839aecd0c48bfe20e30a8257b7d8c7968daa918060";
+    const state = new NodeSqlite.DatabaseSync(NodePath.join(dir, "statev2.sqlite"));
+    state.exec(
+      "CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT)",
+    );
+    const insert = state.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?)");
+    insert.run(foreman, null);
+    insert.run(`mcp:launch:${hash}`, null);
+    insert.run("mcp:6f04bb6d-e349-4ec3-a3da-1fe45cc1db0f", null);
+    insert.run("deleted-thread", "2026-12-01T00:00:00Z");
+    state.close();
+    try {
+      const added = cli(db, "add", "--thread", uuid, "--title", "Run W3", "--worker", hash);
+      assert.strictEqual(added.status, 0, JSON.stringify(added.error));
+      assert.strictEqual(added.json.ownerThreadId, foreman);
+      assert.strictEqual(added.json.links.workerThreadId, `mcp:launch:${hash}`);
+      const byHash = cli(
+        db,
+        "add",
+        "--thread",
+        hash,
+        "--title",
+        "x",
+        "--requester",
+        "6f04bb6d-e349-4ec3-a3da-1fe45cc1db0f",
+      );
+      assert.strictEqual(byHash.json.ownerThreadId, `mcp:launch:${hash}`);
+      assert.strictEqual(byHash.json.requester, "mcp:6f04bb6d-e349-4ec3-a3da-1fe45cc1db0f");
+      assert.strictEqual(
+        cli(db, "add", "--thread", hash, "--title", "y", "--requester", "ea-jobs").json.requester,
+        "ea-jobs",
+      );
+      assert.strictEqual(
+        cli(db, "update", "W1", "--thread", foreman, "--status", "done").json.status,
+        "done",
+      );
+      assert.strictEqual(cli(db, "get", "W1", "--thread", uuid).json.ownerThreadId, foreman);
+      assert.strictEqual(cli(db, "list", "--thread", uuid, "--all").json.items.length, 1);
+      const unknown = cli(db, "add", "--thread", "deleted-thread", "--title", "x");
+      assert.strictEqual(unknown.status, 1);
+      assert.strictEqual(unknown.error.code, "thread_not_found");
+    } finally {
       NodeFS.rmSync(dir, { recursive: true, force: true });
     }
   });

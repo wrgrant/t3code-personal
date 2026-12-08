@@ -2,11 +2,14 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off -- a bare-node CLI for tools outside T3.
 // Work items for code outside T3: the server's file and rules, no server call. The running server
 // sends the wakes this queues. Usage and output: apps/web/src/personal/README.md, Work items.
+import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
 
 import * as Rules from "./rules.ts";
+import * as ThreadIds from "./threadIds.ts";
 import { WORK_ITEM_STATUSES, type WorkItemLinks, WorkItemStore } from "./WorkItemStore.ts";
 
 const USAGE = `Usage: bin/t3-items <command> [options]
@@ -27,6 +30,10 @@ Commands:
 Options:
   --db <path>   The store. Default: $T3_WORK_ITEMS_DB, else
                 \${T3CODE_HOME:-~/.t3}/userdata/personal-work-items.sqlite
+
+A thread id may be given as its bare uuid or hash, or as thread:project:<project>:<uuid>,
+mcp:<uuid> or mcp:launch:<hash>; it is stored as the thread's own id, looked up in the
+statev2.sqlite beside the store ($T3_STATE_DB to name another).
 
 Statuses: ${WORK_ITEM_STATUSES.join(", ")}`;
 
@@ -49,6 +56,32 @@ const usage = (message: string): never => failWith("usage", `${message}\n\n${USA
 
 const unwrap = <A>(result: Rules.RuleResult<A>): A =>
   result.ok ? result.value : failWith(result.code, result.message);
+
+/**
+ * Resolves thread ids against T3's projection beside the store. With no projection there (a test
+ * store), ids pass through unchanged.
+ */
+const threadResolver = (dbPath: string) => {
+  const statePath =
+    process.env.T3_STATE_DB?.trim() || NodePath.join(NodePath.dirname(dbPath), "statev2.sqlite");
+  if (!NodeFS.existsSync(statePath)) return undefined;
+  return (input: string): ThreadIds.ThreadIdResolution => {
+    const query = ThreadIds.threadIdQuery(input);
+    if (query.exact.length === 0) return { ok: false, reason: "not_found", matches: [] };
+    const db = new NodeSqlite.DatabaseSync(statePath, { readOnly: true });
+    try {
+      const rows = db
+        .prepare(ThreadIds.threadLookupSql(query.exact.length, query.projectScopedSuffix !== null))
+        .all(...ThreadIds.threadLookupParams(query)) as Array<{ threadId: string }>;
+      return ThreadIds.pickThreadId(
+        query,
+        rows.map((row) => row.threadId),
+      );
+    } finally {
+      db.close();
+    }
+  };
+};
 
 const run = (argv: ReadonlyArray<string>) => {
   const { values, positionals } = (() => {
@@ -80,8 +113,25 @@ const run = (argv: ReadonlyArray<string>) => {
       return usage(error instanceof Error ? error.message : String(error));
     }
   })();
+  const dbPath = values.db ?? defaultDbPath();
+  const resolve = threadResolver(dbPath);
+  /** The stored id of a live thread, the input when none matches (`required` fails instead). */
+  const threadId = (input: string | undefined, required = false) => {
+    if (input === undefined || resolve === undefined) return input;
+    const resolved = resolve(input);
+    if (resolved.ok) return resolved.threadId;
+    if (required) {
+      failWith(
+        "thread_not_found",
+        resolved.reason === "ambiguous"
+          ? `${input} names more than one thread: ${resolved.matches.join(", ")}. Pass the full id.`
+          : `No thread ${input}.`,
+      );
+    }
+    return input;
+  };
   // `--thread`, `--wake` and `--link` are the names ea-jobs calls; the longer ones also work.
-  const owner = values.thread ?? values.owner;
+  const owner = threadId(values.thread ?? values.owner, positionals[0] === "add");
   const wakeAtText = values.wake ?? values["wake-at"];
   const urls = [...(values.url ?? []), ...(values.link ?? [])];
   const [command, target] = positionals;
@@ -97,12 +147,12 @@ const run = (argv: ReadonlyArray<string>) => {
     values.pr || values.worker || urls.length > 0
       ? {
           ...(values.pr ? { prUrl: values.pr } : {}),
-          ...(values.worker ? { workerThreadId: values.worker } : {}),
+          ...(values.worker ? { workerThreadId: threadId(values.worker)! } : {}),
           ...(urls.length > 0 ? { urls } : {}),
         }
       : undefined;
   const wakeAt = unwrap(Rules.parseWakeAt(wakeAtText));
-  const store = new WorkItemStore(values.db ?? defaultDbPath());
+  const store = new WorkItemStore(dbPath);
   try {
     const now = Date.now();
     switch (command) {
@@ -114,7 +164,7 @@ const run = (argv: ReadonlyArray<string>) => {
             store,
             {
               ownerThreadId: owner!,
-              requester: values.requester ?? "william",
+              requester: threadId(values.requester) ?? "william",
               title: values.title!,
               status,
               links,

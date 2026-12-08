@@ -73,7 +73,7 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
   item_list: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
       const caller = yield* callerThreadId;
-      const items = yield* WorkItems.listItems(
+      const items = yield* WorkItems.listItemsFor(
         input.threadId ?? caller,
         input.includeClosed === true,
       );

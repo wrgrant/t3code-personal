@@ -14,6 +14,7 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../../config.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
@@ -21,6 +22,7 @@ import { forkParked } from "../../serverActivation.ts";
 import { applyItemSignal, itemEventOf, itemSignalOf } from "./eventRules.ts";
 import { formatTurnBlock, formatWakeDigest, formatWakeLine } from "./format.ts";
 import * as Rules from "./rules.ts";
+import * as ThreadIds from "./threadIds.ts";
 import {
   WAKE_MESSAGE_PREFIX,
   type WorkItemDecisionRef,
@@ -63,12 +65,49 @@ const orFail = <A>(result: Rules.RuleResult<A>) =>
     ? Effect.succeed(result.value)
     : Effect.fail(new OrchestratorMcpFailure({ code: result.code, message: result.message }));
 
-const threadExists = Effect.fn("WorkItems.threadExists")(function* (threadId: string) {
+type ThreadFinder = (query: ThreadIds.ThreadIdQuery) => Effect.Effect<ReadonlyArray<string>>;
+
+/** Finds live threads by id or project-scoped suffix in T3's projection; `layer` sets it. */
+let findThreads: ThreadFinder | undefined;
+
+export const setThreadFinderForTests = (finder: ThreadFinder | undefined): void => {
+  findThreads = finder;
+};
+
+const findByShell = Effect.fn("WorkItems.findByShell")(function* (ids: ReadonlyArray<string>) {
   const threads = yield* ThreadManagementService.ThreadManagementService;
-  const shell = yield* threads
-    .getThreadShell(ThreadId.make(threadId))
-    .pipe(Effect.orElseSucceed(() => null));
-  return shell !== null && shell.deletedAt === null;
+  const found: string[] = [];
+  for (const id of ids) {
+    const shell = yield* threads
+      .getThreadShell(ThreadId.make(id))
+      .pipe(Effect.orElseSucceed(() => null));
+    if (shell !== null && shell.deletedAt === null) found.push(id);
+  }
+  return found;
+});
+
+/** The stored id of the live thread `input` names in any of the forms in `threadIds.ts`. */
+export const resolveThreadId = Effect.fn("WorkItems.resolveThreadId")(function* (input: string) {
+  const query = ThreadIds.threadIdQuery(input);
+  if (query.exact.length === 0) {
+    return { ok: false, reason: "not_found", matches: [] } satisfies ThreadIds.ThreadIdResolution;
+  }
+  const found =
+    findThreads === undefined ? yield* findByShell(query.exact) : yield* findThreads(query);
+  return ThreadIds.pickThreadId(query, found);
+});
+
+/** The stored id when `input` names a live thread, else `input` unchanged. */
+const normalizeThreadId = Effect.fn("WorkItems.normalizeThreadId")(function* (input: string) {
+  const resolved = yield* resolveThreadId(input);
+  return resolved.ok ? resolved.threadId : input;
+});
+
+const normalizeLinks = Effect.fn("WorkItems.normalizeLinks")(function* (
+  links: WorkItemLinks | undefined,
+) {
+  if (links?.workerThreadId === undefined) return links;
+  return { ...links, workerThreadId: yield* normalizeThreadId(links.workerThreadId) };
 });
 
 const decodeWakeReason = Schema.decodeUnknownOption(Schema.fromJsonString(WorkItemWakeReason));
@@ -231,19 +270,27 @@ export const addItem = Effect.fn("WorkItems.addItem")(function* (
   input: AddInput,
 ) {
   const store = yield* requireStore;
-  const ownerThreadId = input.ownerThreadId ?? callerThreadId;
-  const assigned = ownerThreadId !== callerThreadId;
-  if (assigned && !(yield* threadExists(ownerThreadId))) {
-    return yield* new OrchestratorMcpFailure({
-      code: "thread_not_found",
-      message: `No thread ${ownerThreadId} to assign this to.`,
-    });
+  let ownerThreadId = callerThreadId;
+  if (input.ownerThreadId !== undefined && input.ownerThreadId.trim() !== callerThreadId) {
+    const resolved = yield* resolveThreadId(input.ownerThreadId);
+    if (!resolved.ok) {
+      return yield* new OrchestratorMcpFailure({
+        code: "thread_not_found",
+        message:
+          resolved.reason === "ambiguous"
+            ? `${input.ownerThreadId} names more than one thread: ${resolved.matches.join(", ")}. Pass the full id.`
+            : `No thread ${input.ownerThreadId} to assign this to.`,
+      });
+    }
+    ownerThreadId = resolved.threadId;
   }
+  const assigned = ownerThreadId !== callerThreadId;
   const item = yield* orFail(
     Rules.addItem(
       store,
       {
         ...input,
+        links: yield* normalizeLinks(input.links),
         ownerThreadId,
         requester: assigned ? callerThreadId : "william",
         wakeOwner: assigned,
@@ -261,14 +308,29 @@ export const updateItem = Effect.fn("WorkItems.updateItem")(function* (
   patch: WorkItemPatch,
 ) {
   const store = yield* requireStore;
+  const links = yield* normalizeLinks(patch.links);
   const item = yield* orFail(
-    Rules.updateItem(store, ownerThreadId, idOrRef, patch, yield* Clock.currentTimeMillis),
+    Rules.updateItem(
+      store,
+      ownerThreadId,
+      idOrRef,
+      links === patch.links ? patch : { ...patch, links },
+      yield* Clock.currentTimeMillis,
+    ),
   );
   return item;
 });
 
 export const listItems = (ownerThreadId: string, includeClosed: boolean) =>
   Effect.map(requireStore, (store) => store.list(ownerThreadId, { includeClosed }));
+
+/** `listItems` for a thread named in any id form. */
+export const listItemsFor = Effect.fn("WorkItems.listItemsFor")(function* (
+  threadId: string,
+  includeClosed: boolean,
+) {
+  return yield* listItems(yield* normalizeThreadId(threadId), includeClosed);
+});
 
 /** Collects due items and drains the outbox shared with the work-item CLI. */
 export const runDueWakes = Effect.gen(function* () {
@@ -389,14 +451,26 @@ const WAKE_INTERVAL = "5 seconds";
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
+    const sql = yield* SqlClient.SqlClient;
     yield* Effect.acquireRelease(
       Effect.sync(() => {
         current = new WorkItemStore(NodePath.join(config.stateDir, STORE_FILE));
+        findThreads = (query) =>
+          sql
+            .unsafe<{ readonly threadId: string }>(
+              ThreadIds.threadLookupSql(query.exact.length, query.projectScopedSuffix !== null),
+              ThreadIds.threadLookupParams(query),
+            )
+            .pipe(
+              Effect.map((rows) => rows.map((row) => row.threadId)),
+              Effect.orDie,
+            );
       }),
       () =>
         Effect.sync(() => {
           current?.close();
           current = undefined;
+          findThreads = undefined;
         }),
     );
     yield* forkParked(
