@@ -11,6 +11,8 @@ const DIRECT_TOOLS: ReadonlySet<string> = new Set([
   "delegate_task",
   "task_status",
   TOOL_SEARCH,
+  // Fork (personal/threadTools): its listed description says which servers are off.
+  "thread_tools",
 ]);
 
 const PROXY_DIRECT_TOOLS: ReadonlySet<string> = new Set([...DIRECT_TOOLS, TOOL_CALL]);

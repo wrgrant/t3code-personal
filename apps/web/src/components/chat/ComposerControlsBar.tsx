@@ -273,6 +273,7 @@ export function ComposerControlsBar(props: {
       {routeKind === "server" ? (
         <ThreadToolsMenu
           threadRef={routeThreadRef}
+          provider={selectedProvider}
           size={controlSize}
           hidden={composerControlsHidden}
         />

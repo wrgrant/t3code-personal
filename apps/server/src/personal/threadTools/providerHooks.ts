@@ -1,5 +1,6 @@
 import type { Settings as ClaudeSdkSettings } from "@anthropic-ai/claude-agent-sdk";
 import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpSession";
+import type * as CodexClient from "effect-codex-app-server/client";
 
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -8,11 +9,16 @@ import * as Effect from "effect/Effect";
 import {
   type ClaudeContextUsage,
   claudeInitServers,
+  estimateServerSize,
   needsMeasuring,
   readThreadToolsProfile,
   recordSeenServers,
   recordSizes,
+  type ReportedServer,
+  serverId,
+  type ServerSize,
   sizesFromContextUsage,
+  type ToolDefinition,
 } from "./threadTools.ts";
 
 export type { ClaudeContextUsage };
@@ -82,23 +88,129 @@ export function recordClaudeInit<E>(
 }
 
 /**
- * Codex: per-thread config keys for the servers it reported (its stdio servers), and records
- * them. A key for a server Codex does not define would fail its config, so others are left out.
+ * Every server a Codex `config/read` defined, stdio and HTTP alike, by the stdio-name list the
+ * adapter derived from that same read and passes on to `codexNativeBlockConfig`.
+ */
+const codexConfigServerNames = new WeakMap<ReadonlyArray<string>, ReadonlySet<string>>();
+/** Every name any config read defined; a server Codex runs outside these is a plugin's or app's. */
+const everCodexConfigServers = new Set<string>();
+
+/**
+ * Codex: called where the adapter reads its config's servers. Records every config-defined
+ * server as switchable (`mcp_servers.<name>.enabled` works for HTTP servers too) and remembers
+ * them for this read's stdio list. Returns that list unchanged.
+ */
+export function withCodexConfigServers(
+  mcpServers: object,
+  stdioNames: ReadonlyArray<string>,
+): ReadonlyArray<string> {
+  // Codex splits config override keys on every dot, so a dotted name can't take a key.
+  const names = Object.keys(mcpServers).filter((name) => !name.includes("."));
+  codexConfigServerNames.set(stdioNames, new Set(names));
+  for (const name of names) everCodexConfigServers.add(name);
+  recordSeenServers(
+    "codex",
+    names.map((name) => ({ name, unswitchable: false })),
+  );
+  return stdioNames;
+}
+
+/**
+ * Codex: per-thread config keys for the servers its config defines. A key for a server Codex
+ * does not define fails its config ("invalid transport"), so others are left out.
  */
 export function codexNativeBlockConfig(
   tools: McpProviderSessionTools,
   stdioMcpServers: ReadonlyArray<string> | undefined,
 ): Record<string, false | Array<string>> {
-  if (stdioMcpServers !== undefined) {
-    recordSeenServers(
-      "codex",
-      stdioMcpServers.map((name) => ({ name })),
-    );
-  }
-  const known = new Set(stdioMcpServers ?? []);
+  const known =
+    (stdioMcpServers === undefined ? undefined : codexConfigServerNames.get(stdioMcpServers)) ??
+    new Set(stdioMcpServers ?? []);
   return Object.fromEntries(
     Object.entries(tools.nativeBlocks?.codexConfig ?? {}).flatMap(([key, value]) =>
       known.has(key.split(".")[1] ?? "") ? [[key, value === false ? false : [...value]]] : [],
     ),
   );
+}
+
+/** One server in Codex's `mcpServerStatus/list` reply. */
+export interface CodexServerStatus {
+  readonly name: string;
+  readonly pluginId?: string | null;
+  readonly serverInfo?: { readonly description?: string | null } | null;
+  readonly tools: Readonly<Record<string, ToolDefinition>>;
+}
+
+/**
+ * What Codex's server list tells the profile: each server, unswitchable unless a config read
+ * defined it (plugin and app servers, such as `codex_apps`), and an estimated size for each.
+ */
+export function codexStatusReport(
+  data: ReadonlyArray<CodexServerStatus>,
+  configNames: ReadonlySet<string>,
+  measuredAt: string,
+): {
+  readonly servers: ReadonlyArray<ReportedServer>;
+  readonly sizes: Readonly<Record<string, ServerSize>>;
+} {
+  const listed = data.filter((server) => Object.keys(server.tools).length > 0);
+  return {
+    servers: data.map((server) => ({
+      name: server.name,
+      unswitchable: !configNames.has(server.name),
+    })),
+    sizes: Object.fromEntries(
+      listed.map((server) => [
+        serverId(server.name),
+        estimateServerSize(
+          server.name,
+          Object.values(server.tools),
+          server.serverInfo?.description,
+          measuredAt,
+        ),
+      ]),
+    ),
+  };
+}
+
+let lastCodexListAt = 0;
+
+/**
+ * Codex: when a server finishes starting and the profile has no size for it, lists every server
+ * with its tools in the background (at most once a minute) and records them with estimated
+ * sizes. Never fails and never holds up the session.
+ */
+export function recordCodexServerReady(
+  server: { readonly name: string; readonly threadId?: string | null | undefined },
+  client: Pick<CodexClient.CodexAppServerClient["Service"], "request">,
+): Effect.Effect<void> {
+  const { name, threadId } = server;
+  if (threadId == null) return Effect.void;
+  const list = client.request("mcpServerStatus/list", { threadId, detail: "toolsAndAuthOnly" });
+  return Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    const profile = readThreadToolsProfile();
+    if (
+      now - lastCodexListAt < MEASURE_SPACING_MS ||
+      profile.sizes?.[serverId(name)] !== undefined
+    ) {
+      return;
+    }
+    lastCodexListAt = now;
+    yield* list.pipe(
+      Effect.flatMap((response) =>
+        Effect.map(DateTime.now, (at) => {
+          const report = codexStatusReport(
+            response.data,
+            everCodexConfigServers,
+            DateTime.formatIso(at),
+          );
+          recordSeenServers("codex", report.servers);
+          recordSizes(report.sizes);
+        }),
+      ),
+      Effect.ignore,
+      Effect.forkDetach,
+    );
+  });
 }

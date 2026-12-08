@@ -96,9 +96,9 @@
       "why": "Claude's query options, its init message and its live query exist only inside the adapter, so the deny rules, the reported server list and Claude's per-tool token counts (getContextUsage, exposed as the query session's optional contextUsage) go through one call each into personal/threadTools/providerHooks.ts."
     },
     "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts": {
-      "lines": 2,
+      "lines": 10,
       "feature": "threadTools",
-      "why": "Codex's session config is assembled only inside the adapter; one spread adds the fork's disabled servers."
+      "why": "Codex's session config, its config/read of MCP servers and its mcpServer startup notifications exist only inside the adapter: one spread adds the fork's disabled servers, one call records every config server (HTTP too) so they can be switched, and one call on a server's ready lists its tools for a size estimate."
     },
     "apps/server/src/orchestration-v2/EffectOutbox.ts": {
       "lines": 3,
@@ -219,7 +219,7 @@
       "why": "Status dots render here; the fork's working and done dots sit beside upstream's."
     },
     "apps/web/src/components/chat/ComposerControlsBar.tsx": {
-      "lines": 8,
+      "lines": 9,
       "feature": "threadTools",
       "why": "The model picker's bar is the only control row beside the composer."
     },
@@ -279,9 +279,9 @@
       "why": "A generic internal extension.dispatch command (opaque Json payload) is the one way fork code can have the orchestrator commit events under the thread lock with a receipt; decision cards need that because the pending runtime request drives the non-blocking card and the relay's push. Everything else rides in request and message ids or fork storage."
     },
     "packages/provider-core/src/server/mcpSession.ts": {
-      "lines": 5,
+      "lines": 12,
       "feature": "threadTools",
-      "why": "McpProviderSessionTools is the one value the server hands each adapter, so the optional nativeBlocks field carries the per-thread blocks to it."
+      "why": "McpProviderSessionTools is the one value the server hands each adapter, so the optional nativeBlocks field carries the per-thread blocks to it; CODEX_DIRECT_ONLY_T3_TOOLS is the one list that puts a T3 tool on Codex's direct registration, which is how thread_tools and its off line reach a Codex model that defers MCP tools."
     },
     "packages/shared/package.json": {
       "lines": 4,
@@ -292,6 +292,16 @@
       "lines": 2,
       "feature": "threadTools",
       "why": "A scheduled task's new thread is launched only here, so the switches thread-tools.json maps to the task id join that launch before its first turn starts."
+    },
+    "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts": {
+      "lines": 4,
+      "feature": "threadTools",
+      "why": "Its session-config test spells out the direct registration's tool list, which now includes thread_tools."
+    },
+    "apps/server/src/mcp/McpToolExposure.ts": {
+      "lines": 2,
+      "feature": "threadTools",
+      "why": "DIRECT_TOOLS is the one list of tools an ACP session that defers T3's tools (Antigravity's proxy mode) sees before searching; thread_tools joins it so its off line reaches Gemini."
     }
   }
 }

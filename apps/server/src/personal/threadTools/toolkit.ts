@@ -39,7 +39,7 @@ const Switch = Schema.NullOr(Schema.Boolean);
 
 /** The description every session sees; its listing adds what is off in that thread. */
 export const THREAD_TOOLS_DESCRIPTION =
-  'Read or set which MCP servers a thread\'s agent gets; omit `threadId` for this thread. No arguments: the catalogue (every server, its name, on/off and source). Turn on only what the task needs. `servers`: id or name ("gmail") to true, false, or null (default). `set`: turn on a named set; `defineSet` {name, servers} saves one (servers null deletes). `tools`: `server/tool` to false to hide one, null to restore. `defaults`: name to "off" (opt-in everywhere) or "on". Your own thread mid-turn: applies when this turn ends, and a follow-up turn starts with it. Another thread must be idle. For a worker: `t3_thread_launch` without a message, set its tools here, then send the task.';
+  'Read or set which MCP servers a thread\'s agent gets; omit `threadId` for this thread. No arguments: the catalogue (every server, its name, on/off and source). Turn on only what the task needs. `servers`: id or name ("gmail") to true, false, or null (default). `set`: turn on a named set; `defineSet` {name, servers} saves one (servers null deletes). `tools`: `server/tool` to false to hide one, null to restore (Claude, Codex only). `defaults`: name to "off" (opt-in everywhere) or "on". Your own thread mid-turn: applies when this turn ends, and a follow-up turn starts with it. Another thread must be idle. For a worker: `t3_thread_launch` without a message, set its tools here, then send the task.';
 
 const isInvalidParams = Schema.is(McpSchema.InvalidParams);
 const isInternalError = Schema.is(McpSchema.InternalError);

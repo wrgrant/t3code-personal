@@ -20,13 +20,21 @@ import {
 import { useComposerMenuProps } from "~/components/chat/composerEventScope";
 import { useComposerMenuState } from "~/components/chat/useComposerMenuState";
 import { useThreadShell } from "~/state/entities";
-import { PERSONAL_SETTINGS_PATH } from "./defaultTools";
-import { CostSummary, HoverText, ServerCost, useDescribeSize } from "./ToolCost";
+import {
+  type NativeProvider,
+  nativeProvider,
+  PERSONAL_SETTINGS_PATH,
+  PROVIDER_LABELS,
+  upfrontFor,
+} from "./defaultTools";
+import { CostSummary, costPart, HoverText, ServerCost, useDescribeSize } from "./ToolCost";
 import { useThreadToolSwitches } from "./useThreadToolSwitches";
 
 /** The composer's switch list for the MCP servers this thread's agent gets, with their cost. */
 export function ThreadToolsMenu(props: {
   threadRef: ScopedThreadRef | null;
+  /** The thread's provider driver (`claudeAgent`, `codex`, …): sizes are what it pays. */
+  provider?: string;
   size?: ComposerControlSize;
   hidden?: boolean;
 }) {
@@ -38,20 +46,29 @@ export function ThreadToolsMenu(props: {
   const switches = useThreadToolSwitches(thread, open);
   const menuProps = useComposerMenuProps();
   const describeSize = useDescribeSize();
+  const lockedText = (providers: ReadonlyArray<NativeProvider>) =>
+    gt`Set in ${{ providers: providers.map((p) => PROVIDER_LABELS[p]).join(" and ") }}’s config; can’t switch off here`;
   if (thread === null) return null;
 
-  const rows = switches.servers;
+  const provider = nativeProvider(props.provider);
+  // A server another provider loads from its own config is not in this session, and a disabled
+  // switch for it would only be noise.
+  const rows = switches.servers.filter(
+    (row) => row.locked.length === 0 || (provider !== null && row.providers.includes(provider)),
+  );
   // T3's own server is always on and not switchable here, but its tools fill the prompt too.
   const onServers = [
     ...switches.fixed
       .filter((server) => server.id === "t3-code" || server.size !== null)
-      .map((server) => ({ id: server.id, label: server.label, size: server.size })),
+      .map((server) => ({ id: server.id, label: server.label, size: server.size, own: true })),
     ...rows
       .filter((row) => row.enabled)
-      .map((row) => ({ id: row.name, label: row.label, size: row.size })),
+      .map((row) => ({ id: row.name, label: row.label, size: row.size, own: false })),
   ];
   const parts = onServers.flatMap((server) =>
-    server.size === null ? [] : [{ id: server.id, label: server.label, size: server.size }],
+    server.size === null
+      ? []
+      : [costPart({ id: server.id, label: server.label, size: server.size }, provider, server.own)],
   );
   const max = Math.max(0, ...rows.map((row) => row.size?.tokens ?? 0));
 
@@ -94,7 +111,7 @@ export function ThreadToolsMenu(props: {
                 key={row.name}
                 variant="switch"
                 checked={row.enabled}
-                disabled={switches.disabled}
+                disabled={switches.disabled || row.locked.length > 0}
                 closeOnClick={false}
                 // One column for the switch; the text gives way and truncates.
                 className="grid-cols-[minmax(0,1fr)_auto] [&>span:first-child]:min-w-0"
@@ -111,14 +128,21 @@ export function ThreadToolsMenu(props: {
               >
                 <span className="flex min-w-0 items-center gap-3">
                   <HoverText
-                    label={[row.label, row.source, row.overridden ? gt`this thread only` : ""]
+                    label={[
+                      row.label,
+                      row.locked.length > 0 ? lockedText(row.locked) : row.source,
+                      row.overridden ? gt`this thread only` : "",
+                    ]
                       .filter((part) => part.length > 0)
                       .join(" · ")}
                   >
                     <span className="flex min-w-0 flex-1 flex-col">
                       <span className="truncate">{row.label}</span>
-                      <span className="truncate text-muted-foreground text-xs">
-                        {row.source}
+                      <span
+                        className="truncate text-muted-foreground text-xs"
+                        data-tool-locked={row.locked.length > 0 ? "true" : undefined}
+                      >
+                        {row.locked.length > 0 ? lockedText(row.locked) : row.source}
                         {row.overridden ? (
                           <span className="text-foreground/80" data-tool-source="override">
                             {` · ${gt`this thread only`}`}
@@ -128,11 +152,12 @@ export function ThreadToolsMenu(props: {
                     </span>
                   </HoverText>
                   <ServerCost
-                    className="w-20"
+                    className="w-24"
                     size={row.size}
+                    upfront={row.size === null ? null : upfrontFor(row.size, provider, false)}
                     max={max}
                     on={row.enabled}
-                    title={describeSize(row.size)}
+                    title={describeSize(row.size, provider)}
                     unknown={gt`unknown`}
                   />
                 </span>

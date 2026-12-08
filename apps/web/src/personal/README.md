@@ -329,30 +329,61 @@ own tools on mid-turn.
 A thread's switches ride in upstream's `toolOverrides.mcpServers` as `<id>` or `<id>/<tool>`, so
 they persist, sync and restart sessions like T3's own server switches.
 `<state>/personal/thread-tools.json` holds per-server defaults (`"off"` = opt-in), the servers each
-provider reported, each server's size, named sets (`"sets": {"email": ["claude_ai_gmail", …]}`)
+provider reported (and which providers load one where T3 can't switch it), each server's size,
+named sets (`"sets": {"email": ["claude_ai_gmail", …]}`)
 and the servers a scheduled task's new thread starts with (`"scheduled": {"<taskId>": "email"}`, a
 set name or a list). A default covers every server: the ones a provider
-loads itself (Claude's config, claude.ai connectors, `--chrome`; Codex's stdio servers) and the
-ones T3's settings define, such as fusion. A T3-managed server defaulted off is left out of the
+loads itself (Claude's config, claude.ai connectors, `--chrome`; Codex's config.toml servers,
+stdio and HTTP) and the ones T3's settings define, such as fusion. A T3-managed server defaulted off is left out of the
 session and listed as off, with T3 and its URL as its source. A default applies to every thread
 without its own switch, running ones included, on their next turn.
 
 The composer's Thread tools menu shows each server by a readable name ("Gmail" for
 `claude_ai_gmail`), its source as dim metadata, its two sizes ("49 · 28.6k": up front, then the
 full size dimmer) over a bar of the full size on a shared scale, and its switch in one column;
-long text truncates with the full text on hover. Up front is what a Claude session pays each turn
-with tool search on; full is what a provider without deferral pays, and what a tool costs once
-loaded. Its header totals both for the servers on for the thread, T3's own included, over one thin
-bar of full sizes split by server, and counts the ones whose size is unknown. Settings › Personal
-shows the same figures and bars. While the thread works the
-switches grey out under "Locked while this thread works", since changing them would end its turn.
+long text truncates with the full text on hover. Up front is what the thread's own provider pays
+each turn (`upfrontFor` in `defaultTools.ts`, from the composer's provider): Claude and Codex
+defer MCP tools behind tool search, so they pay the server's up-front part; Cursor lists every
+tool and pays the full size; Antigravity reaches T3's own tools through `tool_search` and
+`tool_call` but lists other servers in full. Full is what a tool costs once loaded. A figure that
+isn't Claude's own count for a Claude thread reads "≈ … est.". Its header totals both for the
+servers on for the thread, T3's own included, over one thin bar of full sizes split by server, and
+counts the ones whose size is unknown. Settings › Personal shows the full size alone, with one line
+per provider on what it pays up front. While the thread works the switches grey out under "Locked
+while this thread works", since changing them would end its turn.
 
-Sizes are Claude's own counts. When a Claude session's init frame shows a server with no size, or
+A server's full size is a property of its definitions, so one count serves every provider. Claude
+counts it: when a Claude session's init frame shows a server with no size, an estimated one, or
 one whose tool count changed, the init hook asks the live query for `getContextUsage({ detail:
 "full" })` in the background (at most once a minute) and stores each server's tokens: every tool
-definition plus its instructions, and the part Claude puts in the prompt up front (it defers the
-rest behind tool search). A server no Claude session has had on shows "unknown until first use";
-Codex-only servers stay unknown until Codex reports sizes too.
+definition plus its instructions, and the part Claude puts in the prompt up front. Codex estimates
+it: when a Codex server finishes starting and has no size, the adapter's startup hook lists every
+server with its tools (`mcpServerStatus/list`, at most once a minute) and `estimateServerSize`
+stores the definitions' JSON length over `CHARS_PER_TOKEN` (2.4, calibrated on T3's own server
+against Claude's count of it), with up front as Codex's one deferred-namespace line. An estimate
+never replaces Claude's count, and Claude's count replaces an estimate. A server only Cursor or
+Antigravity loads shows "unknown": neither reports definitions or counts.
+
+Some servers can't be switched per session, and the menu says so instead of offering a switch
+that does nothing. Codex's plugin and app servers (`codex_apps`, the ChatGPT connectors) take no
+`mcp_servers.<name>` key, and a key for a server Codex doesn't define fails its config. Cursor
+(`~/.cursor/mcp.json`), Antigravity (each T3 profile's `config/mcp_config.json`) and Gemini CLI
+(`~/.gemini/settings.json`) load their own files with no per-session way to leave a server out;
+`providerConfigs.ts` reads those files on every listing and forgets servers that left them. Such a
+server lists as on with its switch disabled and "Set in Cursor's config; can't switch off here",
+only in threads of a provider that loads it; `thread_tools` refuses to switch it, and no default
+turns it off. Cursor's project file (`<repo>/.cursor/mcp.json`) depends on the thread's folder and
+isn't read.
+
+| Feature                                            | Claude                                 | Codex                                                                              | Grok (Cursor)                                | Gemini (Antigravity)                             |
+| -------------------------------------------------- | -------------------------------------- | ---------------------------------------------------------------------------------- | -------------------------------------------- | ------------------------------------------------ |
+| Switches and defaults for T3's servers (fusion, …) | yes                                    | yes                                                                                | yes                                          | yes                                              |
+| Switches for the provider's own servers            | yes: deny rules, config and connectors | config.toml servers, stdio and HTTP; plugin and app servers listed as can't switch | `~/.cursor/mcp.json` listed as can't switch  | profile `mcp_config.json` listed as can't switch |
+| Per-tool switch (`thread_tools` `tools`)           | yes, every server                      | config.toml servers only                                                           | no                                           | no                                               |
+| Full size                                          | Claude's count                         | estimated from its listed tools                                                    | from a Claude or Codex session, else unknown | from a Claude or Codex session, else unknown     |
+| Up front in the menu                               | Claude's count (tool search)           | ≈ one namespace line per server                                                    | full size                                    | full for other servers; T3's own deferred        |
+| "Off in this thread" line                          | `thread_tools` loads up front          | `thread_tools` on the direct registration                                          | every T3 tool is listed                      | `thread_tools` in the proxy's core list          |
+| Self-enable and the follow-up turn                 | yes                                    | yes                                                                                | yes                                          | yes                                              |
 
 William sets the defaults on Settings › Personal (see `personalSettings`), which reads and writes
 them through `/api/personal/thread-tools/defaults` (`threadTools/http.ts`) on the first connected
@@ -371,7 +402,10 @@ fixed, and a registered name always wins over a tool source's, so the toolkit re
 as `thread_tools_call`, hidden from lists by a list-only visibility, and a tool source built by
 `makeListing` (`toolkit.ts`) lists `thread_tools` per session and runs each call through
 `thread_tools_call` with its McpToolAccess checks. Both sit in `McpHttpServer` because only that
-file may use Effect's `McpServer`. ACP sessions in deferred tool mode find the hidden name through
+file may use Effect's `McpServer`. Every provider lists `thread_tools` itself before any tool
+search, so the line reaches the model: Claude loads it up front, Codex (which defers MCP tools)
+gets it on T3's direct registration (`CODEX_DIRECT_ONLY_T3_TOOLS`), and ACP sessions that defer
+T3's tools (Antigravity's proxy mode) get it in `McpToolExposure`'s core list beside
 `tool_search`. Switches change only with a session restart, which lists tools again, so the line
 is always current and costs nothing per turn.
 
@@ -398,8 +432,10 @@ its id. Code outside T3 uses `bin/t3-tools`: `overrides --set email --on slack` 
   Personal) come through `CommandPalette.tsx`. Server: `server.ts` adds `ThreadToolsHttp.layer` (routes and the
   self-service follower);
   `mcp/resolveAgentTools.ts` calls `withThreadNativeBlocks` (blocks, and T3-managed servers
-  defaulted off dropped) and `withNativeServerRows`; `mcp/McpHttpServer.ts` registers the
+  defaulted off dropped) and `withNativeServerRows` (which also reads the providers' own MCP
+  files); `mcp/McpHttpServer.ts` registers the
   `thread_tools` tool with its list-only visibility, the per-session listing source and the store;
+  `mcp/McpToolExposure.ts` lists `thread_tools` in deferring ACP sessions' core set;
   `scheduledTasks/ScheduledTaskService.ts` spreads `scheduledTaskToolOverrides(task id)` into a
   task's thread launch; `provider/agentContextBudget.json` counts the extra tool.
 - **Why there:** a thread's server list is resolved in one place, so the blocks and defaults apply
@@ -408,16 +444,22 @@ its id. Code outside T3 uses `bin/t3-tools`: `overrides --set email --on slack` 
   are in place before the first turn.
 - **Core edits:** `ClaudeAdapterV2.ts` (`withClaudeNativeBlocks` deny rules; `recordClaudeInit`,
   which also starts the size count; the query session's optional `contextUsage`, which wraps the
-  SDK's `getContextUsage`) and `CodexAdapterV2.ts` (`codexNativeBlockConfig`), one call each into
-  `personal/threadTools/providerHooks.ts`: each provider's own server list, session config and
-  live query exist only inside its adapter. `packages/provider-core/src/server/mcpSession.ts` adds
-  the optional `nativeBlocks` field to `McpProviderSessionTools`, the one value the server hands
-  each adapter.
+  SDK's `getContextUsage`) and `CodexAdapterV2.ts` (`codexNativeBlockConfig`;
+  `withCodexConfigServers` where it reads its config's servers; `recordCodexServerReady` on a
+  server's startup), one call each into `personal/threadTools/providerHooks.ts`: each provider's
+  own server list, session config, notifications and live query exist only inside its adapter.
+  `packages/provider-core/src/server/mcpSession.ts` adds the optional `nativeBlocks` field to
+  `McpProviderSessionTools`, the one value the server hands each adapter, and `thread_tools` to
+  `CODEX_DIRECT_ONLY_T3_TOOLS`, the one list that puts a T3 tool on Codex's direct registration
+  (`CodexAdapterV2.test.ts` spells that list out).
 - **Tests:** `threadTools.test.ts` (blocks, listing, defaults, sizes), `selfService.test.ts` (the
   off clause and its cap, names and sets, scheduled launch switches, pending-then-apply with the
-  follow-up and its row, another working thread refused, a T3-managed server).
+  follow-up and its row, another working thread refused, a T3-managed server),
+  `allProviders.test.ts` (the estimator and its calibration, estimate against count, Codex's
+  server list and HTTP config keys, the can't-switch rows and refusals, the providers' MCP files,
+  `thread_tools` listed where T3 defers), web `defaultTools.test.ts` (up front per provider).
 
-Files: `apps/server/src/personal/threadTools/`, `apps/web/src/personal/threadTools/`, `bin/t3-tools`, `apps/web/src/components/chat/ComposerControlsBar.tsx`, `apps/web/src/components/CommandPalette.tsx`, `apps/server/src/server.ts`, `apps/server/src/mcp/resolveAgentTools.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/scheduledTasks/ScheduledTaskService.ts`, `apps/server/src/provider/agentContextBudget.json`, `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`, `packages/provider-core/src/server/mcpSession.ts`
+Files: `apps/server/src/personal/threadTools/`, `apps/web/src/personal/threadTools/`, `bin/t3-tools`, `apps/web/src/components/chat/ComposerControlsBar.tsx`, `apps/web/src/components/CommandPalette.tsx`, `apps/server/src/server.ts`, `apps/server/src/mcp/resolveAgentTools.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/mcp/McpToolExposure.ts`, `apps/server/src/scheduledTasks/ScheduledTaskService.ts`, `apps/server/src/provider/agentContextBudget.json`, `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts`, `packages/provider-core/src/server/mcpSession.ts`
 
 ### `personalSettings`
 

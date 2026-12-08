@@ -15,20 +15,74 @@ export interface DefaultToolUser {
   readonly running: boolean;
 }
 
-/** What a server's tool definitions cost a prompt, as Claude counted them. */
+/** What a server's tool definitions cost a prompt: Claude's count, or an estimate. */
 export interface ServerSize {
   /** Every tool definition plus the server's instructions. */
   readonly tokens: number;
-  /** The part Claude puts in the prompt up front; it loads the rest when a tool is searched for. */
+  /** The part a deferring provider puts in the prompt up front; the rest loads on a tool search. */
   readonly upfront: number;
   readonly tools: number;
   readonly measuredAt: string;
+  /** Estimated from the definitions' length (Codex reports definitions, not tokens). */
+  readonly estimated?: boolean;
+}
+
+/** The providers whose own servers the fork server lists. */
+export type NativeProvider = "claude" | "codex" | "cursor" | "antigravity" | "gemini";
+
+export const PROVIDER_LABELS: Readonly<Record<NativeProvider, string>> = {
+  claude: "Claude",
+  codex: "Codex",
+  cursor: "Cursor",
+  antigravity: "Antigravity",
+  gemini: "Gemini CLI",
+};
+
+/** A thread's provider (its driver kind, such as `claudeAgent`) as the fork server names it. */
+export function nativeProvider(driver: string | null | undefined): NativeProvider | null {
+  if (driver === "claudeAgent") return "claude";
+  return driver === "codex" || driver === "cursor" || driver === "antigravity" ? driver : null;
+}
+
+/**
+ * How each provider loads MCP tools, which decides what a server costs it up front. Claude and
+ * Codex defer MCP tools behind tool search; Antigravity reaches T3's own tools through
+ * `tool_search` and `tool_call` but lists other servers' tools in full; Cursor lists everything.
+ */
+const DEFERS: Readonly<
+  Record<NativeProvider, { readonly own: boolean; readonly others: boolean }>
+> = {
+  claude: { own: true, others: true },
+  codex: { own: true, others: true },
+  antigravity: { own: true, others: false },
+  cursor: { own: false, others: false },
+  gemini: { own: false, others: false },
+};
+
+/**
+ * What a server costs this provider's prompt each turn, and whether that is an estimate. `own`:
+ * T3's own server, which some providers defer when they list other servers in full. Without a
+ * provider, Claude's figure.
+ */
+export function upfrontFor(
+  size: ServerSize,
+  provider: NativeProvider | null,
+  own: boolean,
+): { readonly tokens: number; readonly estimated: boolean } {
+  const target = provider ?? "claude";
+  const defers = own ? DEFERS[target].own : DEFERS[target].others;
+  return {
+    tokens: defers ? size.upfront : size.tokens,
+    estimated: size.estimated === true || target !== "claude",
+  };
 }
 
 export interface DefaultToolServer {
   readonly id: string;
   readonly label: string;
-  readonly providers: ReadonlyArray<"claude" | "codex">;
+  readonly providers: ReadonlyArray<NativeProvider>;
+  /** Providers that load it where T3 cannot switch it off; empty when it is switchable. */
+  readonly locked: ReadonlyArray<NativeProvider>;
   readonly toolCount: number | null;
   readonly on: boolean;
   /** T3's own servers: always on. */
@@ -37,7 +91,7 @@ export interface DefaultToolServer {
   readonly source: "t3" | "provider";
   /** A T3-managed server's URL or command, or "claude.ai" for a connector. */
   readonly detail: string;
-  /** Null until a Claude session that had the server on counts it. */
+  /** Null until a Claude session counts it or a Codex session lists its tools. */
   readonly size: ServerSize | null;
   /** Open threads following the default that called this server's tools in recent turns. */
   readonly usedBy: ReadonlyArray<DefaultToolUser>;
@@ -89,7 +143,7 @@ export async function saveDefaultTool(
 /** Where a server comes from, as dim metadata: "T3 · http://…", "claude.ai · Claude", "Claude, Codex". */
 export function serverSource(server: DefaultToolServer): string {
   if (server.source === "t3") return server.detail ? `T3 · ${server.detail}` : "T3";
-  const providers = server.providers.map((p) => (p === "claude" ? "Claude" : "Codex")).join(", ");
+  const providers = server.providers.map((provider) => PROVIDER_LABELS[provider]).join(", ");
   return [server.detail, providers].filter((part) => part.length > 0).join(" · ");
 }
 

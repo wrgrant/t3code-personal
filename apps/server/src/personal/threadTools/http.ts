@@ -31,6 +31,7 @@ import {
   type ManagedServer,
   readThreadToolsProfile,
   type RecentToolUse,
+  recordProviderConfigServers,
   requestedSwitches,
   serverLabel,
   serversUsedBy,
@@ -115,6 +116,7 @@ const routes = Layer.unwrap(
 
     /** The defaults screen: every server, and per server the open threads it would leave. */
     const describe = Effect.gen(function* () {
+      recordProviderConfigServers();
       const profile = readThreadToolsProfile();
       const used = serversUsedBy(profile, yield* recentToolUses);
       const shells = new Map<string, OrchestrationV2ThreadShell | null>();

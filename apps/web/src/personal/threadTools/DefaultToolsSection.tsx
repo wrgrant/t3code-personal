@@ -5,8 +5,13 @@ import { SettingsSection } from "~/components/settings/settingsLayout";
 import { Button } from "~/components/ui/button";
 import { Switch } from "~/components/ui/switch";
 import { toastManager } from "~/components/ui/toast";
-import { type DefaultToolServer, saveDefaultTool, serverSource } from "./defaultTools";
-import { CostSummary, HoverText, ServerCost, useDescribeSize } from "./ToolCost";
+import {
+  type DefaultToolServer,
+  PROVIDER_LABELS,
+  saveDefaultTool,
+  serverSource,
+} from "./defaultTools";
+import { CostSummary, costPart, HoverText, ServerCost, useDescribeSize } from "./ToolCost";
 import { useDefaultTools } from "./useDefaultTools";
 
 /**
@@ -67,8 +72,14 @@ export function DefaultToolsSection() {
     (server) => server.on && (!server.fixed || server.id === "t3-code" || server.size !== null),
   );
   const parts = on.flatMap((server) =>
-    server.size === null ? [] : [{ id: server.id, label: server.label, size: server.size }],
+    server.size === null
+      ? []
+      : [costPart({ id: server.id, label: server.label, size: server.size }, null, server.fixed)],
   );
+  const source = (server: DefaultToolServer) =>
+    server.locked.length > 0
+      ? gt`Set in ${{ providers: server.locked.map((p) => PROVIDER_LABELS[p]).join(" and ") }}’s config; can’t switch off here`
+      : serverSource(server);
   const max = Math.max(0, ...servers.map((server) => server.size?.tokens ?? 0));
 
   return (
@@ -92,11 +103,11 @@ export function DefaultToolsSection() {
             {servers.map((server) => (
               <li key={server.id} className="px-3 py-2.5 sm:px-4" data-default-tool={server.id}>
                 <div className="flex items-center gap-4">
-                  <HoverText label={`${server.label} · ${serverSource(server)}`}>
+                  <HoverText label={`${server.label} · ${source(server)}`}>
                     <div className="flex min-w-0 flex-1 flex-col">
                       <span className="truncate font-medium text-sm">{server.label}</span>
                       <span className="truncate text-muted-foreground text-xs">
-                        {server.fixed ? gt`T3 · always on` : serverSource(server)}
+                        {server.fixed ? gt`T3 · always on` : source(server)}
                         {server.size === null
                           ? ""
                           : ` · ${gt`${{ count: String(server.size.tools) }} tools`}`}
@@ -106,6 +117,7 @@ export function DefaultToolsSection() {
                   <ServerCost
                     className="w-36"
                     size={server.size}
+                    upfront={null}
                     max={max}
                     on={server.on}
                     title={describeSize(server.size)}
@@ -114,7 +126,12 @@ export function DefaultToolsSection() {
                   <Switch
                     size="sm"
                     checked={server.on}
-                    disabled={server.fixed || saving !== null || confirming === server.id}
+                    disabled={
+                      server.fixed ||
+                      server.locked.length > 0 ||
+                      saving !== null ||
+                      confirming === server.id
+                    }
                     aria-label={gt`Default for ${{ label: server.label }}`}
                     onCheckedChange={(next) => toggle(server, next)}
                   />
@@ -137,9 +154,27 @@ export function DefaultToolsSection() {
               </li>
             ))}
           </ul>
-          <p className="border-t px-3 py-2.5 text-muted-foreground text-xs sm:px-4">
-            {gt`Sizes are Claude’s token counts, taken when a session has the server on. Up front: what a Claude session pays each turn with tool search on. Full: every tool definition and instruction, what a provider without deferral pays and what a tool costs once loaded. Bars show the full size.`}
-          </p>
+          <div
+            className="space-y-1.5 border-t px-3 py-2.5 text-muted-foreground text-xs sm:px-4"
+            data-provider-cost-notes
+          >
+            <p>
+              {gt`Full size: every tool definition and instruction, what a tool costs once loaded. Claude counts a server when a session has it on; a Codex session lists its tools for an estimate (marked est.). Bars show the full size. What a thread pays up front each turn depends on its provider:`}
+            </p>
+            <ul className="list-disc space-y-0.5 ps-4">
+              <li>{gt`Claude defers MCP tools behind tool search; up front is Claude’s own count.`}</li>
+              <li>
+                {gt`Codex defers MCP tools behind tool search, keeping about a line per server up front.`}
+              </li>
+              <li>{gt`Grok (Cursor) lists every tool, so it pays the full size each turn.`}</li>
+              <li>
+                {gt`Gemini (Antigravity) reaches T3’s own tools through tool_search and tool_call; other servers cost their full size.`}
+              </li>
+            </ul>
+            <p>
+              {gt`Turning off a single tool works in Claude, and in Codex for servers in its config.toml. Servers set in Cursor’s, Antigravity’s or Gemini CLI’s own config, and Codex’s plugin and app servers, can’t be switched off here.`}
+            </p>
+          </div>
         </>
       )}
     </SettingsSection>

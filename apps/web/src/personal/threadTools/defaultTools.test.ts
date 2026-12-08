@@ -17,8 +17,14 @@ vi.mock("../environmentRequest", async (importOriginal) => {
   };
 });
 
-const { formatTokens, loadDefaultTools, saveDefaultTool, serverSource } =
-  await import("./defaultTools");
+const {
+  formatTokens,
+  loadDefaultTools,
+  nativeProvider,
+  saveDefaultTool,
+  serverSource,
+  upfrontFor,
+} = await import("./defaultTools");
 
 const ROUTE = "/api/personal/thread-tools/defaults";
 const env = (id: string) => EnvironmentId.make(id);
@@ -68,6 +74,7 @@ describe("default tools (client)", () => {
       fixed: false,
       size: null,
       usedBy: [],
+      locked: [],
     };
     expect(
       serverSource({
@@ -102,5 +109,28 @@ describe("default tools (client)", () => {
     expect(formatTokens(482)).toBe("482");
     expect(formatTokens(28_589)).toBe("28.6k");
     expect(formatTokens(139_709)).toBe("140k");
+  });
+
+  it("names a thread's provider by its driver", () => {
+    expect(nativeProvider("claudeAgent")).toBe("claude");
+    expect(nativeProvider("codex")).toBe("codex");
+    expect(nativeProvider("cursor")).toBe("cursor");
+    expect(nativeProvider("antigravity")).toBe("antigravity");
+    expect(nativeProvider("opencode")).toBeNull();
+    expect(nativeProvider(undefined)).toBeNull();
+  });
+
+  it("charges each provider what it puts in the prompt up front", () => {
+    const measured = { tokens: 30_712, upfront: 49, tools: 31, measuredAt: "2026-12-08" };
+    const estimated = { ...measured, estimated: true };
+    // Claude and Codex defer MCP tools behind tool search; Codex's figure is an estimate.
+    expect(upfrontFor(measured, "claude", false)).toEqual({ tokens: 49, estimated: false });
+    expect(upfrontFor(estimated, "claude", false)).toEqual({ tokens: 49, estimated: true });
+    expect(upfrontFor(measured, "codex", false)).toEqual({ tokens: 49, estimated: true });
+    // Cursor lists every tool; Antigravity lists other servers in full but proxies T3's own.
+    expect(upfrontFor(measured, "cursor", false)).toEqual({ tokens: 30_712, estimated: true });
+    expect(upfrontFor(measured, "antigravity", false)).toEqual({ tokens: 30_712, estimated: true });
+    expect(upfrontFor(measured, "antigravity", true)).toEqual({ tokens: 49, estimated: true });
+    expect(upfrontFor(measured, null, false)).toEqual({ tokens: 49, estimated: false });
   });
 });

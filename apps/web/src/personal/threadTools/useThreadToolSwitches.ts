@@ -12,7 +12,12 @@ import { serverEnvironment } from "~/state/server";
 import { useEnvironmentScope } from "~/state/session";
 import { threadEnvironment } from "~/state/threads";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
-import { type DefaultToolServer, type ServerSize, serverSource } from "./defaultTools";
+import {
+  type DefaultToolServer,
+  type NativeProvider,
+  type ServerSize,
+  serverSource,
+} from "./defaultTools";
 import { useDefaultTools } from "./useDefaultTools";
 
 export interface ThreadToolSwitch {
@@ -29,6 +34,10 @@ export interface ThreadToolSwitch {
   /** Where it comes from, as dim metadata: "claude.ai · Claude", "T3 · http://…". */
   readonly source: string;
   readonly size: ServerSize | null;
+  /** Providers that load it from their own config where T3 cannot switch it off. */
+  readonly locked: ReadonlyArray<NativeProvider>;
+  /** Providers that load it from their own config (empty for T3-managed servers). */
+  readonly providers: ReadonlyArray<NativeProvider>;
 }
 
 /**
@@ -78,6 +87,8 @@ export function useThreadToolSwitches(thread: EnvironmentThreadShell | null, vis
       label: info?.label ?? server.name,
       source: info ? serverSource(info) : server.summary,
       size: info?.size ?? null,
+      locked: info?.locked ?? [],
+      providers: info?.providers ?? [],
     };
   });
   /** T3's own servers: always on, not switchable here, and part of the prompt all the same. */
