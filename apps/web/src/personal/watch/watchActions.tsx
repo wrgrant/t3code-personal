@@ -1,12 +1,13 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ContextMenuItem, ScopedThreadRef } from "@t3tools/contracts";
 import { msg, useGT } from "gt-react";
-import { EyeIcon, EyeOffIcon } from "lucide-react";
+import { EyeIcon, EyeOffIcon, SirenIcon } from "lucide-react";
 
 import { ITEM_ICON_CLASS, type CommandPaletteActionItem } from "~/components/CommandPalette.logic";
 import type { ThreadActionMenuId } from "~/components/threadActionMenu.logic";
 import { toastManager } from "~/components/ui/toast";
 import { m, type MessageResolver } from "~/i18n/messages";
+import { toggleWatchPressure, usePressureSettings } from "./pressureSettings";
 import { canWatch, toggleWatch, useWatchStore } from "./watchStore";
 
 // Not one of upstream's menu ids: handleWatchChoice claims it before upstream's switch.
@@ -65,5 +66,27 @@ export function useWatchPaletteItem(
     title: watched ? gt`Stop watching this thread` : gt`Watch this thread`,
     icon: <Icon className={ITEM_ICON_CLASS} />,
     run: async () => toggle(threadRef, m),
+  };
+}
+
+/** "Toggle watch pressure", checked while it is on. Moves to the Personal settings page later. */
+export function useWatchPressurePaletteItem(): CommandPaletteActionItem {
+  const gt = useGT();
+  const enabled = usePressureSettings((settings) => settings.enabled);
+  return {
+    kind: "action",
+    value: "action:toggle-watch-pressure",
+    searchTerms: ["watch", "pressure", "focus", "lock", "escalate", "nag", "toggle"],
+    title: gt`Toggle watch pressure`,
+    icon: <SirenIcon className={ITEM_ICON_CLASS} />,
+    checked: enabled,
+    run: async () => {
+      const on = toggleWatchPressure();
+      toastManager.add({
+        type: "info",
+        title: on ? gt`Watch pressure on` : gt`Watch pressure off`,
+        timeout: 3_000,
+      });
+    },
   };
 }

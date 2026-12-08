@@ -16,7 +16,7 @@ import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { useNowMinute } from "~/hooks/useNowMinute";
 import { cn } from "~/lib/utils";
 import { useSettleWhenDoneStore } from "~/personal/settleWhenDone/settleWhenDoneStore";
-import { WatchMark } from "~/personal/watch/WatchMark";
+import { WatchMark, WatchPressureWash } from "~/personal/watch/WatchMark";
 import { useIsWatched } from "~/personal/watch/watchStore";
 import { formatRelativeTime } from "~/timestampFormat";
 
@@ -83,6 +83,7 @@ export function QuietRowTrailing(props: {
     : undefined;
   return (
     <span className={cn("ms-auto flex h-6 shrink-0 items-center gap-1", props.hidden && "hidden")}>
+      {watched ? <WatchPressureWash threadKey={props.threadKey} /> : null}
       {settlesWhenDone ? (
         <SharedTooltipTrigger
           render={

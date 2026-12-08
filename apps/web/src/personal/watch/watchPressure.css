@@ -1,0 +1,43 @@
+/* Watch pressure's row wash, drawn over the row so nothing moves. Loaded by WatchMark.tsx. */
+
+[data-watch-pressure] {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background: var(--success);
+}
+
+/* 2 to 5 min: rises continuously from barely there to a clear wash. */
+[data-watch-pressure="tint"] {
+  opacity: calc(0.05 + var(--watch-pressure-tint, 0) * 0.17);
+  transition: opacity 2s linear;
+}
+
+/* From 5 min: a slow breath. */
+[data-watch-pressure="pulse"],
+[data-watch-pressure="lock"] {
+  animation: watch-pressure-breathe 3.2s ease-in-out infinite;
+}
+
+[data-watch-pressure="lock"] {
+  box-shadow: inset 0 0 0 2px var(--success);
+}
+
+@keyframes watch-pressure-breathe {
+  0%,
+  100% {
+    opacity: 0.2;
+  }
+  50% {
+    opacity: 0.42;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-watch-pressure="pulse"],
+  [data-watch-pressure="lock"] {
+    animation: none;
+    opacity: 0.38;
+  }
+}
