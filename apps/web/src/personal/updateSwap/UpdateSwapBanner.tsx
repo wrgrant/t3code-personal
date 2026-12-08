@@ -194,7 +194,7 @@ function BannerBody({
     <div
       role="status"
       data-testid="update-swap-banner"
-      className={`pointer-events-auto fixed top-2 left-1/2 z-40 flex min-h-8 max-w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 items-center gap-2 rounded-lg border border-border bg-popover py-1 ps-3 ${actions === null ? "pe-3" : "pe-1"} text-xs text-popover-foreground shadow-md`}
+      className={`pointer-events-auto fixed top-2 [-webkit-app-region:no-drag] left-1/2 z-40 flex min-h-8 max-w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 items-center gap-2 rounded-lg border border-border bg-popover py-1 ps-3 ${actions === null ? "pe-3" : "pe-1"} text-xs text-popover-foreground shadow-md`}
     >
       {view.kind === "swapping" || view.kind === "waiting" ? (
         <HourglassIcon className="size-3.5 shrink-0 text-muted-foreground" />
