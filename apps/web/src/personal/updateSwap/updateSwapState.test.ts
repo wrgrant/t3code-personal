@@ -29,18 +29,17 @@ describe("update banner state", () => {
     expect(view({ status: status(), dismissedSha: NEW })).toEqual({ kind: "hidden" });
   });
 
-  it("offers the swap, with the running agents it will wait for", () => {
+  it("offers the swap now, with the running agents that will resume after it", () => {
     expect(view({ status: status() })).toEqual({ kind: "ready", runningTurns: 0, sha: NEW });
     expect(view({ status: status({ runningTurns: 2 }) })).toMatchObject({ runningTurns: 2 });
     // A newer build than the one hidden shows again.
     expect(view({ status: status(), dismissedSha: LIVE }).kind).toBe("ready");
   });
 
-  it("waits for agents, then swaps, and reads an unreachable server as the restart", () => {
+  it("swaps at once, agents running or not, and reads an unreachable server as the restart", () => {
     const waiting = { state: "waiting", since: "2026-12-07T12:00:00Z", sha: NEW } as const;
     expect(view({ status: status({ runningTurns: 3, swap: waiting }) })).toEqual({
-      kind: "waiting",
-      runningTurns: 3,
+      kind: "swapping",
     });
     expect(view({ status: status({ swap: waiting }) }).kind).toBe("swapping");
     expect(view({ status: null, sawSwap: true }).kind).toBe("swapping");

@@ -39,7 +39,6 @@ export const postUpdateAction = (environmentId: EnvironmentId, action: "swap" | 
 export type BannerView =
   | { readonly kind: "hidden" }
   | { readonly kind: "ready"; readonly runningTurns: number; readonly sha: string }
-  | { readonly kind: "waiting"; readonly runningTurns: number }
   | { readonly kind: "swapping" }
   | { readonly kind: "reload"; readonly sha: string }
   | { readonly kind: "updated"; readonly sha: string }
@@ -64,11 +63,8 @@ export function bannerView({ status, sawSwap, updatedTo, dismissedSha }: BannerI
   const { swap } = status;
   if (swap.state === "done" && sawSwap && swap.sha) return { kind: "reload", sha: swap.sha };
   switch (swap.state) {
+    // The job restarts at once; running turns resume after it.
     case "waiting":
-      // With nothing left running, the job is about to restart the server.
-      return status.runningTurns > 0
-        ? { kind: "waiting", runningTurns: status.runningTurns }
-        : { kind: "swapping" };
     case "swapping":
       return { kind: "swapping" };
     case "failed":
@@ -89,9 +85,8 @@ export function bannerView({ status, sawSwap, updatedTo, dismissedSha }: BannerI
 
 /** A swap this page watches polls fast, so the reload follows the restart closely. */
 export const pollDelayMs = (view: BannerView): number =>
-  view.kind === "waiting" || view.kind === "swapping" ? 2_000 : 15_000;
+  view.kind === "swapping" ? 2_000 : 15_000;
 
-export const isSwapInFlight = (view: BannerView): boolean =>
-  view.kind === "waiting" || view.kind === "swapping";
+export const isSwapInFlight = (view: BannerView): boolean => view.kind === "swapping";
 
 export const shortSha = (sha: string) => sha.slice(0, 7);

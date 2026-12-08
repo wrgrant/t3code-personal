@@ -218,6 +218,8 @@ import * as LinkThreadHttp from "./peer/linkThreadHttp.ts";
 import * as WorkItems from "./personal/workItems/WorkItems.ts";
 import * as WorkItemsHttp from "./personal/workItems/http.ts";
 import * as UpdateSwapHttp from "./personal/updateSwap/http.ts";
+import * as PersonalShutdownDrain from "./personal/shutdownDrain.ts";
+import * as PersonalRestartNotice from "./personal/restartNotice.ts";
 import * as CloudLink from "./cloud/CloudLink.ts";
 import * as HostEnrollment from "./cloud/HostEnrollment.ts";
 import * as ConnectReachability from "./cloud/ConnectReachability.ts";
@@ -772,6 +774,7 @@ const layerServerRestart = Layer.effect(
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   AgentAwarenessRelay.layer,
   WorkItems.layer,
+  PersonalRestartNotice.layer,
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,
   layerThreadSettlementWorker,
@@ -967,6 +970,7 @@ const layerMakeRoutes = Layer.mergeAll(
     LinkThreadHttp.layer,
     WorkItemsHttp.layer,
     UpdateSwapHttp.layer,
+    PersonalShutdownDrain.middleware,
     DeviceHubProxy.layer,
     ServerBrowserStream.routeLayer,
     PreviewTunnel.routeLayer,
@@ -1380,6 +1384,7 @@ const layerMakeServer = Layer.unwrap(
       withUntracedRequests,
       withRootRequestSpans,
       Layer.tap(() => Deferred.succeed(routesReady, undefined).pipe(Effect.orDie)),
+      Layer.tap(() => PersonalShutdownDrain.drainOnShutdown),
     );
     const layerServerApplication = Layer.mergeAll(
       layerRoutes,

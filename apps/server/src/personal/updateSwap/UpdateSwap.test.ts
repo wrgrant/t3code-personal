@@ -51,7 +51,7 @@ describe("resolveSwap", () => {
     const timedOut = resolveSwap(
       waiting(),
       LIVE,
-      "error: 3 agent turn(s) still running after 7200s; retry later or pass --force\nexit 1\n",
+      "error: 3 agent turn(s) still running after 7200s; retry later, or restart without --wait-idle\nexit 1\n",
       T0,
     );
     assert.isFalse(timedOut?.rolledBack);
@@ -74,7 +74,7 @@ describe("swap helpers", () => {
   it("reads the hand-off's log path and counts turns like the tool", () => {
     assert.strictEqual(
       parseLogPath(
-        "[12:00:00] running inside the T3 server, so launchd runs `restart --max-wait 7200` outside it once turns finish; log: /Users/x/.local/state/t3-personal-deploy-20261207-1200.log\n",
+        "[12:00:00] running inside the T3 server, so launchd runs `restart` outside it; log: /Users/x/.local/state/t3-personal-deploy-20261207-1200.log\n",
       ),
       "/Users/x/.local/state/t3-personal-deploy-20261207-1200.log",
     );
@@ -203,7 +203,7 @@ describe("update swap service", () => {
 describe("defaultSwapConfig", () => {
   it("marks the default swap as the pill's click, so the vault tool lets it swap", () => {
     const { swapCommand } = defaultSwapConfig({}, "/state");
-    assert.match(swapCommand, /^T3_PERSONAL_SWAP_CLICKED=1 python3 '.+' restart --max-wait 7200$/);
+    assert.match(swapCommand, /^T3_PERSONAL_SWAP_CLICKED=1 python3 '.+' restart$/);
   });
 
   it("runs an overriding command as given", () => {

@@ -313,6 +313,25 @@ below.
 
 Files: `apps/server/src/personal/updateSwap/`, `apps/web/src/personal/updateSwap/`, `apps/server/src/server.ts`
 
+### `restartSafety`
+
+A swap restarts the server without waiting for agents, and nothing in flight is lost silently.
+On SIGTERM the server stops taking new MCP calls (they get a JSON-RPC error, "restarting, retry
+in a few seconds") and finishes the ones already running, for up to 15 s, before anything closes.
+Running turns resume through upstream's recovery. A turn parked on a question stays cancelled with
+the question open (upstream answers it by message, which starts a new run); after startup the fork
+wakes that thread once with a quiet line saying so.
+
+- **Hooks:** `server.ts` adds `PersonalShutdownDrain.middleware` to the routes, taps
+  `PersonalShutdownDrain.drainOnShutdown` onto the served routes, and adds
+  `PersonalRestartNotice.layer` beside `WorkItems.layer`.
+- **Why there:** the routes' layer scope closes first on shutdown and its finalizers run last in,
+  first out, so a finalizer tapped on after `HttpRouter.serve` runs before the server stops
+  serving and before the services a call needs close; the middleware sees every `/mcp` request
+  without touching the MCP server. `shutdownDrain.test.ts` pins the order on a real Node server.
+
+Files: `apps/server/src/personal/shutdownDrain.ts`, `apps/server/src/personal/restartNotice.ts`, `apps/server/src/server.ts`
+
 ### `devElectron`
 
 Dev Electron launches as its own responsible process, so macOS grants it the microphone, and an
@@ -482,12 +501,16 @@ and `wake_at` columns. `wake_at` holds epoch milliseconds, and the ref is `W` fo
 ## Update swap
 
 When the fork server has a newer build staged (a passing upstream sync or a merged fix runs
-`t3_personal_server.py build`), a small banner at the top of the window offers one button. It
-runs the tool's `restart --max-wait 7200` with `T3_PERSONAL_SWAP_CLICKED=1`, the only swap the tool
-allows (agents only stage builds). The tool hands itself to launchd, waits until no provider
-turn is running, swaps the slot and restarts. New turns are not held while it waits; Cancel stops
-the wait. Once the server comes back on the requested sha, the window that clicked reloads once
-and says "Updated to <sha>". A failure shows the tool's error, and says when it rolled back.
+`t3_personal_server.py build`), a small banner at the top of the window offers "Swap now", with
+the running agents as information ("5 agents running · they'll resume"). It runs the tool's
+`restart` with `T3_PERSONAL_SWAP_CLICKED=1`, the only swap the tool allows (agents only stage
+builds). The tool hands itself to launchd, swaps the slot and restarts without waiting for idle:
+on SIGTERM the server finishes MCP tool calls in flight for up to 15 s and answers new ones
+"restarting, retry" (`personal/shutdownDrain.ts`), upstream's recovery resumes running turns,
+and a turn parked on a question keeps its question open and gets a one-line notice
+(`personal/restartNotice.ts`). Once the server comes back on the requested sha, the window that
+clicked reloads once and says "Updated to <sha>". A failure shows the tool's error, and says when
+it rolled back.
 
 `apps/server/src/personal/updateSwap/` serves `GET /api/personal/update` and `POST
 /api/personal/update/{swap,cancel}`, and keeps the swap in `<stateDir>/personal/update-swap.json`

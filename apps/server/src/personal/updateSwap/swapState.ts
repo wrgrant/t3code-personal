@@ -35,8 +35,8 @@ export interface SwapRecord {
 
 /** A finished swap is reported this long, so the window that asked can reload onto it. */
 export const DONE_FOR_MS = 10 * 60_000;
-/** `restart --max-wait 7200`, plus room for the restart itself. */
-export const STALLED_AFTER_MS = (7200 + 30 * 60) * 1000;
+/** `restart` with room for a build that is slow to turn healthy and its rollback. */
+export const STALLED_AFTER_MS = 30 * 60 * 1000;
 /** The server tool ignores turns marked running for longer than this. */
 const STALE_TURN_MS = 12 * 3_600_000;
 

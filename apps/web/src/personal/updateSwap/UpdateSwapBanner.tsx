@@ -155,26 +155,15 @@ function BannerBody({
         view.runningTurns === 0
           ? gt`Update ready`
           : view.runningTurns === 1
-            ? gt`Update ready · 1 agent running`
-            : gt`Update ready · ${{ count: view.runningTurns }} agents running`;
+            ? gt`Update ready · 1 agent running · it'll resume`
+            : gt`Update ready · ${{ count: view.runningTurns }} agents running · they'll resume`;
       actions = (
         <>
           <Button size="xs" variant="outline" disabled={busy} onClick={() => act("swap")}>
-            {view.runningTurns > 0 ? gt`Swap when they finish` : gt`Swap now`}
+            {gt`Swap now`}
           </Button>
           {close(() => dismiss(view.sha))}
         </>
-      );
-      break;
-    case "waiting":
-      label =
-        view.runningTurns === 1
-          ? gt`Waiting for 1 agent…`
-          : gt`Waiting for ${{ count: view.runningTurns }} agents…`;
-      actions = (
-        <Button size="xs" variant="ghost" onClick={() => act("cancel")}>
-          {gt`Cancel`}
-        </Button>
       );
       break;
     case "swapping":
@@ -196,7 +185,7 @@ function BannerBody({
       data-testid="update-swap-banner"
       className={`pointer-events-auto fixed top-2 [-webkit-app-region:no-drag] left-1/2 z-40 flex min-h-8 max-w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 items-center gap-2 rounded-lg border border-border bg-popover py-1 ps-3 ${actions === null ? "pe-3" : "pe-1"} text-xs text-popover-foreground shadow-md`}
     >
-      {view.kind === "swapping" || view.kind === "waiting" ? (
+      {view.kind === "swapping" ? (
         <HourglassIcon className="size-3.5 shrink-0 text-muted-foreground" />
       ) : (
         <ArrowUpCircleIcon className="size-3.5 shrink-0 text-muted-foreground" />

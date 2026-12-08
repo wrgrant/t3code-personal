@@ -162,7 +162,7 @@ export function defaultSwapConfig(env: NodeJS.ProcessEnv, stateDir: string) {
     // The vault tool swaps only when the pill's click asks; agents can only stage a build.
     swapCommand:
       env.T3_PERSONAL_SWAP_CMD?.trim() ||
-      `T3_PERSONAL_SWAP_CLICKED=1 python3 ${quote(VAULT_TOOL)} restart --max-wait 7200`,
+      `T3_PERSONAL_SWAP_CLICKED=1 python3 ${quote(VAULT_TOOL)} restart`,
     cancelCommand:
       env.T3_PERSONAL_SWAP_CANCEL_CMD?.trim() ||
       `launchctl bootout gui/$(id -u)/local.t3-personal.deploy-once`,
