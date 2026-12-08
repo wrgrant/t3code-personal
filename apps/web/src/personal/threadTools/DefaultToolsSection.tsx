@@ -5,12 +5,7 @@ import { SettingsSection } from "~/components/settings/settingsLayout";
 import { Button } from "~/components/ui/button";
 import { Switch } from "~/components/ui/switch";
 import { toastManager } from "~/components/ui/toast";
-import {
-  type DefaultToolServer,
-  formatTokens,
-  saveDefaultTool,
-  serverSource,
-} from "./defaultTools";
+import { type DefaultToolServer, saveDefaultTool, serverSource } from "./defaultTools";
 import { CostSummary, HoverText, ServerCost, useDescribeSize } from "./ToolCost";
 import { useDefaultTools } from "./useDefaultTools";
 
@@ -72,9 +67,7 @@ export function DefaultToolsSection() {
     (server) => server.on && (!server.fixed || server.id === "t3-code" || server.size !== null),
   );
   const parts = on.flatMap((server) =>
-    server.size === null
-      ? []
-      : [{ id: server.id, label: server.label, tokens: server.size.tokens }],
+    server.size === null ? [] : [{ id: server.id, label: server.label, size: server.size }],
   );
   const max = Math.max(0, ...servers.map((server) => server.size?.tokens ?? 0));
 
@@ -104,23 +97,19 @@ export function DefaultToolsSection() {
                       <span className="truncate font-medium text-sm">{server.label}</span>
                       <span className="truncate text-muted-foreground text-xs">
                         {server.fixed ? gt`T3 · always on` : serverSource(server)}
+                        {server.size === null
+                          ? ""
+                          : ` · ${gt`${{ count: String(server.size.tools) }} tools`}`}
                       </span>
                     </div>
                   </HoverText>
-                  <HoverText label={describeSize(server.size)}>
-                    <span className="w-40 shrink-0 text-right text-muted-foreground text-xs max-sm:hidden">
-                      {server.size === null
-                        ? gt`unknown until first use`
-                        : gt`≈ ${{ tokens: formatTokens(server.size.tokens) }} tokens · ${{ count: String(server.size.tools) }} tools`}
-                    </span>
-                  </HoverText>
                   <ServerCost
-                    className="w-20"
-                    showValue={false}
-                    tokens={server.size?.tokens ?? null}
+                    className="w-36"
+                    size={server.size}
                     max={max}
                     on={server.on}
                     title={describeSize(server.size)}
+                    unknown={gt`unknown until first use`}
                   />
                   <Switch
                     size="sm"
@@ -149,7 +138,7 @@ export function DefaultToolsSection() {
             ))}
           </ul>
           <p className="border-t px-3 py-2.5 text-muted-foreground text-xs sm:px-4">
-            {gt`Sizes are Claude’s token counts of each server’s tool definitions and instructions, taken when a session has it on. Claude loads most definitions only when a tool is searched for; hover a size for the up-front part.`}
+            {gt`Sizes are Claude’s token counts, taken when a session has the server on. Up front: what a Claude session pays each turn with tool search on. Full: every tool definition and instruction, what a provider without deferral pays and what a tool costs once loaded. Bars show the full size.`}
           </p>
         </>
       )}

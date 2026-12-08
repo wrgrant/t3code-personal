@@ -326,17 +326,38 @@ switches for new threads, and agents turning their own tools on mid-turn.
 
 A thread's switches ride in upstream's `toolOverrides.mcpServers` as `<id>` or `<id>/<tool>`, so
 they persist, sync and restart sessions like T3's own server switches.
-`<state>/personal/thread-tools.json` holds per-server defaults (`"off"` = opt-in), the servers
-each provider reported, named sets (`"sets": {"email": ["claude_ai_gmail", …]}`) and the servers a
-scheduled task's new thread starts with (`"scheduled": {"<taskId>": "email"}`, a set name or a
-list). William sets the defaults on the "Default tools…" screen, which reads and writes them
-through `/api/personal/thread-tools/defaults` (`threadTools/http.ts`) on the open thread's
-environment, or on the first connected fork server when no thread is open. A default applies to
-every thread without its own switch, running ones included, on their next turn. Before saving an
-"off", the screen lists the open, unsettled threads following the default whose newest 400 turn
-items called that server (`dynamic_tool` items named `mcp__<server>__…` or `<codexName>.…`); "Keep
-it on for these" gives each idle one its own "on" switch first. A working thread is skipped, since
-changing its switches would end its turn.
+`<state>/personal/thread-tools.json` holds per-server defaults (`"off"` = opt-in), the servers each
+provider reported, each server's size, named sets (`"sets": {"email": ["claude_ai_gmail", …]}`)
+and the servers a scheduled task's new thread starts with (`"scheduled": {"<taskId>": "email"}`, a
+set name or a list). A default covers every server: the ones a provider
+loads itself (Claude's config, claude.ai connectors, `--chrome`; Codex's stdio servers) and the
+ones T3's settings define, such as fusion. A T3-managed server defaulted off is left out of the
+session and listed as off, with T3 and its URL as its source. A default applies to every thread
+without its own switch, running ones included, on their next turn.
+
+The composer's Thread tools menu shows each server by a readable name ("Gmail" for
+`claude_ai_gmail`), its source as dim metadata, its two sizes ("49 · 28.6k": up front, then the
+full size dimmer) over a bar of the full size on a shared scale, and its switch in one column;
+long text truncates with the full text on hover. Up front is what a Claude session pays each turn
+with tool search on; full is what a provider without deferral pays, and what a tool costs once
+loaded. Its header totals both for the servers on for the thread, T3's own included, over one thin
+bar of full sizes split by server, and counts the ones whose size is unknown. Settings › Personal
+shows the same figures and bars. While the thread works the
+switches grey out under "Locked while this thread works", since changing them would end its turn.
+
+Sizes are Claude's own counts. When a Claude session's init frame shows a server with no size, or
+one whose tool count changed, the init hook asks the live query for `getContextUsage({ detail:
+"full" })` in the background (at most once a minute) and stores each server's tokens: every tool
+definition plus its instructions, and the part Claude puts in the prompt up front (it defers the
+rest behind tool search). A server no Claude session has had on shows "unknown until first use";
+Codex-only servers stay unknown until Codex reports sizes too.
+
+William sets the defaults on Settings › Personal (see `personalSettings`), which reads and writes
+them through `/api/personal/thread-tools/defaults` (`threadTools/http.ts`) on the first connected
+fork server. Before saving an "off", the page lists the open, unsettled threads following the
+default whose newest 400 turn items called that server (`dynamic_tool` items named
+`mcp__<server>__…` or `<codexName>.…`); "Keep it on for these" gives each idle one its own "on"
+switch first. A working thread is skipped, since changing its switches would end its turn.
 
 The agent tool `thread_tools` reads and sets all of it. With no arguments it is the catalogue:
 every server with its readable name, on/off, and source (`thread` switch or `default`), plus the

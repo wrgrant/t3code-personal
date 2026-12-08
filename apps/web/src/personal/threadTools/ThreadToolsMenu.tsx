@@ -51,9 +51,7 @@ export function ThreadToolsMenu(props: {
       .map((row) => ({ id: row.name, label: row.label, size: row.size })),
   ];
   const parts = onServers.flatMap((server) =>
-    server.size === null
-      ? []
-      : [{ id: server.id, label: server.label, tokens: server.size.tokens }],
+    server.size === null ? [] : [{ id: server.id, label: server.label, size: server.size }],
   );
   const max = Math.max(0, ...rows.map((row) => row.size?.tokens ?? 0));
 
@@ -130,10 +128,12 @@ export function ThreadToolsMenu(props: {
                     </span>
                   </HoverText>
                   <ServerCost
-                    tokens={row.size?.tokens ?? null}
+                    className="w-20"
+                    size={row.size}
                     max={max}
                     on={row.enabled}
                     title={describeSize(row.size)}
+                    unknown={gt`unknown`}
                   />
                 </span>
               </MenuCheckboxItem>
