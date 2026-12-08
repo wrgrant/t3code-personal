@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off -- the test deletes an item behind the store's back.
+import * as NodeSqlite from "node:sqlite";
+
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -12,6 +15,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
 import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
@@ -19,6 +23,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import type * as SqlClient from "effect/sql/SqlClient";
 
@@ -47,7 +52,12 @@ import * as SourceControlProviderRegistry from "../../sourceControl/SourceContro
 import * as VcsDriverRegistry from "../../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import * as WorkItemHooks from "./orchestratorHooks.ts";
-import { decisionOpenPayload } from "./schemas.ts";
+import {
+  decisionOpenPayload,
+  fitDecisionInput,
+  WorkItemDecisionInput,
+  WorkItemDecisionToolInput,
+} from "./schemas.ts";
 import * as WorkItems from "./WorkItems.ts";
 import { WorkItemStore } from "./WorkItemStore.ts";
 
@@ -307,6 +317,268 @@ it.effect(
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+/** One server over a fresh database and item store, with one thread, for a single-run test. */
+const withThread = <A, E>(
+  threadId: ThreadId,
+  run: (
+    store: WorkItemStore,
+    itemsPath: string,
+  ) => Effect.Effect<
+    A,
+    E,
+    Orchestrator.OrchestratorV2 | EffectWorker.OrchestrationEffectWorkerV2 | EventSink.EventSinkV2
+  >,
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped();
+    const itemsPath = path.join(directory, "personal-work-items.sqlite");
+    const store = yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        const store = new WorkItemStore(itemsPath);
+        WorkItems.setStoreForTests(store);
+        return store;
+      }),
+      (store) =>
+        Effect.sync(() => {
+          WorkItems.setStoreForTests(undefined);
+          store.close();
+        }),
+    );
+    const database = SqlitePersistence.layerFromPath(path.join(directory, "statev2.sqlite"));
+    return yield* Effect.gen(function* () {
+      yield* (yield* Orchestrator.OrchestratorV2).dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`${threadId}-create`),
+        createdBy: "user",
+        creationSource: "web",
+        threadId,
+        projectId: ProjectId.make(`${threadId}-project`),
+        title: "Decisions",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: process.cwd(),
+      });
+      return yield* run(store, itemsPath);
+    }).pipe(Effect.provide(makeLayerTest(database)));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+
+const openCard = (threadId: ThreadId, item: string, key: string, question = "Which finish?") =>
+  ({
+    type: "extension.dispatch",
+    commandId: CommandId.make(`ask-${key}`),
+    threadId,
+    payload: decisionOpenPayload({
+      item,
+      question,
+      recommendation: "Matte matches the trim.",
+      options: [
+        { label: "Matte", description: "Matches the trim" },
+        { label: "Satin", description: "Easier to wipe clean" },
+      ],
+    }),
+  }) as const;
+
+const answerCard = (threadId: ThreadId, requestId: string, key: string, text = "Matte") =>
+  ({
+    type: "runtime-request.respond",
+    commandId: CommandId.make(`answer-${key}`),
+    threadId,
+    requestId: RuntimeRequestId.make(requestId),
+    answers: { decision: text },
+  }) as const;
+
+const pendingCards = (threadId: ThreadId) =>
+  Effect.gen(function* () {
+    const projection = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(threadId);
+    return projection.runtimeRequests.filter((request) => request.status === "pending");
+  });
+
+it.effect(
+  "delivers an answer to an item that changed after its card, flagged, and leaves it open",
+  () => {
+    const threadId = ThreadId.make("cedar-changed");
+    return withThread(threadId, (store) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const item = store.add(
+          { ownerThreadId: threadId, requester: "william", title: "Panel finish" },
+          1,
+        );
+        yield* orchestrator.dispatch(openCard(threadId, item.ref, "changed"));
+        const requestId = `decision:${item.id}:${item.revision}`;
+        // Another agent changes the item while the card is open.
+        const changed = store.update(item.id, { status: "blocked", note: "Supplier is out" }, 2)!;
+        assert.equal(changed.revision, item.revision + 1);
+
+        yield* orchestrator.dispatch(answerCard(threadId, requestId, "changed"));
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(after.runtimeRequests.find((r) => r.id === requestId)?.status, "resolved");
+        const reply = after.messages.find((message) => message.id === `async-answer:${requestId}`);
+        assert.isDefined(reply);
+        // No turn is running, so the follow-up starts the next one.
+        assert.equal(after.runs.find((run) => run.id === reply!.runId)?.status, "starting");
+        assert.equal(
+          WorkItemHooks.decisionAnswerText(reply!.id, reply!.text),
+          `Work-item decision for ${item.id}, revision ${item.revision}. The item is now at revision ${changed.revision}, status "blocked": it changed after the card was raised, so it was not closed. Set its status yourself.\n\nMatte`,
+        );
+        yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+        const kept = store.get(item.id)!;
+        assert.equal(kept.status, "blocked");
+        assert.equal(kept.revision, changed.revision);
+      }),
+    );
+  },
+);
+
+it.effect("refuses an answer whose item is gone, with a reason, and keeps the card open", () => {
+  const threadId = ThreadId.make("cedar-gone");
+  return withThread(threadId, (store, itemsPath) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const item = store.add({ ownerThreadId: threadId, requester: "william", title: "Shelf" }, 1);
+      yield* orchestrator.dispatch(openCard(threadId, item.ref, "gone"));
+      const requestId = `decision:${item.id}:${item.revision}`;
+      const raw = new NodeSqlite.DatabaseSync(itemsPath);
+      raw.prepare("DELETE FROM work_items WHERE id = ?").run(item.id);
+      raw.close();
+      const failure = yield* Effect.flip(
+        orchestrator.dispatch(answerCard(threadId, requestId, "gone")),
+      );
+      assert.include(
+        String((failure as { cause?: unknown }).cause),
+        `Work item ${item.id} is no longer in this thread`,
+      );
+      const pending = yield* pendingCards(threadId);
+      assert.deepEqual(
+        pending.map((request) => request.id),
+        [requestId],
+      );
+    }),
+  );
+});
+
+it.effect("keeps one open card per item: a new request replaces the old one", () => {
+  const threadId = ThreadId.make("cedar-replace");
+  return withThread(threadId, (store) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const item = store.add({ ownerThreadId: threadId, requester: "william", title: "Finish" }, 1);
+      const first = `decision:${item.id}:${item.revision}`;
+      yield* orchestrator.dispatch(openCard(threadId, item.ref, "one"));
+
+      // The same revision: the card's question is replaced in place.
+      yield* orchestrator.dispatch(openCard(threadId, item.ref, "two", "Which finish, really?"));
+      let projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        (yield* pendingCards(threadId)).map((request) => request.id),
+        [first],
+      );
+      const card = projection.turnItems.find(
+        (turnItem) => turnItem.type === "user_input_request" && turnItem.requestId === first,
+      );
+      assert.include(
+        card?.type === "user_input_request" ? card.questions[0]?.question : "",
+        "Which finish, really?",
+      );
+
+      // A newer revision: the old card closes unanswered and the new one opens.
+      const changed = store.update(item.id, { note: "New supplier" }, 2)!;
+      yield* orchestrator.dispatch(openCard(threadId, item.ref, "three"));
+      const second = `decision:${item.id}:${changed.revision}`;
+      projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(projection.runtimeRequests.find((r) => r.id === first)?.status, "cancelled");
+      assert.deepEqual(
+        (yield* pendingCards(threadId)).map((request) => request.id),
+        [second],
+      );
+      assert.isFalse(projection.messages.some((message) => message.id === `async-answer:${first}`));
+
+      // A dismissed card at the item's revision opens again on request.
+      yield* orchestrator.dispatch({
+        type: "thread.user-input.dismiss",
+        commandId: CommandId.make("dismiss-second"),
+        threadId,
+        requestId: RuntimeRequestId.make(second),
+      });
+      assert.lengthOf(yield* pendingCards(threadId), 0);
+      yield* orchestrator.dispatch(openCard(threadId, item.ref, "four"));
+      assert.deepEqual(
+        (yield* pendingCards(threadId)).map((request) => request.id),
+        [second],
+      );
+    }),
+  );
+});
+
+it.effect("keeps one open card when a request races an item change", () => {
+  const threadId = ThreadId.make("cedar-race");
+  return withThread(threadId, (store) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const item = store.add({ ownerThreadId: threadId, requester: "william", title: "Finish" }, 1);
+      yield* Effect.all(
+        [
+          orchestrator.dispatch(openCard(threadId, item.ref, "race-a")),
+          Effect.sync(() => store.update(item.id, { note: "Changed" }, 2)).pipe(
+            Effect.andThen(orchestrator.dispatch(openCard(threadId, item.ref, "race-b"))),
+          ),
+          orchestrator.dispatch(openCard(threadId, item.ref, "race-c")),
+        ],
+        { concurrency: "unbounded" },
+      );
+      const pending = yield* pendingCards(threadId);
+      assert.deepEqual(
+        pending.map((request) => request.id),
+        [`decision:${item.id}:${store.get(item.id)!.revision}`],
+      );
+    }),
+  );
+});
+
+const decodeToolInput = Schema.decodeUnknownSync(WorkItemDecisionToolInput);
+const decodeCardInput = Schema.decodeUnknownSync(WorkItemDecisionInput);
+
+it("fits long card text instead of refusing the card", () => {
+  const label =
+    "Ship the smaller fix today and schedule the larger rework for next week's release window";
+  const input = decodeToolInput({
+    item: "W3",
+    question: "q".repeat(1_200),
+    recommendation: "Ship it.",
+    options: [
+      { label, description: "d".repeat(450) },
+      ...Array.from({ length: 7 }, (_, index) => ({
+        label: `Option ${index + 2}`,
+        description: "Fine",
+      })),
+    ],
+  });
+  const fitted = fitDecisionInput(input);
+  // The fitted card passes the card's own limits.
+  decodeCardInput(fitted);
+  assert.lengthOf(fitted.question, 1_000);
+  assert.isTrue(fitted.question.endsWith("…"));
+  const first = fitted.options![0]!;
+  assert.isAtMost(Array.from(first.label).length, 80);
+  assert.isTrue(first.label.endsWith("…"));
+  assert.isTrue(first.description.startsWith(`${label}: `));
+  assert.lengthOf(first.description, 400);
+  assert.lengthOf(fitted.options!, 6);
+  assert.include(fitted.recommendation, "More options: Option 7; Option 8.");
+  // Text within the limits is left alone.
+  const short = {
+    item: "W3",
+    question: "Q?",
+    recommendation: "R.",
+    options: [{ label: "A", description: "B" }],
+  };
+  assert.deepEqual(fitDecisionInput(short), short);
+});
 
 it("leaves other requests and messages to upstream", () => {
   assert.equal(WorkItemHooks.decisionAnswerText("async-answer:req-1", "Yes"), "Yes");

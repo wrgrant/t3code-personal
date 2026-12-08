@@ -5,7 +5,7 @@ import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import { WorkItemDecisionInput } from "./schemas.ts";
+import { WorkItemDecisionToolInput } from "./schemas.ts";
 import { WORK_ITEM_STATUSES } from "./WorkItemStore.ts";
 
 const Status = Schema.Literals(WORK_ITEM_STATUSES).annotate({
@@ -110,8 +110,8 @@ const RequestDecisionTool = Tool.make("t3_request_decision", {
   ...shared,
   dependencies: [...shared.dependencies, SecureRandom.SecureRandom],
   description:
-    "Ask the user to decide a work item in this thread. The card stays open while turns continue. Give the question, your recommendation, and optional choices. The user's answer returns as a queued follow-up and closes that revision of the item.",
-  parameters: WorkItemDecisionInput,
+    "Ask the user to decide a work item in this thread. The card stays open while turns continue, and an item has one card: asking again replaces its open card. Give the question, your recommendation, and up to 6 optional choices. The card fits longer text rather than failing: the question to 1000 characters, the recommendation to 2000, a choice's label to 80 (a cut label's full text moves into its description) and its description to 400, each ending in \"…\" when cut; choices past the sixth are listed in the recommendation. The user's answer returns as a queued follow-up and closes that revision of the item. If the item changed after the card was raised, the answer still arrives, says so, and leaves the item's status to you.",
+  parameters: WorkItemDecisionToolInput,
   success: Schema.Struct({ sequence: NonNegativeInt }),
 }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 

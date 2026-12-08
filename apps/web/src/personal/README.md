@@ -262,7 +262,8 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
     answer through upstream's durable outbox instead of a fork-side write a restart could lose.
 - **Tests:** `personal/workItems/decisions.test.ts` runs a decision through the real orchestration
   runtime across two restarts; `WorkItems.test.ts` covers wakes and their revalidation hooks;
-  `apps/web/src/personal/workItems/decisionCards.test.ts` covers the question-panel filter.
+  `apps/web/src/personal/workItems/decisionCards.test.ts` covers the question-panel filter and
+  `DecisionCardView.browser.test.tsx` the card's failure state.
 
 Files: `apps/server/src/personal/workItems/`, `apps/web/src/personal/workItems/`, `bin/t3-items`, `apps/server/src/server.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/mcp/toolkits/thread/handlers.ts`, `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`, `apps/server/src/orchestration-v2/Orchestrator.ts`, `apps/server/src/orchestration-v2/ThreadManagementService.ts`, `apps/server/src/orchestration-v2/EffectOutbox.ts`, `apps/server/src/orchestration-v2/EffectWorker.ts`, `packages/contracts/src/orchestrationV2.ts`, `apps/web/src/components/ChatView.tsx`, `apps/web/src/components/chat/usePendingThreadRequests.ts`
 
@@ -426,7 +427,18 @@ Use `t3_request_decision` in the owning thread with an item ref or ID, a questio
 recommendation and optional choices. The card stays open through later turns and restarts, and the
 phone gets the same "waiting for input" push as any question. The answer queues a follow-up that
 the agent reads as `Work-item decision for <item id>, revision N.` then the answer, and closes the
-same item revision. Dismissing the card leaves the item open.
+same item revision. Dismissing the card leaves the item open. If the item changed after the card was
+raised, the answer still goes back, with a second sentence naming the item's current revision and
+status (`The item is now at revision M, status "blocked": it changed after the card was raised, so
+it was not closed. Set its status yourself.`), and the item stays as it is. An answer that can't be
+delivered (the item is gone) stays on the card with its reason and a Retry.
+
+An item has one open card. Asking again at the same revision replaces the card's question in place
+(and reopens a dismissed card); asking after the item changed closes the older card unanswered and
+raises a new one. The tool fits long text rather than refusing the card: the question to 1000
+characters, the recommendation to 2000, a choice's label to 80 (its full text moves into its
+description) and description to 400, each cut with "…"; choices past the sixth are listed in the
+recommendation.
 
 Items live in `<stateDir>/personal-work-items.sqlite` (WAL, busy timeout), never in
 `statev2.sqlite`. The code is in `apps/server/src/personal/workItems/`. Server hook points:

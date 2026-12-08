@@ -11,13 +11,12 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { msg, useGT } from "gt-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import ChatMarkdown from "~/components/ChatMarkdown";
 import { ComposerBanner } from "~/components/chat/ComposerBanner";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
-import { toastManager } from "~/components/ui/toast";
 import { m } from "~/i18n/messages";
 import { useQuietThreadProjection } from "~/state/entities";
 import { useEnvironmentScope } from "~/state/session";
@@ -28,10 +27,10 @@ import { isDecisionCard } from "./decisionCards";
 
 type AtomResult = AtomCommandResult<unknown, unknown>;
 
-function reportFailure(result: AtomResult, fallback: string) {
-  if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-  const error = squashAtomCommandFailure(result);
-  toastManager.add({ type: "error", title: thrownErrorMessage(error, m) ?? fallback });
+/** A failed command's reason, or undefined when it succeeded or was interrupted. */
+function failureOf(result: AtomResult, fallback: string) {
+  if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return undefined;
+  return thrownErrorMessage(squashAtomCommandFailure(result), m) ?? fallback;
 }
 
 /**
@@ -67,79 +66,143 @@ function DecisionCard({
       readonly id: string;
       readonly header: string;
       readonly question: string;
-      readonly options: ReadonlyArray<{ readonly label: string; readonly description: string }>;
+      readonly options: ReadonlyArray<DecisionOption>;
     }>;
   };
   threadRef: ScopedThreadRef;
   cwd: string | undefined;
 }) {
-  const gt = useGT();
-  const [draft, setDraft] = useState("");
-  const [responding, setResponding] = useState(false);
   const canOperate = useEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope);
   const respond = useOrchestrationCommand(threadEnvironment.respondToUserInput, {
     reportFailure: false,
   });
   const dismiss = useAtomCommand(threadEnvironment.dismissUserInput, { reportFailure: false });
-  const disabled = !canOperate || responding;
   const question = prompt.questions[0];
   const { environmentId, threadId } = threadRef;
   const { requestId } = prompt;
+  if (question === undefined) return null;
+  return (
+    <DecisionCardView
+      header={question.header}
+      body={<ChatMarkdown text={question.question} cwd={cwd} threadRef={threadRef} lineBreaks />}
+      options={question.options}
+      canOperate={canOperate}
+      onSend={async (text) =>
+        failureOf(
+          await respond({
+            environmentId,
+            input: { threadId, requestId, answers: { [question.id]: text } },
+          }),
+          m(msg("Failed to submit user input.")),
+        )
+      }
+      onDismiss={async () =>
+        failureOf(
+          await dismiss({ environmentId, input: { threadId, requestId } }),
+          m(msg("Failed to dismiss the question.")),
+        )
+      }
+    />
+  );
+}
 
-  async function run(action: () => Promise<AtomResult>, fallback: string) {
+export interface DecisionOption {
+  readonly label: string;
+  readonly description: string;
+}
+
+/** What failed, and how to try it again. */
+interface Failure {
+  readonly message: string;
+  readonly retry: () => void;
+}
+
+/**
+ * The card itself. `onSend` and `onDismiss` resolve to a failure's reason, or undefined once the
+ * server took the command. A failure stays on the card with a Retry, beside the answer it was for;
+ * the chosen option stays marked and the typed answer stays in its field.
+ */
+export function DecisionCardView({
+  header,
+  body,
+  options,
+  canOperate,
+  onSend,
+  onDismiss,
+}: {
+  header: string;
+  body: ReactNode;
+  options: ReadonlyArray<DecisionOption>;
+  canOperate: boolean;
+  onSend: (text: string) => Promise<string | undefined>;
+  onDismiss: () => Promise<string | undefined>;
+}) {
+  const gt = useGT();
+  const [draft, setDraft] = useState("");
+  const [responding, setResponding] = useState(false);
+  const [chosen, setChosen] = useState<string | undefined>(undefined);
+  const [failure, setFailure] = useState<Failure | undefined>(undefined);
+  const disabled = !canOperate || responding;
+
+  async function run(action: () => Promise<string | undefined>, retry: () => void) {
     setResponding(true);
+    setFailure(undefined);
     try {
-      reportFailure(await action(), fallback);
+      const message = await action().catch((error: unknown) =>
+        error instanceof Error ? error.message : String(error),
+      );
+      if (message !== undefined) setFailure({ message, retry });
     } finally {
       setResponding(false);
     }
   }
 
-  function onAnswer(requestId: RuntimeRequestId, answers: Record<string, unknown>) {
-    void run(
-      () => respond({ environmentId, input: { threadId, requestId, answers } }),
-      m(msg("Failed to submit user input.")),
-    );
-  }
-
-  function onDismiss(requestId: RuntimeRequestId) {
-    void run(
-      () => dismiss({ environmentId, input: { threadId, requestId } }),
-      m(msg("Failed to dismiss the question.")),
-    );
-  }
-
   function answer(value: string) {
     const text = value.trim();
-    if (!disabled && text && question) onAnswer(requestId, { [question.id]: text });
+    if (disabled || !text) return;
+    setChosen(text);
+    void run(
+      () => onSend(text),
+      () => answer(text),
+    );
   }
 
-  if (question === undefined) return null;
+  function dismissCard() {
+    if (disabled) return;
+    void run(onDismiss, dismissCard);
+  }
 
   return (
-    <ComposerBanner.Root detached className="mb-2" role="region" aria-label={question.header}>
+    <ComposerBanner.Root
+      detached
+      variant={failure === undefined ? "default" : "error"}
+      className="mb-2"
+      role="region"
+      aria-label={header}
+    >
       <ComposerBanner.Row className="px-3">
         <ComposerBanner.Content>
-          <span className="text-muted-foreground">{question.header}</span>
+          <span className="text-muted-foreground">{header}</span>
         </ComposerBanner.Content>
         <ComposerBanner.Actions>
           <ComposerBanner.Dismiss
             aria-label={gt`Dismiss question without answering`}
             disabled={disabled}
-            onClick={() => onDismiss(requestId)}
+            onClick={dismissCard}
           />
         </ComposerBanner.Actions>
       </ComposerBanner.Row>
       <ComposerBanner.Scroll>
         <ComposerBanner.Body className="space-y-2 px-3 pb-2">
-          <ChatMarkdown text={question.question} cwd={cwd} threadRef={threadRef} lineBreaks />
-          {question.options.length > 0 && (
+          {body}
+          {options.length > 0 && (
             <div className="flex flex-wrap gap-2">
-              {question.options.map((option) => (
+              {options.map((option) => (
                 <div key={option.label} className="flex min-w-36 flex-1 flex-col gap-1">
                   <Button
                     size="sm"
-                    variant="outline"
+                    variant={chosen === option.label ? "default" : "outline"}
+                    aria-pressed={chosen === option.label}
                     disabled={disabled}
                     onClick={() => answer(option.label)}
                   >
@@ -170,6 +233,16 @@ function DecisionCard({
               {gt`Send`}
             </Button>
           </form>
+          {failure !== undefined && (
+            <div role="alert" className="flex items-center gap-2 text-destructive-foreground">
+              <span className="min-w-0 flex-1">
+                {gt`Not sent:`} {failure.message}
+              </span>
+              <Button size="sm" variant="outline" disabled={disabled} onClick={failure.retry}>
+                {gt`Retry`}
+              </Button>
+            </div>
+          )}
         </ComposerBanner.Body>
       </ComposerBanner.Scroll>
     </ComposerBanner.Root>

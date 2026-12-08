@@ -324,6 +324,15 @@ export const getDecisionItem = Effect.fn("WorkItems.getDecisionItem")(function* 
   });
 });
 
+/** The item a decision names in this thread, open or closed; undefined when there is none. */
+export const findDecisionItem = Effect.fn("WorkItems.findDecisionItem")(function* (
+  threadId: string,
+  itemId: string,
+) {
+  const item = (yield* requireStore).get(itemId);
+  return item?.ownerThreadId === threadId ? item : undefined;
+});
+
 export const closeDecision = Effect.fn("WorkItems.closeDecision")(function* (
   threadId: string,
   decision: WorkItemDecisionRef,
