@@ -79,6 +79,10 @@ export const openLabel = (link: { readonly target: string; readonly label?: stri
     CARD_ATTACHMENT_LIMITS.label,
   );
 
+/** A link destination with spaces and parentheses escaped, as T3's chat links write them. */
+const linkTarget = (target: string) =>
+  target.replace(/[ ()]/gu, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+
 /** A fence longer than any backtick run in `text`, so the text shows verbatim. */
 const fenceFor = (text: string) => {
   const longest = Math.max(0, ...Array.from(text.matchAll(/`+/gu), (match) => match[0].length));
@@ -108,7 +112,9 @@ export const attachmentFallback = (attachment: CardAttachment | undefined): stri
     parts.push(`**Image: ${title ?? "attached image"}**, shown on the card in T3 on a computer.`);
   }
   if (attachment.open !== undefined && attachment.open.length > 0) {
-    parts.push(attachment.open.map((link) => `- [${link.label}](<${link.target}>)`).join("\n"));
+    parts.push(
+      attachment.open.map((link) => `- [${link.label}](${linkTarget(link.target)})`).join("\n"),
+    );
   }
   return `\n\n---\n\n${parts.join("\n\n")}`;
 };

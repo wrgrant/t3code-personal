@@ -108,6 +108,16 @@ try {
             commandArgs: [NodePath.join(repoRoot, "apps/server/scripts/dev-replay-agent.ts")],
           },
         },
+        // An agent whose turn stays open, so the check can call the MCP tools as it.
+        cardAgent: {
+          displayName: "Card agent",
+          driver: "acpRegistry",
+          config: {
+            source: "local",
+            commandPath: process.execPath,
+            commandArgs: [NodePath.join(repoRoot, "apps/server/scripts/acp-mock-agent.ts")],
+          },
+        },
       },
     }),
   );
@@ -133,6 +143,8 @@ try {
         T3_PERSONAL_SERVER_LIVE: NodePath.join(dir, "live"),
         T3_PERSONAL_SWAP_CMD: "true",
         T3_PERSONAL_SWAP_CANCEL_CMD: "true",
+        T3_ACP_REQUEST_LOG_PATH: NodePath.join(dir, "acp-requests.log"),
+        T3_ACP_PROMPT_DELAY_MS: "600000",
       },
     },
   );
@@ -185,6 +197,75 @@ try {
     ],
     { env: baseEnv },
   );
+
+  // A second thread whose agent raises a decision card carrying verbatim text, through the MCP
+  // endpoint and credential the server gave that agent.
+  const cardText = "Exact words for the post,\n  kept as written.";
+  runServerCli([
+    "thread",
+    "start",
+    projectId,
+    "Draft the post",
+    "--title",
+    "Card check",
+    "--provider",
+    "cardAgent",
+    "--model",
+    "default",
+  ]);
+  const mcp = await waitFor(async () => {
+    const line = NodeFS.readFileSync(NodePath.join(dir, "acp-requests.log"), "utf8")
+      .split("\n")
+      .find((entry) => entry.includes('"mcpServers":[{'));
+    const env = Object.fromEntries(
+      JSON.parse(line).params.mcpServers[0].env.map((entry) => [entry.name, entry.value]),
+    );
+    return { url: env.T3_ACP_MCP_ENDPOINT, authorization: env.T3_ACP_MCP_AUTHORIZATION };
+  }, "the card agent's MCP endpoint");
+  const callTool = async (name, toolArgs) => {
+    const headers = {
+      authorization: mcp.authorization,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    };
+    const post = (body, extra = {}) =>
+      fetch(mcp.url, {
+        method: "POST",
+        headers: { ...headers, ...extra },
+        body: JSON.stringify(body),
+      });
+    const init = await post({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "remote-env-check", version: "1" },
+      },
+    });
+    const session = init.headers.get("mcp-session-id");
+    const extra = session
+      ? { "mcp-session-id": session, "mcp-protocol-version": "2025-06-18" }
+      : {};
+    await post({ jsonrpc: "2.0", method: "notifications/initialized" }, extra);
+    const response = await post(
+      { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: toolArgs } },
+      extra,
+    );
+    const text = await response.text();
+    if (!text.includes('"isError":false')) throw new Error(`${name}: ${text.slice(0, 500)}`);
+  };
+  await waitFor(async () => {
+    await callTool("item_add", { title: "Post the draft", status: "waiting on William" });
+    return true;
+  }, "the card agent's turn");
+  await callTool("t3_request_decision", {
+    item: "W1",
+    question: "Post this?",
+    recommendation: "Yes.",
+    attachment: { title: "Draft", text: cardText, open: [{ target: "https://example.com/" }] },
+  });
 
   // The renderer, and Electron with the local environment off.
   const webPort = await freePort();
@@ -260,6 +341,16 @@ try {
   const screenshot = NodePath.join(outDir, "remote-env-check.png");
   await page.screenshot({ path: screenshot });
 
+  // The card shows its attachment, fetched from the paired server's fork route, below the options.
+  await page.getByText("Card check").first().click();
+  const attachment = page.getByRole("region", { name: "Draft", exact: true });
+  await attachment.waitFor({ timeout: 30_000 });
+  if ((await attachment.innerText()).includes(cardText.split("\n")[1]) !== true)
+    throw new Error(`Card attachment: ${await attachment.innerText()}`);
+  await page.getByRole("button", { name: "Open example.com" }).waitFor({ timeout: 10_000 });
+  await page.screenshot({ path: NodePath.join(outDir, "remote-env-check-card.png") });
+  await page.getByText("Remote env check").first().click();
+
   // Palette commands run against the open thread's environment.
   const runCommand = async (title) => {
     await page.keyboard.press("Escape");
@@ -293,6 +384,7 @@ try {
   console.log(`Connection: ${session}`);
   console.log(`Update pill: ${await banner.innerText()}`);
   console.log(`Work items strip: ${itemTitle}`);
+  console.log("Decision card: its text attachment and Open button show");
   console.log("Watch: kept by the server across a reload");
   console.log(`Settings › Personal: ${defaultTools} default tools listed`);
   console.log(`PASS. Screenshot: ${screenshot}`);

@@ -138,9 +138,9 @@ export function CardAttachmentView({
           if (node !== null) setContentHeight(node.scrollHeight);
         }}
       >
-        <pre className="whitespace-pre-wrap break-words font-sans text-foreground text-sm/5">
+        <div className="whitespace-pre-wrap break-words text-foreground text-sm/5">
           {attachment.text}
-        </pre>
+        </div>
       </div>
     );
   } else if (src === null) {

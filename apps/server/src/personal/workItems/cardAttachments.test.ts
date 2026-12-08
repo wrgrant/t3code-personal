@@ -89,7 +89,7 @@ it("copies the attachment into the question as markdown a question-only client c
   // A fence longer than any in the text keeps it verbatim, and a path with spaces stays a link.
   assert.equal(
     fallback,
-    `\n\n---\n\n**Post**\n\n\`\`\`\`text\n${text}\n\`\`\`\`\n\n- [Plan](</Users/sam/My notes/plan.md>)`,
+    `\n\n---\n\n**Post**\n\n\`\`\`\`text\n${text}\n\`\`\`\`\n\n- [Plan](/Users/sam/My%20notes/plan.md)`,
   );
   assert.include(attachmentFallback({ page: "x-html", title: "Chart" }), "**Page: Chart**");
   assert.include(attachmentFallback({ image: "x" }), "**Image: attached image**");
