@@ -1,12 +1,12 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
+import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
-import { PlugIcon } from "lucide-react";
+import { LockIcon, PlugIcon } from "lucide-react";
 import { toastManager } from "~/components/ui/toast";
 import {
   Menu,
   MenuCheckboxItem,
   MenuGroup,
-  MenuGroupLabel,
   MenuItem,
   MenuPopup,
   MenuSeparator,
@@ -20,22 +20,43 @@ import {
 import { useComposerMenuProps } from "~/components/chat/composerEventScope";
 import { useComposerMenuState } from "~/components/chat/useComposerMenuState";
 import { useThreadShell } from "~/state/entities";
-import { openDefaultTools } from "./defaultTools";
-import { type ThreadToolSwitch, useThreadToolSwitches } from "./useThreadToolSwitches";
+import { PERSONAL_SETTINGS_PATH } from "./defaultTools";
+import { CostSummary, HoverText, ServerCost, useDescribeSize } from "./ToolCost";
+import { useThreadToolSwitches } from "./useThreadToolSwitches";
 
-/** The composer's switch list for the MCP servers this thread's agent gets. */
+/** The composer's switch list for the MCP servers this thread's agent gets, with their cost. */
 export function ThreadToolsMenu(props: {
   threadRef: ScopedThreadRef | null;
   size?: ComposerControlSize;
   hidden?: boolean;
 }) {
   const gt = useGT();
+  const navigate = useNavigate();
   const size = props.size ?? "sm";
   const thread = useThreadShell(props.threadRef);
   const [open, setOpen] = useComposerMenuState(props.hidden);
   const switches = useThreadToolSwitches(thread, open);
   const menuProps = useComposerMenuProps();
+  const describeSize = useDescribeSize();
   if (thread === null) return null;
+
+  const rows = switches.servers;
+  // T3's own server is always on and not switchable here, but its tools fill the prompt too.
+  const onServers = [
+    ...switches.fixed
+      .filter((server) => server.id === "t3-code" || server.size !== null)
+      .map((server) => ({ id: server.id, label: server.label, size: server.size })),
+    ...rows
+      .filter((row) => row.enabled)
+      .map((row) => ({ id: row.name, label: row.label, size: row.size })),
+  ];
+  const parts = onServers.flatMap((server) =>
+    server.size === null
+      ? []
+      : [{ id: server.id, label: server.label, tokens: server.size.tokens }],
+  );
+  const max = Math.max(0, ...rows.map((row) => row.size?.tokens ?? 0));
+
   return (
     <Menu open={open} onOpenChange={setOpen}>
       <MenuTrigger
@@ -50,21 +71,38 @@ export function ThreadToolsMenu(props: {
       >
         <ComposerControlIcon icon={PlugIcon} size={size} />
       </MenuTrigger>
-      <MenuPopup align="start" className="max-w-80" {...menuProps}>
+      <MenuPopup align="start" className="w-88" {...menuProps}>
+        <div className="space-y-2 px-2 pt-1.5 pb-2" data-thread-tools-header>
+          <p className="font-medium text-muted-foreground text-xs">{gt`Thread tools`}</p>
+          {switches.listed ? (
+            <CostSummary parts={parts} unknown={onServers.length - parts.length} />
+          ) : null}
+          {switches.locked ? (
+            <p
+              className="flex items-center gap-1.5 text-muted-foreground text-xs"
+              data-thread-tools-locked
+            >
+              <LockIcon className="size-3" aria-hidden />
+              {gt`Locked while this thread works`}
+            </p>
+          ) : null}
+        </div>
         <MenuGroup>
-          <MenuGroupLabel>{gt`Thread tools`}</MenuGroupLabel>
-          {switches.servers.length === 0 ? (
+          {rows.length === 0 ? (
             <p className="px-2 py-1.5 text-muted-foreground text-sm">{switches.empty}</p>
           ) : (
-            switches.servers.map((server) => (
+            rows.map((row) => (
               <MenuCheckboxItem
-                key={server.name}
+                key={row.name}
                 variant="switch"
-                checked={server.enabled}
+                checked={row.enabled}
                 disabled={switches.disabled}
                 closeOnClick={false}
+                // One column for the switch; the text gives way and truncates.
+                className="grid-cols-[minmax(0,1fr)_auto] [&>span:first-child]:min-w-0"
+                data-thread-tool={row.name}
                 onCheckedChange={(on) => {
-                  switches.toggle(server.name, on).catch((error: unknown) => {
+                  switches.toggle(row.name, on).catch((error: unknown) => {
                     toastManager.add({
                       type: "error",
                       title: gt`Could not change tools`,
@@ -73,45 +111,45 @@ export function ThreadToolsMenu(props: {
                   });
                 }}
               >
-                <span className="flex min-w-0 flex-col">
-                  <span className="truncate">{server.name}</span>
-                  <span className="truncate text-muted-foreground text-xs">
-                    <SwitchSource server={server} />
-                    {server.summary ? ` · ${server.summary}` : ""}
-                  </span>
+                <span className="flex min-w-0 items-center gap-3">
+                  <HoverText
+                    label={[row.label, row.source, row.overridden ? gt`this thread only` : ""]
+                      .filter((part) => part.length > 0)
+                      .join(" · ")}
+                  >
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate">{row.label}</span>
+                      <span className="truncate text-muted-foreground text-xs">
+                        {row.source}
+                        {row.overridden ? (
+                          <span className="text-foreground/80" data-tool-source="override">
+                            {` · ${gt`this thread only`}`}
+                          </span>
+                        ) : null}
+                      </span>
+                    </span>
+                  </HoverText>
+                  <ServerCost
+                    tokens={row.size?.tokens ?? null}
+                    max={max}
+                    on={row.enabled}
+                    title={describeSize(row.size)}
+                  />
                 </span>
               </MenuCheckboxItem>
             ))
           )}
         </MenuGroup>
-        {switches.status ? (
-          <p className="px-2 pt-1 pb-1.5 text-muted-foreground text-xs">{switches.status}</p>
-        ) : null}
         <MenuSeparator />
         <MenuItem
           onClick={() => {
             setOpen(false);
-            openDefaultTools(props.threadRef?.environmentId ?? null);
+            void navigate({ to: PERSONAL_SETTINGS_PATH });
           }}
         >
           {gt`Default tools…`}
         </MenuItem>
       </MenuPopup>
     </Menu>
-  );
-}
-
-/** "Default · on", "Default · opt-in", or "Override" when this thread has its own switch. */
-function SwitchSource({ server }: { server: ThreadToolSwitch }) {
-  const gt = useGT();
-  if (server.overridden) {
-    return (
-      <span className="font-medium text-foreground/80" data-tool-source="override">
-        {server.optIn ? gt`Override · default off` : gt`Override · default on`}
-      </span>
-    );
-  }
-  return (
-    <span data-tool-source="default">{server.optIn ? gt`Default · opt-in` : gt`Default`}</span>
   );
 }

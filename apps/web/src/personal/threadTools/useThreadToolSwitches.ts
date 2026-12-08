@@ -12,6 +12,8 @@ import { serverEnvironment } from "~/state/server";
 import { useEnvironmentScope } from "~/state/session";
 import { threadEnvironment } from "~/state/threads";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
+import { type DefaultToolServer, type ServerSize, serverSource } from "./defaultTools";
+import { useDefaultTools } from "./useDefaultTools";
 
 export interface ThreadToolSwitch {
   readonly name: string;
@@ -22,6 +24,11 @@ export interface ThreadToolSwitch {
   readonly optIn: boolean;
   /** The thread has its own switch for it, rather than following the default. */
   readonly overridden: boolean;
+  /** A readable name: "Gmail" for `claude_ai_gmail`. */
+  readonly label: string;
+  /** Where it comes from, as dim metadata: "claude.ai · Claude", "T3 · http://…". */
+  readonly source: string;
+  readonly size: ServerSize | null;
 }
 
 /**
@@ -57,13 +64,26 @@ export function useThreadToolSwitches(thread: EnvironmentThreadShell | null, vis
       thread.hasPendingApprovals ||
       thread.hasPendingUserInput ||
       backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks));
-  const servers: ReadonlyArray<ThreadToolSwitch> = (query.data?.mcpServers ?? []).map((server) => ({
-    name: server.name,
-    summary: server.summary,
-    enabled: overrides?.mcpServers?.[server.name] ?? server.enabled,
-    optIn: !server.settingsEnabled,
-    overridden: overrides?.mcpServers?.[server.name] !== undefined,
-  }));
+  // The fork server's listing names each server and knows its size.
+  const defaults = useDefaultTools(target?.environmentId ?? null, target !== null);
+  const known = new Map((defaults.listing?.servers ?? []).map((server) => [server.id, server]));
+  const servers: ReadonlyArray<ThreadToolSwitch> = (query.data?.mcpServers ?? []).map((server) => {
+    const info = known.get(server.name);
+    return {
+      name: server.name,
+      summary: server.summary,
+      enabled: overrides?.mcpServers?.[server.name] ?? server.enabled,
+      optIn: !server.settingsEnabled,
+      overridden: overrides?.mcpServers?.[server.name] !== undefined,
+      label: info?.label ?? server.name,
+      source: info ? serverSource(info) : server.summary,
+      size: info?.size ?? null,
+    };
+  });
+  /** T3's own servers: always on, not switchable here, and part of the prompt all the same. */
+  const fixed: ReadonlyArray<DefaultToolServer> = (defaults.listing?.servers ?? []).filter(
+    (server) => server.fixed,
+  );
   const settingsEnabled = new Map(
     (query.data?.mcpServers ?? []).map((server) => [server.name, server.settingsEnabled]),
   );
@@ -87,14 +107,13 @@ export function useThreadToolSwitches(thread: EnvironmentThreadShell | null, vis
 
   return {
     servers,
-    offCount: servers.filter((server) => !server.enabled).length,
+    fixed,
+    /** Sizes and names have arrived from the fork server. */
+    listed: defaults.listing !== null,
     toggle,
     disabled: !canOperate || projection === undefined || busy || saving || query.isPending,
-    status: busy
-      ? gt`Wait for this thread’s work to finish before changing tools.`
-      : servers.length > 0
-        ? gt`Changes apply when you next message this thread.`
-        : null,
+    /** The thread is at work; changing its switches would end its turn. */
+    locked: busy,
     empty: query.error ?? (query.isPending ? gt`Loading tools…` : gt`No matching MCP servers.`),
   };
 }

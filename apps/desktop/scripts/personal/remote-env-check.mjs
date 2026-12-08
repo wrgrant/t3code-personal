@@ -278,7 +278,7 @@ try {
   await page.getByText("Remote env check").first().waitFor({ timeout: 30_000 });
   await page.locator("[data-watch-mark]").first().waitFor({ timeout: 30_000 });
 
-  // Default tools: the screen lists the server's defaults instead of an error.
+  // Default tools opens Settings › Personal, whose list comes from the paired server's fork route.
   await page.getByText("Remote env check").first().click();
   await runCommand("Default tools…");
   const defaults = page.getByTestId("default-tools");
@@ -286,13 +286,15 @@ try {
   await defaults.getByText("Loading tools…").waitFor({ state: "hidden", timeout: 30_000 });
   const defaultTools = await defaults.locator("[data-default-tool]").count();
   if (defaultTools === 0) throw new Error(`Default tools: ${await defaults.innerText()}`);
-  await page.screenshot({ path: NodePath.join(outDir, "remote-env-check-default-tools.png") });
+  if (!page.url().endsWith("/settings/personal")) throw new Error(`Settings page: ${page.url()}`);
+  await page.getByText("Vim mode", { exact: true }).waitFor({ timeout: 10_000 });
+  await page.screenshot({ path: NodePath.join(outDir, "remote-env-check-personal-settings.png") });
 
   console.log(`Connection: ${session}`);
   console.log(`Update pill: ${await banner.innerText()}`);
   console.log(`Work items strip: ${itemTitle}`);
   console.log("Watch: kept by the server across a reload");
-  console.log(`Default tools: ${defaultTools} servers listed`);
+  console.log(`Settings › Personal: ${defaultTools} default tools listed`);
   console.log(`PASS. Screenshot: ${screenshot}`);
 } catch (error) {
   console.error(`FAIL: ${error instanceof Error ? error.message : String(error)}`);

@@ -19,7 +19,7 @@ export function useCommandPaletteThreadTools(
       items: switches.servers.map((server) => ({
         kind: "action",
         value: `${THREAD_TOOLS_GROUP}:${server.name}`,
-        title: server.name,
+        title: server.label,
         description: server.overridden
           ? server.enabled
             ? gt`On · override`
@@ -27,7 +27,7 @@ export function useCommandPaletteThreadTools(
           : server.enabled
             ? gt`On · default`
             : gt`Off · default`,
-        searchTerms: [server.name, server.summary],
+        searchTerms: [server.name, server.label, server.source],
         icon: <PlugIcon className={ITEM_ICON_CLASS} />,
         titleTrailingContent: server.enabled ? (
           <CheckIcon aria-hidden className={ITEM_ICON_CLASS} />
@@ -39,5 +39,6 @@ export function useCommandPaletteThreadTools(
       })),
     },
   ];
-  return { groups, status: switches.status, empty: switches.empty };
+  const status = switches.locked ? gt`Locked while this thread works` : null;
+  return { groups, status, empty: switches.empty };
 }

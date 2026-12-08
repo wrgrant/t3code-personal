@@ -17,7 +17,8 @@ vi.mock("../environmentRequest", async (importOriginal) => {
   };
 });
 
-const { loadDefaultTools, saveDefaultTool } = await import("./defaultTools");
+const { formatTokens, loadDefaultTools, saveDefaultTool, serverSource } =
+  await import("./defaultTools");
 
 const ROUTE = "/api/personal/thread-tools/defaults";
 const env = (id: string) => EnvironmentId.make(id);
@@ -57,5 +58,49 @@ describe("default tools (client)", () => {
       defaults: { github: "off" },
       keepOn: ["thread-1"],
     });
+  });
+
+  it("names where a server comes from, T3-managed ones by their URL", () => {
+    const base = {
+      label: "",
+      toolCount: null,
+      on: false,
+      fixed: false,
+      size: null,
+      usedBy: [],
+    };
+    expect(
+      serverSource({
+        ...base,
+        id: "fusion",
+        providers: [],
+        source: "t3",
+        detail: "http://127.0.0.1:27182/mcp",
+      }),
+    ).toBe("T3 · http://127.0.0.1:27182/mcp");
+    expect(
+      serverSource({
+        ...base,
+        id: "claude_ai_gmail",
+        providers: ["claude"],
+        source: "provider",
+        detail: "claude.ai",
+      }),
+    ).toBe("claude.ai · Claude");
+    expect(
+      serverSource({
+        ...base,
+        id: "garage",
+        providers: ["claude", "codex"],
+        source: "provider",
+        detail: "",
+      }),
+    ).toBe("Claude, Codex");
+  });
+
+  it("prints sizes compactly", () => {
+    expect(formatTokens(482)).toBe("482");
+    expect(formatTokens(28_589)).toBe("28.6k");
+    expect(formatTokens(139_709)).toBe("140k");
   });
 });

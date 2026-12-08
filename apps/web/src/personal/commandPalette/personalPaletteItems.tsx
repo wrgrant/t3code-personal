@@ -15,7 +15,7 @@ export function usePersonalPaletteItems(
   const watch = useWatchPaletteItem(threadRef);
   const watchPressure = useWatchPressurePaletteItem();
   const composerVim = useComposerVimPaletteItem();
-  const defaultTools = useDefaultToolsPaletteItem(threadRef);
+  const defaultTools = useDefaultToolsPaletteItem();
   const agentRoles = useAgentRolePaletteItems(threadRef);
   return [settleWhenDone, watch, watchPressure, ...agentRoles, composerVim, defaultTools].filter(
     (item) => item !== null,
