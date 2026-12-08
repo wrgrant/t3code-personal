@@ -14,7 +14,7 @@ import { Kbd } from "~/components/ui/kbd";
 import { useNowMinute } from "~/hooks/useNowMinute";
 import { getDocumentActivity, subscribeDocumentActivity } from "~/lib/documentActivity";
 import { cn } from "~/lib/utils";
-import { useThreadShells } from "~/state/entities";
+import { useAllEnvironmentShellsBootstrapped, useThreadShells } from "~/state/entities";
 import { useUiStateStore } from "~/uiStateStore";
 import {
   advancePressure,
@@ -48,7 +48,11 @@ const shellKey = (shell: EnvironmentThreadShell) =>
  */
 export function WatchPressure() {
   const enabled = usePressureSettings((settings) => settings.enabled);
-  return enabled ? <WatchPressureClock /> : null;
+  // Until the threads and the watch list have loaded, every finish looks gone, and a tick would
+  // drop the clocks a reload kept.
+  const shellsReady = useAllEnvironmentShellsBootstrapped();
+  const watchesReady = useWatchStore((state) => Object.keys(state.byEnvironment).length > 0);
+  return enabled && shellsReady && watchesReady ? <WatchPressureClock /> : null;
 }
 
 function WatchPressureClock() {
@@ -278,11 +282,12 @@ function PressureLock(props: { locked: ReadonlyArray<LockedThread> }) {
   }, []);
   const several = props.locked.length > 1;
   return (
-    <div className="fixed inset-0 z-[70]">
+    // Only the veil and the card take pointer events; the veil's clip leaves the watched rows open.
+    <div className="pointer-events-none fixed inset-0 z-[70]">
       <div
         aria-hidden
         data-watch-pressure-veil
-        className="absolute inset-0 bg-background/70 backdrop-blur-md backdrop-saturate-50"
+        className="pointer-events-auto absolute inset-0 bg-background/70 backdrop-blur-md backdrop-saturate-50"
         style={clip ? { clipPath: clip } : undefined}
       />
       <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4">

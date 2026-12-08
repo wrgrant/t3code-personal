@@ -139,11 +139,24 @@ Files: `apps/server/src/personal/settleWhenDone.ts`, `apps/web/src/personal/sett
 Watch a thread: a ring on its row and a big green dot when it finishes; the watch clears when the
 thread is settled, archived or deleted.
 
+Watch pressure escalates a watched thread that finished and hasn't been opened, counting only
+focused, visible time from the finish (`watch/pressureMachine.ts`, unit-tested): the big dot to
+2 min; a row wash that rises continuously to 5; a slow breath from 5 (a static strong wash under
+`prefers-reduced-motion`); at 8 a lock that dims and blurs the app and takes its clicks and keys,
+leaving the watched rows open and a card that lists every finished watched thread, oldest first,
+each with Back to it. Snooze 5 min (or hold Esc for 1 s) holds the lock for 5 min of active time;
+Stop watching ends it. Opening the thread by any route clears it, the thread on screen never
+escalates, and the lock waits while a dialog is open, the open thread asks a question (decision
+cards included) or William is already in a watched thread. `WatchSync` renders `WatchPressure`,
+which ticks once a second and draws the lock; `QuietRowTrailing` renders `WatchPressureWash`.
+Settings (on by default; 2/5/8 min; 5 min snooze) live in `watch/pressureSettings.ts` with the
+palette's "Toggle watch pressure" until the Personal settings page takes them.
+
 - **Hooks:** server: `apps/server/src/personal/watch.ts` adds one Layer in `server.ts`, keeps
   `<stateDir>/personal/watched-threads.json`, serves `/api/personal/watch`, and subscribes to
   `streamDomainEvents` to drop a watch on `thread.settled`, `thread.archived` or `thread.deleted`.
   Web: `PersonalHost` mounts `WatchSync`; `Sidebar.tsx` adds `.flatMap(withWatchMenuItem(threadRef))`
-  and `handleWatchChoice`; `QuietRowTrailing` draws the ring and dot;
+  and `handleWatchChoice`; `QuietRowTrailing` draws the ring, dot and pressure wash;
   `ThreadStatusIndicators.tsx` renders the palette's done dot as `PaletteDoneDot`.
 - **Why there:** an event subscription clears watches without touching the code that settles,
   archives or deletes.
