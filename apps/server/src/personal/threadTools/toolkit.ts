@@ -272,7 +272,10 @@ export const makeListing = Effect.fnUntraced(function* (
       const clause = threadId === undefined ? "" : yield* offClause(threadId);
       const description =
         clause === "" ? THREAD_TOOLS_DESCRIPTION : `${THREAD_TOOLS_DESCRIPTION} ${clause}`;
-      return [new McpSchema.Tool({ ...entry.tool, name: THREAD_TOOLS_NAME, description })];
+      // Claude Code defers MCP tools, and this description names the servers that are off, so the
+      // session's listing asks for it up front. The registered tool stays deferred.
+      const _meta = { ...entry.tool._meta, "anthropic/alwaysLoad": true };
+      return [new McpSchema.Tool({ ...entry.tool, name: THREAD_TOOLS_NAME, description, _meta })];
     }),
     // The calling client is in the request; reading it optionally keeps it out of the layer.
     call: (_name: string, args: Readonly<Record<string, unknown>>) =>
