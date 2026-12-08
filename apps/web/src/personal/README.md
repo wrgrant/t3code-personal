@@ -68,8 +68,9 @@ Every line the fork changes in an upstream file is a conflict on some future ups
 it with `--staged`. It fails when a file goes over its allowance in
 `scripts/personal/footprint-budget.json`, when an upstream file changes with no entry, or when a
 forbidden path (`packages/contracts/**`, translation catalogs) is touched beyond its recorded
-exception. Today's contracts and catalog edits from work-item decision cards are those exceptions;
-they can only shrink.
+exception. Today's contracts edits from work-item decision cards are those exceptions; they can
+only shrink. Translation catalogs have none: fork strings, upstream-file hooks included, render
+their English from source through `gt`.
 
 Run `node scripts/personal/footprint.ts` for the table (largest first: lines, added, deleted,
 budget, file), `--json` for scripts, and `--tighten` after a cleanup to lower every allowance to

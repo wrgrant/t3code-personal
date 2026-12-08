@@ -10,50 +10,6 @@
     "packages/contracts/src/composerContext.ts": {
       "lines": 7,
       "note": "Work-item decision cards (fe2fd6f08b) and queued wakes (34b1521f1a) added WorkItemDecisionRef/WorkItemWakeRef schemas to contracts. Known debt: can only shrink; move to a personal schema riding in an opaque field, or propose a generic upstream seam."
-    },
-    "apps/web/src/i18n/translations/de.json": {
-      "lines": 4,
-      "note": "WorkItemDecisionCard (fe2fd6f08b) added two catalog keys (\"Your answer\", \"Send\"). Known debt: can only shrink; render English from source inside personal/ instead."
-    },
-    "apps/web/src/i18n/translations/en.json": {
-      "lines": 4,
-      "note": "WorkItemDecisionCard (fe2fd6f08b) added two catalog keys (\"Your answer\", \"Send\"). Known debt: can only shrink; render English from source inside personal/ instead."
-    },
-    "apps/web/src/i18n/translations/es.json": {
-      "lines": 4,
-      "note": "WorkItemDecisionCard (fe2fd6f08b) added two catalog keys (\"Your answer\", \"Send\"). Known debt: can only shrink; render English from source inside personal/ instead."
-    },
-    "apps/web/src/i18n/translations/fr.json": {
-      "lines": 4,
-      "note": "WorkItemDecisionCard (fe2fd6f08b) added two catalog keys (\"Your answer\", \"Send\"). Known debt: can only shrink; render English from source inside personal/ instead."
-    },
-    "apps/web/src/i18n/translations/ja.json": {
-      "lines": 4,
-      "note": "WorkItemDecisionCard (fe2fd6f08b) added two catalog keys (\"Your answer\", \"Send\"). Known debt: can only shrink; render English from source inside personal/ instead."
-    },
-    "apps/web/src/i18n/translations/ko.json": {
-      "lines": 4,
-      "note": "WorkItemDecisionCard (fe2fd6f08b) added two catalog keys (\"Your answer\", \"Send\"). Known debt: can only shrink; render English from source inside personal/ instead."
-    },
-    "apps/web/src/i18n/translations/pl.json": {
-      "lines": 4,
-      "note": "WorkItemDecisionCard (fe2fd6f08b) added two catalog keys (\"Your answer\", \"Send\"). Known debt: can only shrink; render English from source inside personal/ instead."
-    },
-    "apps/web/src/i18n/translations/pt-BR.json": {
-      "lines": 4,
-      "note": "WorkItemDecisionCard (fe2fd6f08b) added two catalog keys (\"Your answer\", \"Send\"). Known debt: can only shrink; render English from source inside personal/ instead."
-    },
-    "apps/web/src/i18n/translations/ru.json": {
-      "lines": 4,
-      "note": "WorkItemDecisionCard (fe2fd6f08b) added two catalog keys (\"Your answer\", \"Send\"). Known debt: can only shrink; render English from source inside personal/ instead."
-    },
-    "apps/web/src/i18n/translations/sv.json": {
-      "lines": 4,
-      "note": "WorkItemDecisionCard (fe2fd6f08b) added two catalog keys (\"Your answer\", \"Send\"). Known debt: can only shrink; render English from source inside personal/ instead."
-    },
-    "apps/web/src/i18n/translations/zh.json": {
-      "lines": 4,
-      "note": "WorkItemDecisionCard (fe2fd6f08b) added two catalog keys (\"Your answer\", \"Send\"). Known debt: can only shrink; render English from source inside personal/ instead."
     }
   },
   "files": {
