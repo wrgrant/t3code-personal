@@ -13,6 +13,7 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2ThreadProjection,
+  type RunId,
   RuntimeRequestId,
   type ThreadId,
   TurnItemId,
@@ -85,6 +86,7 @@ const takeDown = Effect.fn("WorkItems.takeDown")(function* <E>(
   row: string,
   occurredAt: DateTime.Utc,
   ordinal: number,
+  runId: RunId | null,
   emit: Emit<E>,
 ) {
   if (request?.status !== "pending") return false;
@@ -115,8 +117,8 @@ const takeDown = Effect.fn("WorkItems.takeDown")(function* <E>(
       id: TurnItemId.make(`turn-item:${request.id}:closed:${DateTime.toEpochMillis(occurredAt)}`),
       type: "system_notice",
       threadId,
-      runId: null,
-      nodeId: request.nodeId,
+      runId,
+      nodeId: null,
       providerThreadId: null,
       providerTurnId: null,
       nativeItemRef: null,
@@ -136,8 +138,26 @@ const takeDown = Effect.fn("WorkItems.takeDown")(function* <E>(
 
 type PlanStore = Pick<
   ProjectionStoreV2Shape,
-  "getThread" | "getRuntimeResponseContext" | "getNextTurnItemOrdinal"
+  "getThread" | "getRuntimeResponseContext" | "getNextTurnItemOrdinal" | "getThreadRecords"
 >;
+
+/**
+ * The run a take-down row joins: the latest one that has started. A runless item sorts ahead of
+ * every run, at the top of the thread, so the row joins the turn it happened in instead.
+ */
+const rowRun = Effect.fn("WorkItems.rowRun")(function* (
+  projectionStore: PlanStore,
+  threadId: ThreadId,
+) {
+  const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
+  const started = runs.filter((run) => run.status !== "queued" && run.status !== "preparing");
+  return (
+    started.reduce<OrchestrationV2Run | undefined>(
+      (latest, run) => (latest === undefined || run.ordinal > latest.ordinal ? run : latest),
+      undefined,
+    )?.id ?? null
+  );
+});
 
 /**
  * Plans the fork's `extension.dispatch` commands: open (or amend) a decision card, or take down a
@@ -175,6 +195,7 @@ const closeCard = Effect.fn("WorkItems.closeCard")(function* <E>(
     Rules.withdrawnRow(card),
     yield* DateTime.now,
     yield* projectionStore.getNextTurnItemOrdinal(threadId),
+    yield* rowRun(projectionStore, threadId),
     emit,
   );
 });
@@ -211,6 +232,7 @@ const openCard = Effect.fn("WorkItems.openCard")(function* <E>(
   );
   const occurredAt = yield* DateTime.now;
   let nextOrdinal = yield* projectionStore.getNextTurnItemOrdinal(threadId);
+  let runId: RunId | null | undefined;
   // Older revisions' cards: every one still open is superseded by this one.
   for (let revision = item.revision - 1; revision >= 0; revision -= 1) {
     const olderId = decisionRequestId({ itemId: item.id, revision });
@@ -220,7 +242,11 @@ const openCard = Effect.fn("WorkItems.openCard")(function* <E>(
     );
     yield* WorkItems.supersedeCard(olderId);
     const row = Rules.withdrawnRow({ state: "superseded", reason: null });
-    if (yield* takeDown(threadId, older, row, occurredAt, nextOrdinal, emit)) nextOrdinal += 1;
+    if (older.request?.status !== "pending") continue;
+    runId ??= yield* rowRun(projectionStore, threadId);
+    if (yield* takeDown(threadId, older, row, occurredAt, nextOrdinal, runId, emit)) {
+      nextOrdinal += 1;
+    }
   }
   const existing = yield* projectionStore.getRuntimeResponseContext(threadId, requestId);
   const existingItem = existing.item?.type === "user_input_request" ? existing.item : undefined;

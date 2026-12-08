@@ -642,8 +642,16 @@ it.effect(
           "cancelled",
         );
         assert.lengthOf(yield* pendingCards(threadId), 0);
-        assert.isNull(
-          (yield* orchestrator.getThreadShell(threadId))?.pendingRuntimeRequest ?? null,
+        const shell = yield* orchestrator.getThreadShell(threadId);
+        assert.isNull(shell?.pendingRuntimeRequest ?? null);
+        // The phone's "waiting for input" clears with it.
+        assert.notEqual(
+          projectThreadAwarenessV2({
+            thread: shell!,
+            project: { title: "Birch" },
+            environmentId: EnvironmentId.make("birch"),
+          })?.phase,
+          "waiting_for_input",
         );
         assert.deepEqual(yield* quietRows(threadId), ["Withdrawn: settled in chat"]);
         // Nothing goes to the asking agent, and the item keeps its status.

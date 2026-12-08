@@ -150,15 +150,17 @@ const toCard = (row: CardRow): DecisionCard => ({
   pendingClose: row.pending_close === 1,
   history: (() => {
     try {
-      const parsed = JSON.parse(row.history) as CardEvent[];
-      return Array.isArray(parsed) ? parsed : [];
+      const parsed = JSON.parse(row.history) as Array<CardEvent & { reason?: string | null }>;
+      return Array.isArray(parsed)
+        ? parsed.map(({ reason, ...event }) => (reason == null ? event : { ...event, reason }))
+        : [];
     } catch {
       return [];
     }
   })(),
 });
 
-const APPEND_HISTORY = `history = json_insert(history, '$[#]', json_object('at', ?, 'event', ?, 'reason', ?))`;
+const APPEND_HISTORY = `history = json_insert(history, '$[#]', json_object('at', CAST(? AS INTEGER), 'event', ?, 'reason', ?))`;
 
 export interface QueuedWake {
   readonly key: string;
@@ -446,7 +448,7 @@ export class WorkItemStore {
           `INSERT INTO decision_cards
             (request_id, item_id, thread_id, revision, question, state, raised_at, updated_at,
              expires_at, history)
-           VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, json_array(json_object('at', ?, 'event', 'raised')))`,
+           VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, json_array(json_object('at', CAST(? AS INTEGER), 'event', 'raised')))`,
         )
         .run(
           input.requestId,
