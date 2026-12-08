@@ -14890,11 +14890,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? {}
               : { allowedTools: queryPolicy.allowedTools }),
           });
-          const openedQueryPolicyKey = claudeEffectiveQueryPolicyKey(
+          // personal agentSoul: the system-prompt soul is fixed at launch, so a new pin reopens.
+          const openedQueryPolicyKey = `${claudeEffectiveQueryPolicyKey(
             queryPolicy,
             mcpOverrides,
             turnInput.runtimePolicy.workspace,
-          );
+          )}${turnInput.threadInstructions ?? ""}`;
           const queryPolicyKeyWithoutWorkspace = claudeEffectiveQueryPolicyKey(
             queryPolicy,
             mcpOverrides,

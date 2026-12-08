@@ -322,8 +322,8 @@ function ChangeRow(props: { title: string; meta: string | null; diff: string }) 
                 key={index}
                 className={cn(
                   "px-3 whitespace-pre-wrap",
-                  kind === "add" && "bg-diff-addition text-diff-addition-foreground",
-                  kind === "remove" && "bg-diff-deletion text-diff-deletion-foreground",
+                  kind === "add" && "bg-diff-addition/12 text-diff-addition-foreground",
+                  kind === "remove" && "bg-diff-deletion/12 text-diff-deletion-foreground",
                   kind === "hunk" && "text-muted-foreground",
                 )}
               >

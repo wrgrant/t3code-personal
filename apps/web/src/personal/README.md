@@ -229,8 +229,8 @@ so a compaction can't erode it, on every provider.
   compaction, a fresh-context run or a new native session), so a commit doesn't bust the prompt
   cache mid-context; pins live in `<stateDir>/personal/agent-soul-pins.json`. The vault is
   `T3_PERSONAL_VAULT_DIR`, else `~/Documents/My vault`.
-- **Per provider:** Claude appends it to the system prompt when its process opens (a Claude process
-  kept warm across a compaction keeps the old text until it reopens). Codex sends it as
+- **Per provider:** Claude appends it to the system prompt when its process opens, and a new pin
+  reopens the process (resuming the same session), unless background work is running in it. Codex sends it as
   `additionalContext` application entries, split under 3,600 bytes each
   (`personal/agentSoul/codexContext.ts`). Grok Build (cursor) and Gemini (ACP) append it to the
   runtime text they re-send after a compaction or a change; cursor reports no compaction, so its
@@ -243,7 +243,8 @@ so a compaction can't erode it, on every provider.
 - **Core edits:** `ProviderSessionManager.ts` (one map where it opens the runtime),
   `provider-core` `ProviderAdapter.ts` (the optional `threadInstructions` field) and
   `runtimeInstructions.ts` (appends it), one field in the cursor and ACP adapters' calls,
-  `ClaudeAdapterV2.ts` and `CodexAdapterV2.ts` (one append each), and `ElectronShell.ts` (the exact
+  `ClaudeAdapterV2.ts` (the append, and the soul in the key that reopens the query) and
+  `CodexAdapterV2.ts` (one call), and `ElectronShell.ts` (the exact
   `obsidian://open` link shape).
 - **Tests:** `agentSoul/soulFile.test.ts` (a real git vault: committed vs pending, missing, cap,
   symlinks, invalid slug, history), `pins.test.ts`, `delivery.test.ts` (each adapter's delivery and
@@ -747,7 +748,8 @@ The script starts a second fork server (its own home, fake build slots, Replay (
 web dev server, and dev Electron with the local environment off, its own `HOME` and a mock
 keychain, so it never meets the live window. It pairs Electron to the server through the UI,
 prints the connection kind (`dpop-access-token`), checks that the work items strip and the update
-pill appear, that a Watch set from the palette survives a reload, and that the palette's "Default
-tools…" opens Settings › Personal with the server's defaults listed, saves screenshots, and stops everything. Extend its checks when a new feature calls a
+pill appear, that a Watch set from the palette survives a reload, that the palette's "Default
+tools…" opens Settings › Personal with the server's defaults listed, that an agent's SOUL.md
+dialog reads the paired server and the ACP agent is sent the committed soul, saves screenshots, and stops everything. Extend its checks when a new feature calls a
 fork route. It launches Electron directly: `dev-electron.mjs` would take over `t3code-dev://`
 links from the live window.

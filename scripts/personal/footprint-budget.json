@@ -96,9 +96,9 @@
       "why": "t3_pending_request answers questions here, so one line refuses a decision card, which only the user answers from the card."
     },
     "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts": {
-      "lines": 18,
+      "lines": 23,
       "feature": ["threadTools", "agentSoul"],
-      "why": "Claude's query options, its init message and its live query exist only inside the adapter, so the deny rules, the reported server list and Claude's per-tool token counts (getContextUsage, exposed as the query session's optional contextUsage) go through one call each into personal/threadTools/providerHooks.ts. The thread's soul joins the system-prompt append where the adapter builds it at process open."
+      "why": "Claude's query options, its init message and its live query exist only inside the adapter, so the deny rules, the reported server list and Claude's per-tool token counts (getContextUsage, exposed as the query session's optional contextUsage) go through one call each into personal/threadTools/providerHooks.ts. The thread's soul joins the system-prompt append where the adapter builds it at process open, and the query's reopen key, since that prompt is fixed for the life of the process."
     },
     "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts": {
       "lines": 7,
