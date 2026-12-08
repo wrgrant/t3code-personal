@@ -326,11 +326,14 @@ The agent tool `thread_tools` reads and sets all of it. With no arguments it is 
 every server with its readable name, on/off, and source (`thread` switch or `default`), plus the
 sets. Servers are named by id, readable name or a unique part ("gmail", "calendar"); `set` turns
 a set on and `defineSet` saves one. Its listed description ends with what is off in that thread
-("Off in this thread: Gmail, Google Calendar, … (+N more)."): `McpHttpServer` registers a tool
-source built by `makeListing` (`toolkit.ts`) that lists `thread_tools` per session, and a
-list-only visibility hides the registered copy, which still takes every call. Both sit in
-`McpHttpServer` because only that file may use Effect's `McpServer`. Switches change only with a session restart, which lists tools again, so
-the line is always current and costs nothing per turn.
+("Off in this thread: Gmail, Google Calendar, … (+N more)."). A registered tool's description is
+fixed, and a registered name always wins over a tool source's, so the toolkit registers the tool
+as `thread_tools_call`, hidden from lists by a list-only visibility, and a tool source built by
+`makeListing` (`toolkit.ts`) lists `thread_tools` per session and runs each call through
+`thread_tools_call` with its McpToolAccess checks. Both sit in `McpHttpServer` because only that
+file may use Effect's `McpServer`. ACP sessions in deferred tool mode find the hidden name through
+`tool_search`. Switches change only with a session restart, which lists tools again, so the line
+is always current and costs nothing per turn.
 
 An agent turning on its own thread's tools while its turn runs gets a pending change
 (`selfService.ts`, kept in `<state>/personal/thread-tools-pending.json` across restarts) and the

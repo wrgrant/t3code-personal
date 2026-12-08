@@ -41,7 +41,19 @@ const Switch = Schema.NullOr(Schema.Boolean);
 export const THREAD_TOOLS_DESCRIPTION =
   'Read or set which MCP servers a thread\'s agent gets; omit `threadId` for this thread. No arguments: the catalogue (every server, its name, on/off and source). Turn on only what the task needs. `servers`: id or name ("gmail") to true, false, or null (default). `set`: turn on a named set; `defineSet` {name, servers} saves one (servers null deletes). `tools`: `server/tool` to false to hide one, null to restore. `defaults`: name to "off" (opt-in everywhere) or "on". Your own thread mid-turn: applies when this turn ends, and a follow-up turn starts with it. Another thread must be idle. For a worker: `t3_thread_launch` without a message, set its tools here, then send the task.';
 
-const ThreadToolsTool = Tool.make("thread_tools", {
+const isInvalidParams = Schema.is(McpSchema.InvalidParams);
+const isInternalError = Schema.is(McpSchema.InternalError);
+
+/** The name agents see and call; the source McpHttpServer registers lists it per session. */
+export const THREAD_TOOLS_NAME = "thread_tools";
+/**
+ * The registered tool behind it, hidden from lists. A registered name always wins over a tool
+ * source's, so the listed `thread_tools` comes from the source and its calls run this one, with
+ * every access check McpToolAccess declares.
+ */
+export const THREAD_TOOLS_CALL_NAME = "thread_tools_call";
+
+const ThreadToolsTool = Tool.make(THREAD_TOOLS_CALL_NAME, {
   description: THREAD_TOOLS_DESCRIPTION,
   parameters: Schema.Struct({
     threadId: Schema.optional(ThreadId),
@@ -143,7 +155,7 @@ const isRead = (input: Params) =>
   input.defineSet === undefined;
 
 export const handlers = McpToolAccess.toLayer(ThreadToolsToolkit, {
-  thread_tools: McpToolAccess.either(
+  thread_tools_call: McpToolAccess.either(
     isRead,
     McpToolAccess.reads((input: Params) =>
       Effect.gen(function* () {
@@ -226,6 +238,9 @@ export const handlers = McpToolAccess.toLayer(ThreadToolsToolkit, {
  */
 export const makeListing = Effect.fnUntraced(function* (
   registered: () => ReadonlyArray<{ readonly tool: McpSchema.Tool }>,
+  callRegistered: (
+    args: Readonly<Record<string, unknown>>,
+  ) => Effect.Effect<McpSchema.CallToolResult, McpSchema.McpErrorBase, McpSchema.McpServerClient>,
 ) {
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const settingsService = yield* ServerSettings.ServerSettingsService;
@@ -248,7 +263,7 @@ export const makeListing = Effect.fnUntraced(function* (
     Effect.orElseSucceed(() => ""),
   );
   return {
-    owns: (name: string) => name === ThreadToolsTool.name,
+    owns: (name: string) => name === THREAD_TOOLS_NAME,
     list: Effect.gen(function* () {
       const entry = registered().find(({ tool }) => tool.name === ThreadToolsTool.name);
       if (entry === undefined) return [];
@@ -257,8 +272,24 @@ export const makeListing = Effect.fnUntraced(function* (
       const clause = threadId === undefined ? "" : yield* offClause(threadId);
       const description =
         clause === "" ? THREAD_TOOLS_DESCRIPTION : `${THREAD_TOOLS_DESCRIPTION} ${clause}`;
-      return [new McpSchema.Tool({ ...entry.tool, description })];
+      return [new McpSchema.Tool({ ...entry.tool, name: THREAD_TOOLS_NAME, description })];
     }),
+    // The calling client is in the request; reading it optionally keeps it out of the layer.
+    call: (_name: string, args: Readonly<Record<string, unknown>>) =>
+      Effect.serviceOption(McpSchema.McpServerClient).pipe(
+        Effect.flatMap((client) =>
+          Option.isNone(client)
+            ? Effect.fail(new McpSchema.InternalError({ message: "No MCP client for this call." }))
+            : callRegistered(args).pipe(
+                Effect.provideService(McpSchema.McpServerClient, client.value),
+                Effect.mapError((error) =>
+                  isInvalidParams(error) || isInternalError(error)
+                    ? error
+                    : new McpSchema.InternalError({ message: error.message }),
+                ),
+              ),
+        ),
+      ),
   };
 });
 

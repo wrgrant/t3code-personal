@@ -76,7 +76,7 @@
       "why": "Exports authenticateRawRouteWithScope so every /api/personal route reuses upstream's cookie, bearer and DPoP auth instead of copying it."
     },
     "apps/server/src/mcp/McpHttpServer.ts": {
-      "lines": 30,
+      "lines": 32,
       "feature": ["workItems", "threadTools"],
       "why": "The agent MCP server is assembled here; the fork's toolkits register beside layerTools so upstream's context budget still measures only upstream's tools, and thread_tools' per-session listing (a tool source plus a list-only visibility on its registration) sits here because no-raw-mcp-registration allows Effect's McpServer only in this file."
     },

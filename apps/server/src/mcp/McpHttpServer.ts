@@ -1688,7 +1688,7 @@ export const layerTools = Layer.mergeAll(
   layerDeviceToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
-  // Listed per session by the source below; the registered tool still takes every call.
+  // thread_tools is listed per session by the source below and runs the hidden registered tool.
   toolkitRegistration(PersonalThreadTools.ThreadToolsToolkit, PersonalThreadTools.handlers).pipe(
     Layer.provide(
       McpServer.visibility(({ method }) => Effect.succeed(method !== "tools/list")).layer,
@@ -1697,11 +1697,13 @@ export const layerTools = Layer.mergeAll(
   Layer.unwrap(
     Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
-      const listing = yield* PersonalThreadTools.makeListing(() => server.tools);
-      return McpServer.toolSource({
-        ...listing,
-        call: () => Effect.fail(new Cause.NoSuchElementError()),
-      });
+      return McpServer.toolSource(
+        yield* PersonalThreadTools.makeListing(
+          () => server.tools,
+          (args) =>
+            server.callTool({ name: PersonalThreadTools.THREAD_TOOLS_CALL_NAME, arguments: args }),
+        ),
+      );
     }),
   ).pipe(Layer.provide(McpServer.McpServer.layer)),
   PersonalThreadTools.layer,
