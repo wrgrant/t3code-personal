@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import { dispatchFailure, newCommandId, readThread } from "../../mcp/threadAccess.ts";
+import { resolveCardAttachment } from "./resolveCardAttachment.ts";
 import * as Rules from "./rules.ts";
 import { decisionOpenPayload, fitDecisionInput } from "./schemas.ts";
 import { WorkItemsToolkit } from "./tools.ts";
@@ -69,12 +70,19 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
           }
         }
         const { threads, projection } = yield* readThread();
+        const attachment =
+          input.attachment === undefined
+            ? undefined
+            : yield* resolveCardAttachment(projection.thread.id, input.attachment);
         const result = yield* threads
           .dispatch({
             type: "extension.dispatch",
             commandId: yield* newCommandId(),
             threadId: projection.thread.id,
-            payload: decisionOpenPayload(fitDecisionInput(input)),
+            payload: decisionOpenPayload({
+              ...fitDecisionInput(input),
+              ...(attachment === undefined ? {} : { attachment }),
+            }),
           })
           .pipe(Effect.mapError(dispatchFailure));
         return { sequence: result.sequence };

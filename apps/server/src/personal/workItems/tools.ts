@@ -1,9 +1,12 @@
 import { NonNegativeInt, OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
+import * as ServerConfig from "../../config.ts";
+import * as HtmlRender from "../../htmlRender/HtmlRender.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { WorkItemDecisionToolInput } from "./schemas.ts";
 import { WORK_ITEM_STATUSES } from "./WorkItemStore.ts";
@@ -108,9 +111,15 @@ const ItemListTool = thread(
 // Not marked always-loaded: the agent reaches for it only when an item needs William's call.
 const RequestDecisionTool = Tool.make("t3_request_decision", {
   ...shared,
-  dependencies: [...shared.dependencies, SecureRandom.SecureRandom],
+  dependencies: [
+    ...shared.dependencies,
+    SecureRandom.SecureRandom,
+    ServerConfig.ServerConfig,
+    FileSystem.FileSystem,
+    HtmlRender.HtmlRender,
+  ],
   description:
-    "Ask the user to decide a work item in this thread. The card stays open while turns continue. An item has one card: asking again at the same item revision amends the open card in place (new text, no second notification); asking after the item changed replaces it with a new card. Give the question, your recommendation, up to 6 optional choices, and an optional `expiresAt` when the question stops mattering (the card then withdraws itself and you wake to re-ask or decide without it). The card fits longer text rather than failing: the question to 1000 characters, the recommendation to 2000, a choice's label to 80 (a cut label's full text moves into its description) and its description to 400, each ending in \"…\" when cut; choices past the sixth are listed in the recommendation. The user's answer returns as a queued follow-up and closes that revision of the item. If the item changed after the card was raised, the answer still arrives, says so, and leaves the item's status to you. Use t3_withdraw_decision when the question no longer needs asking.",
+    "Ask the user to decide a work item in this thread. The card stays open while turns continue. An item has one card: asking again at the same item revision amends the open card in place (new text, no second notification); asking after the item changed replaces it with a new card. Give the question, your recommendation, up to 6 optional choices, and an optional `expiresAt` when the question stops mattering (the card then withdraws itself and you wake to re-ask or decide without it). The card fits longer text rather than failing: the question to 1000 characters, the recommendation to 2000, a choice's label to 80 (a cut label's full text moves into its description) and its description to 400, each ending in \"…\" when cut; choices past the sixth are listed in the recommendation. The user's answer returns as a queued follow-up and closes that revision of the item. If the item changed after the card was raised, the answer still arrives, says so, and leaves the item's status to you. Use t3_withdraw_decision when the question no longer needs asking. Put the thing being decided in the card with `attachment`, never only earlier in the thread, which the user may not find: the post text verbatim as `text`, a chart or mockup as `page` (an html_render attachmentId or an .html path), a screenshot or graph as `image`, and pages the user needs to act on or check as `open` links.",
   parameters: WorkItemDecisionToolInput,
   success: Schema.Struct({ sequence: NonNegativeInt }),
 }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);

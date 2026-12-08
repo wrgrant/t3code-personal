@@ -54,6 +54,7 @@ import * as SourceControlProviderRegistry from "../../sourceControl/SourceContro
 import * as VcsDriverRegistry from "../../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import * as WorkItemHooks from "./orchestratorHooks.ts";
+import { attachmentFallback } from "./cardAttachments.ts";
 import * as Rules from "./rules.ts";
 import {
   decisionOpenPayload,
@@ -810,6 +811,48 @@ it.effect("records each card's lifecycle: amended, superseded, answered", () => 
         (message) => message.id === `async-answer:${second}`,
       );
       assert.equal(reply?.text, "Matte");
+    }),
+  );
+});
+
+it.effect("carries a card's attachment in its record and, as markdown, in its question", () => {
+  const threadId = ThreadId.make("larch-attachment");
+  return withThread(threadId, (store) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const item = store.add({ ownerThreadId: threadId, requester: "william", title: "Post" }, 1);
+      const requestId = `decision:${item.id}:${item.revision}`;
+      const attachment = {
+        title: "Draft",
+        text: "Exact words,\n  kept as written.",
+        open: [{ target: "https://example.com/dns", label: "DNS records" }],
+      };
+      const ask = openCard(threadId, item.ref, "attach");
+      yield* orchestrator.dispatch({
+        ...ask,
+        payload: decisionOpenPayload({
+          item: item.ref,
+          question: "Post this?",
+          recommendation: "Yes.",
+          attachment,
+        }),
+      });
+      const question = () =>
+        orchestrator.getThreadProjection(threadId).pipe(
+          Effect.map((projection) => {
+            const card = projection.turnItems.find(
+              (turnItem) => turnItem.id === `turn-item:${requestId}`,
+            );
+            return card?.type === "user_input_request" ? card.questions[0]?.question : undefined;
+          }),
+        );
+      assert.equal(yield* question(), `Post this?\n\nYes.${attachmentFallback(attachment)}`);
+      assert.deepEqual(store.card(requestId)?.attachment, attachment);
+
+      // Amending the card replaces it whole: without an attachment, it has none.
+      yield* orchestrator.dispatch(openCard(threadId, item.ref, "attach-2", "Post this now?"));
+      assert.equal(yield* question(), "Post this now?\n\nMatte matches the trim.");
+      assert.isUndefined(store.card(requestId)?.attachment);
     }),
   );
 });

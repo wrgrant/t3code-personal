@@ -11,7 +11,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { msg, useGT } from "gt-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
 import ChatMarkdown from "~/components/ChatMarkdown";
 import { ComposerBanner } from "~/components/chat/ComposerBanner";
@@ -19,11 +19,14 @@ import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { m } from "~/i18n/messages";
 import { useQuietThreadProjection } from "~/state/entities";
+import { useEnvironmentHttpBaseUrl } from "~/state/environments";
 import { useEnvironmentScope } from "~/state/session";
 import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
-import { isDecisionCard } from "./decisionCards";
+import { useCardAttachment } from "./CardAttachment";
+import { isDecisionCard, withoutAttachmentCopy } from "./decisionCards";
+import { type CardAttachment, fetchDecisionAttachment } from "./workItemsClient";
 
 type AtomResult = AtomCommandResult<unknown, unknown>;
 
@@ -80,11 +83,22 @@ function DecisionCard({
   const question = prompt.questions[0];
   const { environmentId, threadId } = threadRef;
   const { requestId } = prompt;
+  const loaded = useDecisionAttachment(threadRef, requestId, question?.question);
+  const attachment = useCardAttachment(loaded?.attachment, threadRef);
   if (question === undefined) return null;
   return (
     <DecisionCardView
       header={question.header}
-      body={<ChatMarkdown text={question.question} cwd={cwd} threadRef={threadRef} lineBreaks />}
+      body={
+        <ChatMarkdown
+          text={withoutAttachmentCopy(question.question, loaded?.fallback)}
+          cwd={cwd}
+          threadRef={threadRef}
+          lineBreaks
+        />
+      }
+      attachment={attachment.body}
+      actions={attachment.actions}
       options={question.options}
       canOperate={canOperate}
       onSend={async (text) =>
@@ -104,6 +118,39 @@ function DecisionCard({
       }
     />
   );
+}
+
+/**
+ * The card's attachment from the fork route, fetched again when the question text changes (an
+ * amendment). Until it arrives, or from a server without the route, the card shows the question
+ * text whole, attachment copy included.
+ */
+function useDecisionAttachment(
+  threadRef: ScopedThreadRef,
+  requestId: string,
+  questionText: string | undefined,
+) {
+  const httpBaseUrl = useEnvironmentHttpBaseUrl(threadRef.environmentId);
+  const environmentId = httpBaseUrl === null ? null : threadRef.environmentId;
+  const [loaded, setLoaded] = useState<
+    { key: string; attachment: CardAttachment | null; fallback: string } | undefined
+  >(undefined);
+  const key = `${requestId}\n${questionText ?? ""}`;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads the fork-only decision-attachment route, which has no push channel, once per card text
+  useEffect(() => {
+    if (environmentId === null || questionText === undefined) return;
+    let cancelled = false;
+    fetchDecisionAttachment(environmentId, requestId).then(
+      (result) => {
+        if (!cancelled) setLoaded({ key, ...result });
+      },
+      () => undefined,
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [environmentId, requestId, questionText, key]);
+  return loaded?.key === key ? loaded : undefined;
 }
 
 export interface DecisionOption {
@@ -129,6 +176,8 @@ const isWithdrawn = (failure: Failure | undefined) => failure?.message.includes(
 export function DecisionCardView({
   header,
   body,
+  attachment,
+  actions,
   options,
   canOperate,
   onSend,
@@ -136,6 +185,10 @@ export function DecisionCardView({
 }: {
   header: string;
   body: ReactNode;
+  /** The thing being decided, below the question and its options (`CardAttachmentView`). */
+  attachment?: ReactNode;
+  /** Open buttons beside the card's title. */
+  actions?: ReactNode;
   options: ReadonlyArray<DecisionOption>;
   canOperate: boolean;
   onSend: (text: string) => Promise<string | undefined>;
@@ -190,6 +243,7 @@ export function DecisionCardView({
           <span className="text-muted-foreground">{header}</span>
         </ComposerBanner.Content>
         <ComposerBanner.Actions>
+          {actions}
           <ComposerBanner.Dismiss
             aria-label={gt`Dismiss question without answering`}
             disabled={disabled}
@@ -255,6 +309,7 @@ export function DecisionCardView({
           )}
         </ComposerBanner.Body>
       </ComposerBanner.Scroll>
+      {attachment && <div className="px-3 pb-2">{attachment}</div>}
     </ComposerBanner.Root>
   );
 }

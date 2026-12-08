@@ -1,17 +1,22 @@
 import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import { authenticateRawRouteWithScope } from "../../http.ts";
 import { ScheduledTaskService } from "../../scheduledTasks/ScheduledTaskService.ts";
+import { attachmentFallback } from "./cardAttachments.ts";
 import * as WorkItemEvents from "./events.ts";
 import * as NextWake from "./nextWake.ts";
 import * as Rules from "./rules.ts";
+import { CardAttachment } from "./schemas.ts";
 import * as WorkItems from "./WorkItems.ts";
 
 /** The strip above the composer reads and closes items here; agents use the MCP tools. */
 const WORK_ITEMS_ROUTE = "/api/personal/work-items";
+const DECISION_ATTACHMENT_ROUTE = `${WORK_ITEMS_ROUTE}/decision-attachment`;
 
 const NO_STORE = { "cache-control": "no-store" };
 const refusal = (status: number, error: string) =>
@@ -63,6 +68,29 @@ const listRoute = HttpRouter.add(
   }),
 );
 
+const decodeAttachment = Schema.decodeUnknownOption(CardAttachment);
+
+/**
+ * A decision card's attachment, for the web card to render inside itself, and the plain-markdown
+ * copy its question text ends with, which the card strips. `attachment: null` when it has none.
+ */
+const attachmentRoute = HttpRouter.add(
+  "GET",
+  DECISION_ATTACHMENT_ROUTE,
+  Effect.gen(function* () {
+    const admitted = yield* admit(AuthOrchestrationReadScope);
+    const params = new URLSearchParams(admitted.url.split("?", 2)[1] ?? "");
+    const requestId = params.get("requestId");
+    if (!requestId) return refusal(400, "invalid_request");
+    const card = yield* WorkItems.decisionCard(requestId);
+    const attachment = Option.getOrUndefined(decodeAttachment(card?.attachment));
+    return HttpServerResponse.jsonUnsafe(
+      { attachment: attachment ?? null, fallback: attachmentFallback(attachment) },
+      { headers: NO_STORE },
+    );
+  }),
+);
+
 // A JSON body forces a CORS preflight, so another site cannot post here with the user's cookie.
 const updateRoute = HttpRouter.add(
   "POST",
@@ -90,4 +118,4 @@ const updateRoute = HttpRouter.add(
 );
 
 /** The routes, and the event watcher that keeps items current (`events.ts`). */
-export const layer = Layer.mergeAll(listRoute, updateRoute, WorkItemEvents.layer);
+export const layer = Layer.mergeAll(listRoute, updateRoute, attachmentRoute, WorkItemEvents.layer);
