@@ -17,15 +17,22 @@ import * as ServerConfig from "../../config.ts";
 import { authenticateRawRouteWithScope } from "../../http.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
+
+import { listAgentTools } from "../../mcp/resolveAgentTools.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { shellIsRunning } from "../settleWhenDone.ts";
+import * as SelfService from "./selfService.ts";
 import {
+  applySwitches,
   configureThreadToolsStore,
   defaultToolRows,
   followsDefault,
   type ManagedServer,
   readThreadToolsProfile,
   type RecentToolUse,
+  requestedSwitches,
+  serverLabel,
   serversUsedBy,
   withDefaultChanges,
   withKeptOn,
@@ -41,13 +48,23 @@ const NO_STORE = { "cache-control": "no-store" };
 const json = (body: unknown, status = 200) =>
   HttpServerResponse.jsonUnsafe(body, { status, headers: NO_STORE });
 
+/** Sets one idle thread's servers: `bin/t3-tools set-tools` and outside jobs call it. */
+const THREAD_ROUTE = "/api/personal/thread-tools/thread";
+
+const ThreadBody = Schema.Struct({
+  threadId: Schema.String,
+  on: Schema.optional(Schema.Array(Schema.String)),
+  off: Schema.optional(Schema.Array(Schema.String)),
+  set: Schema.optional(Schema.String),
+});
+
 const SaveBody = Schema.Struct({
   defaults: Schema.Record(Schema.String, Schema.Literals(["on", "off"])),
   /** Threads that keep each server switched off here, as their own "on" switch. */
   keepOn: Schema.optional(Schema.Array(Schema.String)),
 });
 
-export const layer = Layer.unwrap(
+const routes = Layer.unwrap(
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
     configureThreadToolsStore(config.stateDir);
@@ -55,18 +72,6 @@ export const layer = Layer.unwrap(
     const engine = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const settingsService = yield* ServerSettings.ServerSettingsService;
-
-    /** The servers T3's own settings define, which the defaults screen lists as T3's. */
-    const managedServers = settingsService.getSettings.pipe(
-      Effect.map((settings) =>
-        Object.entries(settings.mcpServers).map(([name, server]): ManagedServer => ({
-          name,
-          summary: mcpServerTransportSummary(server.transport),
-          enabled: server.enabled,
-        })),
-      ),
-      Effect.orElseSucceed((): ReadonlyArray<ManagedServer> => []),
-    );
 
     const readShell = (threadId: string) =>
       projections.getThreadShell(ThreadId.make(threadId)).pipe(Effect.orElseSucceed(() => null));
@@ -192,6 +197,75 @@ export const layer = Layer.unwrap(
       }),
     );
 
-    return Layer.mergeAll(getRoute, saveRoute);
+    /** Turns servers on or off for an idle thread, by id, name or set; refuses a working one. */
+    const setThreadTools = Effect.fnUntraced(function* (body: typeof ThreadBody.Type) {
+      const shell = yield* readShell(body.threadId);
+      if (shell === null || shell.deletedAt !== null)
+        return json({ error: "thread_not_found" }, 404);
+      if (shellIsRunning(shell)) {
+        return json({ error: "Thread is working; its tools can change once its turn ends." }, 409);
+      }
+      const settings = yield* settingsService.getSettings;
+      const list = (overrides: typeof shell.toolOverrides) =>
+        listAgentTools({ settings, projectId: shell.projectId, overrides, providers: [] })
+          .mcpServers;
+      const rows = list(shell.toolOverrides);
+      const servers = requestedSwitches(readThreadToolsProfile(), rows, {
+        set: body.set,
+        servers: Object.fromEntries([
+          ...(body.on ?? []).map((name) => [name, true] as const),
+          ...(body.off ?? []).map((name) => [name, false] as const),
+        ]),
+      });
+      if (typeof servers === "string") return json({ error: servers }, 400);
+      const toolOverrides = applySwitches(shell.toolOverrides, rows, servers, {});
+      if (!threadToolOverridesEqual(toolOverrides, shell.toolOverrides)) {
+        const now = yield* Clock.currentTimeMillis;
+        const result = yield* engine
+          .dispatch({
+            type: "thread.tool-overrides.set",
+            commandId: CommandId.make(`server:thread-tools-set:${body.threadId}:${now}`),
+            threadId: ThreadId.make(body.threadId),
+            toolOverrides,
+          })
+          .pipe(Effect.result);
+        if (result._tag === "Failure") return json({ error: "refused" }, 409);
+      }
+      const profile = readThreadToolsProfile();
+      return json({
+        threadId: body.threadId,
+        on: list(toolOverrides)
+          .filter((row) => row.enabled)
+          .map((row) => serverLabel(profile, row.name)),
+        toolOverrides,
+      });
+    });
+
+    const threadRoute = HttpRouter.add(
+      "POST",
+      THREAD_ROUTE,
+      Effect.gen(function* () {
+        yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        if (!request.headers["content-type"]?.startsWith("application/json")) {
+          return json({ error: "json_required" }, 415);
+        }
+        const body = yield* request.json.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(ThreadBody)),
+          Effect.option,
+        );
+        if (body._tag === "None") return json({ error: "bad_request" }, 400);
+        return yield* setThreadTools(body.value).pipe(
+          Effect.catchCause(() => Effect.succeed(json({ error: "unavailable" }, 500))),
+        );
+      }),
+    );
+
+    return Layer.mergeAll(getRoute, saveRoute, threadRoute);
   }),
-).pipe(Layer.provide(ProjectionStore.layer));
+);
+
+/** The defaults screen's and outside jobs' routes, and the self-service follower. */
+export const layer = Layer.merge(routes, SelfService.layer).pipe(
+  Layer.provide(ProjectionStore.layer),
+);

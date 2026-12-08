@@ -65,6 +65,7 @@
         "scripts/verify-background-live.ts",
         // Fork-only: ea-jobs and the calendar sync run it with node.
         "src/personal/workItems/cli.ts",
+        "src/personal/threadTools/cli.ts",
         "src/provider/testFixtures/*.mjs",
         // graphqlgen reads its config.
         "graphql.config.ts",

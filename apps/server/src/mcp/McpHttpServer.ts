@@ -1688,7 +1688,22 @@ export const layerTools = Layer.mergeAll(
   layerDeviceToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
-  toolkitRegistration(PersonalThreadTools.ThreadToolsToolkit, PersonalThreadTools.handlers),
+  // Listed per session by the source below; the registered tool still takes every call.
+  toolkitRegistration(PersonalThreadTools.ThreadToolsToolkit, PersonalThreadTools.handlers).pipe(
+    Layer.provide(
+      McpServer.visibility(({ method }) => Effect.succeed(method !== "tools/list")).layer,
+    ),
+  ),
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const listing = yield* PersonalThreadTools.makeListing(() => server.tools);
+      return McpServer.toolSource({
+        ...listing,
+        call: () => Effect.fail(new Cause.NoSuchElementError()),
+      });
+    }),
+  ).pipe(Layer.provide(McpServer.McpServer.layer)),
   PersonalThreadTools.layer,
 );
 

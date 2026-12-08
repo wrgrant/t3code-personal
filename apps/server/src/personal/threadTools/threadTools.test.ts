@@ -9,6 +9,7 @@ import { agentTools, listAgentTools, resolveAgentTools } from "../../mcp/resolve
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { codexNativeBlockConfig, withClaudeNativeBlocks } from "./providerHooks.ts";
 import {
+  applySwitches,
   claudeInitServers,
   claudeToolPrefixName,
   configureThreadToolsStore,
@@ -29,7 +30,6 @@ import {
   withSizes,
   writeThreadToolsProfile,
 } from "./threadTools.ts";
-import { applySwitches } from "./toolkit.ts";
 
 const profile: ThreadToolsProfile = {
   defaults: { garage: "off" },

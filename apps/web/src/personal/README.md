@@ -304,57 +304,76 @@ Files: `apps/server/src/personal/workItems/`, `apps/web/src/personal/workItems/`
 
 ### `threadTools`
 
-Per-thread switches for the MCP servers a thread's agent gets, with per-server defaults and what
-each server costs a prompt.
+Per-thread switches for the MCP servers a provider loads itself (Claude's config, claude.ai
+connectors, `--chrome`; Codex's stdio servers), with per-server defaults, named tool sets, launch
+switches for new threads, and agents turning their own tools on mid-turn.
 
 A thread's switches ride in upstream's `toolOverrides.mcpServers` as `<id>` or `<id>/<tool>`, so
 they persist, sync and restart sessions like T3's own server switches.
-`<state>/personal/thread-tools.json` holds per-server defaults (`"off"` = opt-in), the servers each
-provider reported, and each server's size. A default covers every server: the ones a provider
-loads itself (Claude's config, claude.ai connectors, `--chrome`; Codex's stdio servers) and the
-ones T3's settings define, such as fusion. A T3-managed server defaulted off is left out of the
-session and listed as off, with T3 and its URL as its source. A default applies to every thread
-without its own switch, running ones included, on their next turn.
+`<state>/personal/thread-tools.json` holds per-server defaults (`"off"` = opt-in), the servers
+each provider reported, named sets (`"sets": {"email": ["claude_ai_gmail", …]}`) and the servers a
+scheduled task's new thread starts with (`"scheduled": {"<taskId>": "email"}`, a set name or a
+list). William sets the defaults on the "Default tools…" screen, which reads and writes them
+through `/api/personal/thread-tools/defaults` (`threadTools/http.ts`) on the open thread's
+environment, or on the first connected fork server when no thread is open. A default applies to
+every thread without its own switch, running ones included, on their next turn. Before saving an
+"off", the screen lists the open, unsettled threads following the default whose newest 400 turn
+items called that server (`dynamic_tool` items named `mcp__<server>__…` or `<codexName>.…`); "Keep
+it on for these" gives each idle one its own "on" switch first. A working thread is skipped, since
+changing its switches would end its turn.
 
-The composer's Thread tools menu shows each server by a readable name ("Gmail" for
-`claude_ai_gmail`), its source as dim metadata, its size on a shared scale ("+28.6k" while off:
-what turning it on adds), and its switch in one column; long text truncates with the full text on
-hover. Its header totals the tokens of the servers on for the thread, T3's own included, as one
-thin bar split by server, and counts the ones whose size is unknown. While the thread works the
-switches grey out under "Locked while this thread works", since changing them would end its turn.
+The agent tool `thread_tools` reads and sets all of it. With no arguments it is the catalogue:
+every server with its readable name, on/off, and source (`thread` switch or `default`), plus the
+sets. Servers are named by id, readable name or a unique part ("gmail", "calendar"); `set` turns
+a set on and `defineSet` saves one. Its listed description ends with what is off in that thread
+("Off in this thread: Gmail, Google Calendar, … (+N more)."): `McpHttpServer` registers a tool
+source built by `makeListing` (`toolkit.ts`) that lists `thread_tools` per session, and a
+list-only visibility hides the registered copy, which still takes every call. Both sit in
+`McpHttpServer` because only that file may use Effect's `McpServer`. Switches change only with a session restart, which lists tools again, so
+the line is always current and costs nothing per turn.
 
-Sizes are Claude's own counts. When a Claude session's init frame shows a server with no size, or
-one whose tool count changed, the init hook asks the live query for `getContextUsage({ detail:
-"full" })` in the background (at most once a minute) and stores each server's tokens: every tool
-definition plus its instructions, and the part Claude puts in the prompt up front (it defers the
-rest behind tool search). A server no Claude session has had on shows "unknown until first use";
-Codex-only servers stay unknown until Codex reports sizes too.
+An agent turning on its own thread's tools while its turn runs gets a pending change
+(`selfService.ts`, kept in `<state>/personal/thread-tools-pending.json` across restarts) and the
+reply "Turned on for this thread from your next turn: Gmail. Finish this turn; a follow-up turn
+starts automatically with it loaded." When the turn ends (`run.updated` to a terminal status), the
+switches apply, the session restarts as upstream does on a `toolOverrides` change, and a queued
+follow-up "Tools now on: Gmail. Continue where you left off." starts the next turn. It carries a
+system notification, so the thread shows it as the quiet row "🔧 Gmail turned on by the agent". A
+thread still busy at turn end (a queued message started first) keeps the change for its next turn
+end. Changing another thread while it works is refused. A worker gets its caller's switches at
+`t3_thread_launch`; to give it others, launch it without a message, set its tools, then send the
+task.
 
-William sets the defaults on Settings › Personal (see `personalSettings`), which reads and writes
-them through `/api/personal/thread-tools/defaults` (`threadTools/http.ts`) on the first connected
-fork server. Before saving an "off", the page lists the open, unsettled threads following the
-default whose newest 400 turn items called that server (`dynamic_tool` items named
-`mcp__<server>__…` or `<codexName>.…`); "Keep it on for these" gives each idle one its own "on"
-switch first. A working thread is skipped, since changing its switches would end its turn. The
-agent tool `thread_tools` sets the same defaults.
+Fresh threads outside an agent: a scheduled task's launch takes the switches `scheduled` maps to
+its id. Code outside T3 uses `bin/t3-tools`: `overrides --set email --on slack` prints the
+`toolOverrides` for its own `thread.create`; `set-tools --thread <id> --on gmail --set email
+--token-file <path>` sets an idle thread's switches through `POST /api/personal/thread-tools/thread`
+(operate scope); `sets`, `define-set` and `servers` read and edit the file.
 
 - **Hooks:** web: `chat/ComposerControlsBar.tsx` mounts `ThreadToolsMenu` beside the model
-  picker; the palette's "Thread tools…" submenu and "Default tools…" item (which opens Settings ›
-  Personal) come through `CommandPalette.tsx`. Server: `server.ts` adds `ThreadToolsHttp.layer`;
-  `mcp/resolveAgentTools.ts` calls `withThreadNativeBlocks` (blocks, and T3-managed servers
-  defaulted off dropped) and `withNativeServerRows`; `mcp/McpHttpServer.ts` registers the
-  `thread_tools` tool and the store; `provider/agentContextBudget.json` counts the extra tool.
-- **Why there:** a thread's server list is resolved in one place, so the blocks and defaults apply
-  where it is built; the composer bar is the only control row beside the composer.
-- **Core edits:** `ClaudeAdapterV2.ts` (`withClaudeNativeBlocks` deny rules; `recordClaudeInit`,
-  which also starts the size count; the query session's optional `contextUsage`, which wraps the
-  SDK's `getContextUsage`) and `CodexAdapterV2.ts` (`codexNativeBlockConfig`), one call each into
-  `personal/threadTools/providerHooks.ts`: each provider's own server list, session config and
-  live query exist only inside its adapter. `packages/provider-core/src/server/mcpSession.ts` adds
-  the optional `nativeBlocks` field to `McpProviderSessionTools`, the one value the server hands
-  each adapter.
+  picker; the palette's "Thread tools…" submenu and "Default tools…" item come through
+  `CommandPalette.tsx`; `PersonalHost` mounts the defaults screen. Server: `server.ts` adds
+  `ThreadToolsHttp.layer` (routes and the self-service follower); `mcp/resolveAgentTools.ts` calls
+  `withThreadNativeBlocks` and `withNativeServerRows`; `mcp/McpHttpServer.ts` registers the
+  `thread_tools` tool with its list-only visibility, the per-session listing source and the
+  store;
+  `scheduledTasks/ScheduledTaskService.ts` spreads `scheduledTaskToolOverrides(task id)` into a
+  task's thread launch; `provider/agentContextBudget.json` counts the extra tool.
+- **Why there:** a thread's server list is resolved in one place, so the blocks apply where it is
+  built; the composer bar is the only control row beside the composer; a scheduled task's thread
+  is launched only in `ScheduledTaskService`, and switches given at `thread.create` are in place
+  before the first turn.
+- **Core edits:** `ClaudeAdapterV2.ts` (`withClaudeNativeBlocks` deny rules, `recordClaudeInit`)
+  and `CodexAdapterV2.ts` (`codexNativeBlockConfig`), one call each into
+  `personal/threadTools/providerHooks.ts`: each provider's own server list and session config
+  exist only inside its adapter. `packages/provider-core/src/server/mcpSession.ts` adds the
+  optional `nativeBlocks` field to `McpProviderSessionTools`, the one value the server hands each
+  adapter.
+- **Tests:** `threadTools.test.ts` (blocks, listing, defaults), `selfService.test.ts` (the off
+  clause and its cap, names and sets, scheduled launch switches, pending-then-apply with the
+  follow-up and its row, another working thread refused).
 
-Files: `apps/server/src/personal/threadTools/`, `apps/web/src/personal/threadTools/`, `apps/web/src/components/chat/ComposerControlsBar.tsx`, `apps/web/src/components/CommandPalette.tsx`, `apps/server/src/server.ts`, `apps/server/src/mcp/resolveAgentTools.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/provider/agentContextBudget.json`, `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`, `packages/provider-core/src/server/mcpSession.ts`
+Files: `apps/server/src/personal/threadTools/`, `apps/web/src/personal/threadTools/`, `bin/t3-tools`, `apps/web/src/components/chat/ComposerControlsBar.tsx`, `apps/web/src/components/CommandPalette.tsx`, `apps/server/src/server.ts`, `apps/server/src/mcp/resolveAgentTools.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/scheduledTasks/ScheduledTaskService.ts`, `apps/server/src/provider/agentContextBudget.json`, `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`, `packages/provider-core/src/server/mcpSession.ts`
 
 ### `personalSettings`
 

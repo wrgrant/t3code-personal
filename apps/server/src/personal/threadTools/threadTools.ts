@@ -33,8 +33,10 @@ export interface ThreadToolsProfile {
   /** Per-server default; `"off"` keeps a server off until a thread turns it on. */
   readonly defaults: Readonly<Record<string, "on" | "off">>;
   readonly seen: Readonly<Record<string, SeenServer>>;
-  /** Per server id, T3's own and T3-managed servers included. */
-  readonly sizes?: Readonly<Record<string, ServerSize>>;
+  /** Named sets of servers to turn on together: `"email": ["claude_ai_gmail", …]`. */
+  readonly sets?: Readonly<Record<string, ReadonlyArray<string>>>;
+  /** Servers a scheduled task's new thread starts with, by task id: a set name or server list. */
+  readonly scheduled?: Readonly<Record<string, string | ReadonlyArray<string>>>;
 }
 
 /** What a session needs to hide the provider's own servers and tools. */
@@ -289,6 +291,168 @@ export function withDefaultChanges(
   return { ...profile, defaults };
 }
 
+/** The thread's switches with the requested changes; a switch equal to the default is dropped. */
+export function applySwitches(
+  overrides: ThreadToolOverrides | undefined,
+  rows: ReadonlyArray<{ readonly name: string; readonly settingsEnabled: boolean }>,
+  servers: Readonly<Record<string, boolean | null>>,
+  tools: Readonly<Record<string, boolean | null>>,
+): ThreadToolOverrides {
+  const next: Record<string, boolean> = { ...overrides?.mcpServers };
+  const defaults = new Map(rows.map((row) => [row.name, row.settingsEnabled]));
+  for (const [name, on] of Object.entries(servers)) {
+    // T3's own server is on by default and not listed.
+    const fallback = defaults.get(name) ?? true;
+    if (on === null || on === fallback) delete next[name];
+    else next[name] = on;
+  }
+  for (const [key, on] of Object.entries(tools)) {
+    if (on === null || on) delete next[key];
+    else next[key] = false;
+  }
+  const { mcpServers: _servers, ...rest } = overrides ?? {};
+  return Object.keys(next).length === 0 ? rest : { ...rest, mcpServers: next };
+}
+
+// ── Names, sets and launch switches ─────────────────────────────────
+
+/** A server's readable name: "claude_ai_gmail" reads "Gmail", T3's own read "T3 Code". */
+export function serverLabel(profile: ThreadToolsProfile, id: string): string {
+  const names = profile.seen[id]?.names ?? {};
+  return T3_LABELS[id] ?? readableServerName(names.claude ?? names.codex ?? id);
+}
+
+/**
+ * Server ids for names as people and agents write them: an id, a provider's name, a readable
+ * name, or a unique part of one ("gmail", "calendar"). Unmatched names come back in `unknown`.
+ */
+export function resolveServerNames(
+  profile: ThreadToolsProfile,
+  names: ReadonlyArray<string>,
+  extraIds: ReadonlyArray<string> = [],
+): { readonly ids: ReadonlyArray<string>; readonly unknown: ReadonlyArray<string> } {
+  const known = [
+    ...new Set([
+      ...T3_SERVERS,
+      ...Object.keys(profile.seen),
+      ...Object.keys(profile.defaults),
+      ...extraIds,
+    ]),
+  ];
+  const keys = (id: string) => {
+    const names = profile.seen[id]?.names ?? {};
+    return [id, serverLabel(profile, id), names.claude, names.codex].flatMap((name) =>
+      name === undefined ? [] : [name.toLowerCase(), serverId(name)],
+    );
+  };
+  const ids: Array<string> = [];
+  const unknown: Array<string> = [];
+  for (const raw of names) {
+    const name = raw.trim().toLowerCase();
+    if (name.length === 0) continue;
+    const exact = known.find((id) => keys(id).includes(name) || keys(id).includes(serverId(name)));
+    const partial = known.filter((id) => serverLabel(profile, id).toLowerCase().includes(name));
+    const match = exact ?? (partial.length === 1 ? partial[0] : undefined);
+    if (match === undefined) unknown.push(raw);
+    else if (!ids.includes(match)) ids.push(match);
+  }
+  return { ids, unknown };
+}
+
+/** The servers a named set holds, or undefined for an unknown set. */
+export function setServers(
+  profile: ThreadToolsProfile,
+  name: string,
+): ReadonlyArray<string> | undefined {
+  return profile.sets?.[name.trim().toLowerCase()];
+}
+
+/** The profile with a set defined, replaced, or (servers `null`) removed. */
+export function withSet(
+  profile: ThreadToolsProfile,
+  name: string,
+  servers: ReadonlyArray<string> | null,
+): ThreadToolsProfile {
+  const sets: Record<string, ReadonlyArray<string>> = { ...profile.sets };
+  const key = name.trim().toLowerCase();
+  if (servers === null || servers.length === 0) delete sets[key];
+  else sets[key] = [...new Set(servers)];
+  return { ...profile, sets };
+}
+
+/** Switches that turn these servers on for a new thread: `toolOverrides` for `thread.create`. */
+export function launchOverrides(ids: ReadonlyArray<string>): ThreadToolOverrides | undefined {
+  return ids.length === 0
+    ? undefined
+    : { mcpServers: Object.fromEntries(ids.map((id) => [id, true])) };
+}
+
+/** Servers named by a set name or a list, through the profile's sets. */
+export function serversFor(
+  profile: ThreadToolsProfile,
+  spec: string | ReadonlyArray<string>,
+): ReadonlyArray<string> {
+  if (typeof spec === "string") return setServers(profile, spec) ?? [];
+  return spec.flatMap((entry) => setServers(profile, entry) ?? [entry]);
+}
+
+/**
+ * For the scheduled-task launch: `{ toolOverrides }` with the servers `thread-tools.json` maps to
+ * this task id under `scheduled`, or `{}`. Read at launch, so editing the file needs no restart.
+ */
+export function scheduledTaskToolOverrides(taskId: string): {
+  readonly toolOverrides?: ThreadToolOverrides;
+} {
+  const profile = readThreadToolsProfile();
+  const spec = profile.scheduled?.[taskId];
+  if (spec === undefined) return {};
+  const overrides = launchOverrides(serversFor(profile, spec));
+  return overrides === undefined ? {} : { toolOverrides: overrides };
+}
+
+/**
+ * The server switches a call asks for, by id: names resolved ("gmail" is `claude_ai_gmail`), a
+ * set's servers turned on. A string is the refusal.
+ */
+export function requestedSwitches(
+  profile: ThreadToolsProfile,
+  rows: ReadonlyArray<{ readonly name: string }>,
+  input: {
+    readonly servers?: Readonly<Record<string, boolean | null>> | undefined;
+    readonly set?: string | undefined;
+  },
+): Record<string, boolean | null> | string {
+  const result: Record<string, boolean | null> = {};
+  const extra = rows.map((row) => row.name);
+  if (input.set !== undefined) {
+    const ids = setServers(profile, input.set);
+    if (ids === undefined) {
+      const known = Object.keys(profile.sets ?? {});
+      return `No tool set "${input.set}". Sets: ${known.length === 0 ? "none yet (defineSet makes one)" : known.join(", ")}.`;
+    }
+    for (const id of ids) result[id] = true;
+  }
+  for (const [name, on] of Object.entries(input.servers ?? {})) {
+    const { ids, unknown } = resolveServerNames(profile, [name], extra);
+    if (unknown.length > 0) {
+      return `Unknown server "${name}". Call thread_tools with no arguments for the catalogue.`;
+    }
+    for (const id of ids) result[id] = on;
+  }
+  return result;
+}
+
+const OFF_SHOWN = 8;
+
+/** `Off in this thread: Gmail, Slack (+3 more).`, or "" when nothing is off. */
+export function offInThreadClause(labels: ReadonlyArray<string>): string {
+  if (labels.length === 0) return "";
+  const sorted = [...labels].toSorted((left, right) => left.localeCompare(right));
+  const shown = sorted.slice(0, OFF_SHOWN).join(", ");
+  const more = sorted.length > OFF_SHOWN ? ` (+${sorted.length - OFF_SHOWN} more)` : "";
+  return `Off in this thread: ${shown}${more}.`;
+}
+
 /** The tool-name prefixes a server's calls carry in turn items, from each provider's name. */
 export function serverToolPrefixes(profile: ThreadToolsProfile, id: string): ReadonlyArray<string> {
   const names = profile.seen[id]?.names ?? {};
@@ -456,14 +620,23 @@ export function configureThreadToolsStore(stateDir: string | undefined): void {
 function decodeProfile(text: string): ThreadToolsProfile {
   const raw: unknown = JSON.parse(text);
   if (raw === null || typeof raw !== "object") return EMPTY_PROFILE;
-  const defaults = Reflect.get(raw, "defaults");
-  const seen = Reflect.get(raw, "seen");
-  const sizes = Reflect.get(raw, "sizes");
-  return {
-    defaults: defaults !== null && typeof defaults === "object" ? defaults : {},
-    seen: seen !== null && typeof seen === "object" ? seen : {},
-    ...(sizes !== null && typeof sizes === "object" ? { sizes } : {}),
+  const field = (name: string) => {
+    const value: unknown = Reflect.get(raw, name);
+    return value !== null && typeof value === "object" && !Array.isArray(value) ? value : undefined;
   };
+  const sets = field("sets");
+  const scheduled = field("scheduled");
+  return {
+    defaults: field("defaults") ?? {},
+    seen: field("seen") ?? {},
+    ...(sets === undefined ? {} : { sets }),
+    ...(scheduled === undefined ? {} : { scheduled }),
+  } as ThreadToolsProfile;
+}
+
+/** A file beside the profile, in `<state>/personal/`; undefined until the store is configured. */
+export function personalStateFile(name: string): string | undefined {
+  return profilePath === undefined ? undefined : NodePath.join(NodePath.dirname(profilePath), name);
 }
 
 export function readThreadToolsProfile(): ThreadToolsProfile {

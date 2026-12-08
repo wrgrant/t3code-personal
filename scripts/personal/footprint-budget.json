@@ -1,6 +1,6 @@
 {
   "about": "Upstream footprint budget for the fork. files: per upstream file, the changed-line allowance (added + deleted vs the merge base with origin/main), the README feature it serves, and why the hook sits in that file. core: paths where every entry must give a reason. forbidden: paths the fork never edits. See Maintenance budget in apps/web/src/personal/README.md.",
-  "forkOnly": ["bin/t3-items"],
+  "forkOnly": ["bin/t3-items", "bin/t3-tools"],
   "forbidden": ["apps/web/src/i18n/translations/*.json"],
   "core": [
     "packages/contracts/**",
@@ -76,9 +76,9 @@
       "why": "Exports authenticateRawRouteWithScope so every /api/personal route reuses upstream's cookie, bearer and DPoP auth instead of copying it."
     },
     "apps/server/src/mcp/McpHttpServer.ts": {
-      "lines": 15,
+      "lines": 30,
       "feature": ["workItems", "threadTools"],
-      "why": "The agent MCP server is assembled here; the fork's toolkits register beside layerTools so upstream's context budget still measures only upstream's tools."
+      "why": "The agent MCP server is assembled here; the fork's toolkits register beside layerTools so upstream's context budget still measures only upstream's tools, and thread_tools' per-session listing (a tool source plus a list-only visibility on its registration) sits here because no-raw-mcp-registration allows Effect's McpServer only in this file."
     },
     "apps/server/src/mcp/resolveAgentTools.ts": {
       "lines": 8,
@@ -138,7 +138,7 @@
     "apps/server/src/provider/agentContextBudget.json": {
       "lines": 2,
       "feature": "threadTools",
-      "why": "Upstream budgets the agent tool context; the thread_tools tool has to be counted or the budget test fails."
+      "why": "Upstream budgets the agent tool context; the thread_tools tool (with sets and self-service) has to be counted or the budget test fails."
     },
     "apps/server/src/relay/AgentAwarenessRelay.ts": {
       "lines": 2,
@@ -269,9 +269,9 @@
       "why": "Upstream's shared web test fixture; the quiet sidebar's tests need settled, pending and unvisited threads from it."
     },
     "knip.jsonc": {
-      "lines": 3,
+      "lines": 4,
       "feature": "maintenance",
-      "why": "Knip has no include file, so fork-only entry points (scripts/personal, the work-items CLI) are listed here or flagged unused."
+      "why": "Knip has no include file, so fork-only entry points (scripts/personal, the work-items and thread-tools CLIs) are listed here or flagged unused."
     },
     "packages/contracts/src/orchestrationV2.ts": {
       "lines": 7,
@@ -287,6 +287,11 @@
       "lines": 4,
       "feature": "messageSearch",
       "why": "Exports the shared personal module so web and server import one ranking."
+    },
+    "apps/server/src/scheduledTasks/ScheduledTaskService.ts": {
+      "lines": 2,
+      "feature": "threadTools",
+      "why": "A scheduled task's new thread is launched only here, so the switches thread-tools.json maps to the task id join that launch before its first turn starts."
     }
   }
 }

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Thread tools CLI for code outside T3 (ea-jobs): tool sets and launch switches. Usage: t3-tools --help
+here=$(dirname "$(realpath "$0")")
+exec node "$here/../apps/server/src/personal/threadTools/cli.ts" "$@"
