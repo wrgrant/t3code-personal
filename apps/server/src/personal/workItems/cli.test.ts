@@ -117,6 +117,31 @@ describe("work items CLI", () => {
       );
       assert.strictEqual(cli(db, "get", "W1", "--thread", uuid).json.ownerThreadId, foreman);
       assert.strictEqual(cli(db, "list", "--thread", uuid, "--all").json.items.length, 1);
+      const reported = cli(
+        db,
+        "next-wake",
+        "--thread",
+        uuid,
+        "--source",
+        "ea-jobs",
+        "--at",
+        "2026-12-08T10:12:00-08:00",
+      );
+      assert.strictEqual(reported.status, 0, JSON.stringify(reported.error));
+      assert.strictEqual(reported.json.threadId, foreman);
+      assert.strictEqual(
+        cli(
+          db,
+          "next-wake",
+          "--thread",
+          "deleted-thread",
+          "--source",
+          "x",
+          "--at",
+          "2030-01-01T00:00:00Z",
+        ).error.code,
+        "thread_not_found",
+      );
       const unknown = cli(db, "add", "--thread", "deleted-thread", "--title", "x");
       assert.strictEqual(unknown.status, 1);
       assert.strictEqual(unknown.error.code, "thread_not_found");
@@ -125,45 +150,92 @@ describe("work items CLI", () => {
     }
   });
 
-  it("withdraws an item's open card and lists open cards, for the server to take down", () => {
-    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "work-items-cli-cards-"));
+  it("next-wake records one wake per thread and source, replaces it, and clears it", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "work-items-cli-next-"));
     const db = NodePath.join(dir, "items.sqlite");
     try {
-      const item = cli(db, "add", "--thread", "david", "--title", "Venue", "--no-wake").json;
-      const none = cli(db, "withdraw", "W1", "--thread", "david");
-      assert.strictEqual(none.status, 0);
-      assert.deepStrictEqual(none.json, { withdrawn: false, message: "No open card for W1." });
-
-      const store = new WorkItemStore(db);
-      const requestId = `decision:${item.id}:0`;
-      store.raiseCard(
-        { requestId, itemId: item.id, threadId: "david", revision: 0, question: "Which venue?" },
-        1,
+      const first = cli(
+        db,
+        "next-wake",
+        "--thread",
+        "david",
+        "--source",
+        "ea-jobs",
+        "--at",
+        "2026-12-08T10:12:00-08:00",
+        "--label",
+        "heartbeat",
       );
-      const listed = cli(db, "decisions").json.cards;
-      assert.lengthOf(listed, 1);
-      assert.deepInclude(listed[0], {
-        item: "W1",
-        title: "Venue",
+      assert.strictEqual(first.status, 0, JSON.stringify(first.error));
+      assert.deepInclude(first.json, {
         threadId: "david",
-        question: "Which venue?",
-        raisedAt: "1970-01-01T00:00:00.001Z",
+        source: "ea-jobs",
+        at: "2026-12-08T18:12:00.000Z",
+        label: "heartbeat",
       });
-      assert.match(listed[0].age, /^\d+d$/u);
-      assert.lengthOf(cli(db, "decisions", "--thread", "someone-else").json.cards, 0);
+      cli(
+        db,
+        "next-wake",
+        "--thread",
+        "david",
+        "--source",
+        "ea-jobs",
+        "--at",
+        "2026-12-08T18:24:00Z",
+      );
+      cli(
+        db,
+        "next-wake",
+        "--thread",
+        "david",
+        "--source",
+        "calendar",
+        "--at",
+        "2026-12-08T20:00:00Z",
+      );
+      const store = new WorkItemStore(db);
+      try {
+        assert.deepStrictEqual(
+          store.reportedWakes("david").map((wake) => [wake.source, wake.at, wake.label]),
+          [
+            ["ea-jobs", Date.parse("2026-12-08T18:24:00Z"), null],
+            ["calendar", Date.parse("2026-12-08T20:00:00Z"), null],
+          ],
+        );
+      } finally {
+        store.close();
+      }
+      const cleared = cli(db, "next-wake", "--thread", "david", "--source", "ea-jobs", "--clear");
+      assert.deepStrictEqual(cleared.json, { threadId: "david", source: "ea-jobs", cleared: true });
+      assert.strictEqual(
+        cli(db, "next-wake", "--thread", "david", "--source", "ea-jobs", "--clear").json.cleared,
+        false,
+      );
 
-      const withdrawn = cli(db, "withdraw", "W1", "--thread", "david", "--reason", "booked");
-      assert.deepStrictEqual(withdrawn.json, {
-        withdrawn: true,
-        message: "Withdrawn: booked (W1).",
-      });
-      assert.lengthOf(cli(db, "decisions").json.cards, 0);
-      assert.deepInclude(store.card(requestId), {
-        state: "withdrawn",
-        reason: "booked",
-        pendingClose: true,
-      });
-      store.close();
+      assert.strictEqual(
+        cli(db, "next-wake", "--source", "ea-jobs", "--at", "2030-01-01T00:00:00Z").status,
+        2,
+      );
+      assert.strictEqual(
+        cli(db, "next-wake", "--thread", "david", "--at", "2030-01-01T00:00:00Z").status,
+        2,
+      );
+      assert.strictEqual(
+        cli(db, "next-wake", "--thread", "david", "--source", "ea-jobs").status,
+        2,
+      );
+      const badAt = cli(
+        db,
+        "next-wake",
+        "--thread",
+        "david",
+        "--source",
+        "ea-jobs",
+        "--at",
+        "soon",
+      );
+      assert.strictEqual(badAt.status, 1);
+      assert.strictEqual(badAt.error.code, "invalid_request");
     } finally {
       NodeFS.rmSync(dir, { recursive: true, force: true });
     }

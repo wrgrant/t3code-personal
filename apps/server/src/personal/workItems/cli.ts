@@ -24,10 +24,11 @@ Commands:
           An empty --note or --wake clears it. Done wakes the requester thread.
   get     <ref|id> [--thread <id>]   (--thread is needed for a ref like W2)
   list    [--thread <id>] [--all (include done and dropped)] [--wakes (only items with a wake)]
-  withdraw <ref|id> --thread <id> [--reason <text>]
-          Withdraws the item's open decision card; the running server takes it down within
-          seconds. With no open card it prints {"withdrawn": false, ...} and exits 0.
-  decisions [--thread <id>]   Open decision cards, with question, raisedAt, expiresAt and age.
+  next-wake --thread <id> --source <name> --at <iso> [--label <text>]
+          Says when this scheduler will next wake the thread, for the Agents shelf. Replaces the
+          thread's earlier report from the same source; a report over 24 h past is ignored.
+  next-wake --thread <id> --source <name> --clear
+          Withdraws the report.
 
 --owner, --wake-at and --url are accepted for --thread, --wake and --link.
 
@@ -111,6 +112,10 @@ const run = (argv: ReadonlyArray<string>) => {
           "no-wake": { type: "boolean" },
           all: { type: "boolean" },
           wakes: { type: "boolean" },
+          source: { type: "string" },
+          at: { type: "string" },
+          label: { type: "string" },
+          clear: { type: "boolean" },
           help: { type: "boolean", short: "h" },
         },
       });
@@ -136,7 +141,10 @@ const run = (argv: ReadonlyArray<string>) => {
     return input;
   };
   // `--thread`, `--wake` and `--link` are the names ea-jobs calls; the longer ones also work.
-  const owner = threadId(values.thread ?? values.owner, positionals[0] === "add");
+  const owner = threadId(
+    values.thread ?? values.owner,
+    positionals[0] === "add" || positionals[0] === "next-wake",
+  );
   const wakeAtText = values.wake ?? values["wake-at"];
   const urls = [...(values.url ?? []), ...(values.link ?? [])];
   const [command, target] = positionals;
@@ -222,14 +230,33 @@ const run = (argv: ReadonlyArray<string>) => {
         });
         return;
       }
-      case "withdraw": {
-        if (!target) usage("withdraw needs an item id or ref.");
-        const result = unwrap(Rules.withdrawCard(store, owner, target!, values.reason, now));
-        out({ withdrawn: result.withdrawn, message: result.message });
-        return;
-      }
-      case "decisions": {
-        out({ cards: Rules.listOpenCards(store, owner, now) });
+      case "next-wake": {
+        if (!owner) usage("next-wake needs --thread <id>.");
+        const source = values.source?.trim();
+        if (!source) usage("next-wake needs --source <name>, such as ea-jobs.");
+        if (values.clear === true) {
+          out({
+            threadId: owner,
+            source,
+            cleared: store.clearReportedWake(owner!, source!),
+          });
+          return;
+        }
+        if (values.at === undefined || values.at.trim() === "") {
+          usage("next-wake needs --at <iso> (or --clear).");
+        }
+        const at = unwrap(Rules.parseWakeAt(values.at))!;
+        const wake = store.setReportedWake(
+          { threadId: owner!, source: source!, at, label: values.label?.trim() || null },
+          now,
+        );
+        out({
+          threadId: wake.threadId,
+          source: wake.source,
+          at: new Date(wake.at).toISOString(),
+          ...(wake.label === null ? {} : { label: wake.label }),
+          updatedAt: new Date(wake.updatedAt).toISOString(),
+        });
         return;
       }
       default:

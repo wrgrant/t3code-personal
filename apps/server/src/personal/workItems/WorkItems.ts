@@ -21,6 +21,7 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import { forkParked } from "../../serverActivation.ts";
 import { applyItemSignal, eventReason, itemEventOf, itemSignalOf } from "./eventRules.ts";
 import { formatTurnBlock, formatWakeDigest, formatWakeLine } from "./format.ts";
+import * as NextWake from "./nextWake.ts";
 import * as Rules from "./rules.ts";
 import * as ThreadIds from "./threadIds.ts";
 import {
@@ -333,6 +334,31 @@ export const listItemsFor = Effect.fn("WorkItems.listItemsFor")(function* (
   includeClosed: boolean,
 ) {
   return yield* listItems(yield* normalizeThreadId(threadId), includeClosed);
+});
+
+/**
+ * The thread's next wake from every source that knows (`nextWake.ts`), and a reported wake that
+ * has passed. The caller reads upstream's scheduled tasks (`http.ts`), which this module cannot
+ * import: the scheduler reaches the orchestrator, whose hooks reach this module.
+ */
+export const nextWakeFor = Effect.fn("WorkItems.nextWakeFor")(function* (
+  threadId: string,
+  tasks: ReadonlyArray<NextWake.ScheduledTaskLike>,
+) {
+  const store = yield* requireStore;
+  const now = yield* Clock.currentTimeMillis;
+  const reported = NextWake.reportedWakes(store.reportedWakes(threadId));
+  return {
+    next: NextWake.pickNextWake(
+      [
+        ...NextWake.itemWakes(store.list(threadId)),
+        ...NextWake.scheduledTaskWakes(threadId, tasks),
+        ...reported,
+      ],
+      now,
+    ),
+    overdue: NextWake.pickOverdueWake(reported, now),
+  };
 });
 
 /** Collects due items and drains the outbox shared with the work-item CLI. */

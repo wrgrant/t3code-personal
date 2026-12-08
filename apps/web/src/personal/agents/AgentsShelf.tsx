@@ -10,12 +10,13 @@ import {
 import type { ContextMenuSource, ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { useGT } from "gt-react";
-import { AlarmClockIcon } from "lucide-react";
+import { AlarmClockIcon, AlarmClockOffIcon, MoonIcon } from "lucide-react";
 import * as Schema from "effect/Schema";
 import { type MouseEvent as ReactMouseEvent, useEffect } from "react";
 
 import { resolveThreadLastVisitedAt } from "~/components/Sidebar.logic";
 import { CollapsibleSectionHeader } from "~/components/ui/collapsible-section-header";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { contextMenuSourceOf } from "~/contextMenuSource";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { useNowMinute } from "~/hooks/useNowMinute";
@@ -26,13 +27,22 @@ import { useUiStateStore } from "~/uiStateStore";
 import { resolveHour12 } from "~/timestampFormat";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { QuietRowTrailing, ThreadWorkingDot } from "../sidebar/QuietRow";
-import { fetchWorkItems, type WorkItem } from "../workItems/workItemsClient";
+import { fetchWorkItemsWithWakes, type WorkItem } from "../workItems/workItemsClient";
 import { setThreadWorkItems, useWorkItemsDataStore } from "../workItems/workItemsStore";
 import { useAgentRolesStore } from "./agentRolesStore";
-import { type AgentRole, formatWake, sortAgents, summarizeAgentItems } from "./agentShelf.logic";
+import {
+  type AgentRole,
+  type AgentRowInput,
+  type AgentRowNote,
+  agentRowDetail,
+  agentRowNote,
+  sortAgents,
+  waitingOnWilliamCount,
+} from "./agentShelf.logic";
+import { setAgentWakes, useAgentWakesStore, useShowAgentWakeTimes } from "./agentWakesStore";
 
 const EXPANDED_KEY = "t3-personal:agents-shelf-expanded";
-// Wakes are minutes apart and the count is a hint, so the shelf reads items slowly.
+// Wakes are minutes apart and the detail is on hover, so the shelf reads items slowly.
 const ITEMS_POLL_MS = 30_000;
 const NO_ITEMS: ReadonlyArray<WorkItem> = [];
 
@@ -74,7 +84,10 @@ export function useWithoutAgentThreads<T extends EnvironmentThreadShell>(
   return listed.length === threads.length ? threads : listed;
 }
 
-/** Polls each agent's open items into the strip's store, so the rows and the strip share them. */
+/**
+ * Polls each agent's open items into the strip's store, so the rows and the strip share them, and
+ * its wakes from every scheduler into the shelf's.
+ */
 function useAgentItemsPoll(agents: ReadonlyArray<Agent>) {
   const refsKey = agents.map((agent) => agent.key).join("\n");
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a poll on the fork-only work items route, which has no push channel
@@ -83,8 +96,11 @@ function useAgentItemsPoll(agents: ReadonlyArray<Agent>) {
     const refs = refsKey.split("\n").flatMap((key) => parseScopedThreadKey(key) ?? []);
     const refresh = () => {
       for (const ref of refs) {
-        void fetchWorkItems(ref.environmentId, ref.threadId).then(
-          (items) => setThreadWorkItems(ref.threadId, items),
+        void fetchWorkItemsWithWakes(ref.environmentId, ref.threadId).then(
+          ({ items, nextWake, overdueWake }) => {
+            setThreadWorkItems(ref.threadId, items);
+            setAgentWakes(ref.threadId, { nextWake, overdueWake });
+          },
           () => undefined,
         );
       }
@@ -95,6 +111,45 @@ function useAgentItemsPoll(agents: ReadonlyArray<Agent>) {
     }, ITEMS_POLL_MS);
     return () => window.clearInterval(timer);
   }, [refsKey]);
+}
+
+/**
+ * The dim note after the name: a moon and the wake for an agent asleep a while, a muted alarm and
+ * the missed time for a reported wake that never ran, or (with `showAgentWakeTimes`) the next wake
+ * or last run.
+ */
+function AgentNote({ note }: { note: AgentRowNote }) {
+  const gt = useGT();
+  const text = note.text;
+  const label =
+    note.kind === "overdue"
+      ? gt`missed its ${{ text }} wake`
+      : note.kind === "ran"
+        ? text
+        : note.kind === "asleep"
+          ? gt`asleep until ${{ text }}`
+          : gt`wakes ${{ text }}`;
+  const Icon =
+    note.kind === "overdue"
+      ? AlarmClockOffIcon
+      : note.kind === "asleep"
+        ? MoonIcon
+        : note.kind === "wake"
+          ? AlarmClockIcon
+          : null;
+  return (
+    <span
+      data-agent-note={note.kind}
+      aria-label={label}
+      className={cn(
+        "flex shrink-0 items-center gap-0.5 text-xs whitespace-nowrap tabular-nums",
+        note.kind === "overdue" ? "text-warning-foreground/80" : "text-secondary-label",
+      )}
+    >
+      {Icon === null ? null : <Icon aria-hidden className="size-3" />}
+      {text}
+    </span>
+  );
 }
 
 function AgentRow(props: {
@@ -118,14 +173,20 @@ function AgentRow(props: {
     thread.pendingSubagentRequest === "user_input" ||
     status === "input";
   const asleep = !working && !unread && !needsInput && !props.active;
-  const { nextWake, waiting } = summarizeAgentItems(items);
-  const wake =
-    nextWake === null
-      ? null
-      : formatWake(nextWake, new Date(`${nowMinute}:00.000Z`), {
-          hour12: resolveHour12(timestampFormat),
-        });
-  const forYou = waiting === 0 ? null : gt`${{ waiting }} for you`;
+  const wakes = useAgentWakesStore((state) => state.byThread[thread.id]);
+  const showWakeTimes = useShowAgentWakeTimes((state) => state.showAgentWakeTimes);
+  const lastRun = thread.latestRun?.startedAt ?? thread.latestRun?.requestedAt ?? null;
+  const rowInput: AgentRowInput = {
+    nextWake: wakes?.nextWake ?? null,
+    overdueWake: wakes?.overdueWake ?? null,
+    lastRunAt: lastRun === null ? null : new Date(lastRun),
+    queued: waitingOnWilliamCount(items),
+    now: new Date(`${nowMinute}:00.000Z`),
+    showWakeTimes,
+    format: { hour12: resolveHour12(timestampFormat) },
+  };
+  const note = agentRowNote(rowInput);
+  const detail = agentRowDetail(rowInput);
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   const open = () =>
     void navigate({
@@ -134,69 +195,73 @@ function AgentRow(props: {
     });
   return (
     <li className="list-none">
-      <div
-        role="button"
-        tabIndex={0}
-        data-thread-item={key}
-        data-agent-row={props.agent.role}
-        aria-current={props.active ? "page" : undefined}
-        className={cn(
-          "group/sidebar-row relative flex h-7 w-full cursor-pointer items-center gap-2 rounded-md ps-2.5 pe-0 text-left text-sm outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-          props.active
-            ? "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
-            : asleep
-              ? "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-              : "text-sidebar-foreground hover:bg-sidebar-row-hover",
-        )}
-        onClick={open}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            open();
+      <Tooltip>
+        <TooltipTrigger
+          delay={600}
+          render={
+            <div
+              role="button"
+              tabIndex={0}
+              data-thread-item={key}
+              data-agent-row={props.agent.role}
+              aria-current={props.active ? "page" : undefined}
+              className={cn(
+                "group/sidebar-row relative flex h-7 w-full cursor-pointer items-center gap-2 rounded-md ps-2.5 pe-0 text-left text-sm outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                props.active
+                  ? "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
+                  : asleep
+                    ? "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                    : "text-sidebar-foreground hover:bg-sidebar-row-hover",
+              )}
+              onClick={open}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  open();
+                }
+              }}
+              onContextMenu={(event: ReactMouseEvent) => {
+                event.preventDefault();
+                props.onContextMenu(
+                  threadRef,
+                  { x: event.clientX, y: event.clientY },
+                  contextMenuSourceOf(event),
+                );
+              }}
+            >
+              <span className="min-w-0 grow truncate">{props.agent.title}</span>
+              {/* The note is compact and always whole; a long name truncates instead. */}
+              {note === null ? null : <AgentNote note={note} />}
+              <QuietRowTrailing
+                threadKey={key}
+                hidden={false}
+                timestamp={null}
+                needsInput={needsInput}
+                status={null}
+                jumpHint={null}
+                workingLabel={working ? gt({ context: "thread status" })`Working` : null}
+                unread={unread}
+                action={null}
+              />
+            </div>
           }
-        }}
-        onContextMenu={(event: ReactMouseEvent) => {
-          event.preventDefault();
-          props.onContextMenu(
-            threadRef,
-            { x: event.clientX, y: event.clientY },
-            contextMenuSourceOf(event),
-          );
-        }}
-      >
-        <span className="min-w-0 grow truncate">{props.agent.title}</span>
-        {/* The status is compact and always whole; a long name truncates instead. */}
-        <span
-          data-agent-status
-          className="flex shrink-0 items-center gap-1.5 text-xs whitespace-nowrap text-secondary-label tabular-nums"
-        >
-          {wake === null ? null : (
-            <span aria-label={gt`wakes ${{ wake }}`} className="flex items-center gap-0.5">
-              <AlarmClockIcon aria-hidden className="size-3" />
-              {wake}
-            </span>
-          )}
-          {forYou === null ? null : <span className="shrink-0">{forYou}</span>}
-        </span>
-        <QuietRowTrailing
-          threadKey={key}
-          hidden={false}
-          timestamp={null}
-          needsInput={needsInput}
-          status={null}
-          jumpHint={null}
-          workingLabel={working ? gt({ context: "thread status" })`Working` : null}
-          unread={unread}
-          action={null}
         />
-      </div>
+        <TooltipPopup side="right" align="start">
+          <div data-agent-detail className="flex flex-col text-left">
+            {detail.map((line) => (
+              <span key={line}>{line}</span>
+            ))}
+          </div>
+        </TooltipPopup>
+      </Tooltip>
     </li>
   );
 }
 
 /**
  * The standing agents, above Pinned: inner circle first, then area agents. Each row is one line:
- * the name, a dim next wake and how many items wait on William, then the row's status dot.
+ * the name, a dim note only when it carries news (asleep a while, or a missed wake), then the
+ * row's status dot (working, input). The rest is on hover.
  */
 export function AgentsShelf(props: { onContextMenu: ThreadContextMenuHandler }) {
   const gt = useGT();

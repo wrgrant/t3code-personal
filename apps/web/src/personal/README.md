@@ -176,14 +176,30 @@ Standing agents (inner circle and area-of-focus agents) leave the thread list fo
   above the list, finds a shelf row's thread in the unfiltered list for its context menu, and adds
   `.flatMap(Agents.withAgentRoleMenuItem(threadRef))` ("Make agent ▸ Inner circle / Area of focus /
   Not an agent") with `Agents.handleAgentRoleChoice`; the palette items come through
-  `usePersonalPaletteItems`. Each row reads its next wake (earliest open item `wakeAt`) and its
-  "N for you" count from the work-items route, polled every 30 s into the strip's store.
+  `usePersonalPaletteItems`. Each row polls the work-items route with `nextWake=1` every 30 s:
+  the items go into the strip's store, the wakes into `agentWakesStore.ts`.
   `ThreadTimeline.tsx` spreads `useAgentCheckIn`, which windows an agent thread's entries to start at
   the latest assistant message when it was opened and hands upstream's "Load earlier turns" control
   (and its scroll-to-top auto-load) a handler that shows the rest; then upstream's paging takes
   over. `WorkItemsStrip` starts expanded for agents.
 - **Why there:** the partition, menu and timeline are built inline in those files, and filtering
   the partition's input moves agent threads out of every section without touching the sections.
+- **The row** is quiet: the name, the sidebar's input or working dot when one applies (an open
+  decision card is a pending input request, so it shows the input icon), and a dim note only when
+  it carries news. An agent that wakes within 2 hours or ran within the last hour shows no note. One
+  asleep longer shows a moon and when it wakes, shortest ("3pm", "Mon", "Dec 21"). A reported wake
+  more than 30 minutes past with no run since shows a muted alarm and its time in the warning
+  color: the one case worth William's eye. Hovering shows the detail: the next wake and its
+  source, a missed wake, the last run (the latest run's start), and "N items queued for your
+  decision window" (items waiting on William). No source knowing a wake shows nothing rather than a
+  guess. The palette's "Toggle agent wake times" (`showAgentWakeTimes`, per browser, off by
+  default) is the experimental always-show variant: the next wake with an alarm, else "ran 12m
+  ago". It moves to the Personal settings page once that exists.
+- **The next wake** (`apps/server/src/personal/workItems/nextWake.ts`) is the earliest still to
+  come of the thread's open items' `wakeAt`, upstream's enabled scheduled tasks bound to the thread
+  (`threadId` set, read through `ScheduledTaskService.list` in `http.ts`), and the wakes outside
+  schedulers report with `bin/t3-items next-wake` (Work items below). The route also returns the
+  latest reported wake that has passed, unless over 24 hours ago, for the missed-wake mark.
 
 Files: `apps/server/src/personal/agentRoles.ts`, `apps/web/src/personal/agents/`, `apps/server/src/server.ts`, `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/chat/ThreadTimeline.tsx`
 
@@ -581,9 +597,19 @@ bin/t3-items update W2 --thread <ownerThreadId> --status done        # --wake ""
 bin/t3-items get W2 --thread <ownerThreadId>
 bin/t3-items list --thread <ownerThreadId> --all
 bin/t3-items list --wakes                                           # every thread's items with a wake
-bin/t3-items withdraw W2 --thread <ownerThreadId> --reason "settled in chat"   # {"withdrawn": false, ...} when none is open
-bin/t3-items decisions [--thread <id>]                              # open decision cards, with age
+bin/t3-items next-wake --thread <threadId> --source ea-jobs --at 2026-12-08T10:42:00-08:00 --label heartbeat
+bin/t3-items next-wake --thread <threadId> --source ea-jobs --clear
 ```
+
+`next-wake` is the contract for an outside scheduler that wakes a thread (ea-jobs heartbeats,
+calendar boxes): each time it plans the thread's next wake, it says when, and the Agents shelf
+counts it with the thread's item wakes and scheduled tasks. It keeps one row per thread and source
+in the store's `next_wakes` table (`thread_id`, `source`, `at` in epoch ms, `label`, `updated_at`),
+replaced on each call; `--clear` withdraws it (prints `"cleared": false` when there was none). It
+wakes nothing itself. A reported time that has passed stops counting as the next wake; for 24 hours
+after, the shelf marks it as missed once it is 30 minutes late and the thread has not run since,
+so a scheduler that stops reporting shows up rather than leaving a stale time. `--thread` takes
+every id form above. Output: `{ threadId, source, at, label?, updatedAt }`.
 
 By default the CLI uses `$T3_WORK_ITEMS_DB`, or else `${T3CODE_HOME:-~/.t3}/userdata/personal-work-items.sqlite`,
 which is the live server's `<stateDir>` (`--base-dir ~/.t3`). Pass `--db` to use another file.

@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  type AgentRowInput,
+  agentRowDetail,
+  agentRowNote,
+  formatAgo,
   formatWake,
-  nextWakeAt,
+  formatWakeDay,
   sortAgents,
-  summarizeAgentItems,
   waitingOnWilliamCount,
   windowCheckIn,
 } from "./agentShelf.logic";
@@ -34,30 +37,6 @@ describe("agent shelf order", () => {
   });
 });
 
-describe("next wake", () => {
-  it("is the earliest wake among open items", () => {
-    expect(
-      nextWakeAt([
-        item("worker on it", "2026-12-11T17:00:00.000Z"),
-        item("waiting on William", "2026-12-09T17:00:00.000Z"),
-        item("blocked"),
-      ])?.toISOString(),
-    ).toBe("2026-12-09T17:00:00.000Z");
-  });
-
-  it("ignores closed items, items without a wake and unparseable times", () => {
-    expect(
-      nextWakeAt([
-        item("done", "2026-12-08T09:00:00.000Z"),
-        item("dropped", "2026-12-08T10:00:00.000Z"),
-        item("blocked", "not a time"),
-        item("worker on it"),
-      ]),
-    ).toBeNull();
-    expect(nextWakeAt([])).toBeNull();
-  });
-});
-
 describe("waiting count", () => {
   it("counts only open items waiting on William", () => {
     expect(
@@ -68,7 +47,6 @@ describe("waiting count", () => {
         item("done"),
       ]),
     ).toBe(2);
-    expect(summarizeAgentItems([item("worker on it")])).toEqual({ nextWake: null, waiting: 0 });
   });
 });
 
@@ -96,6 +74,108 @@ describe("wake label", () => {
 
   it("shows only the date a week or more out", () => {
     expect(formatWake(new Date("2026-12-20T17:00:00.000Z"), now, options)).toBe("Dec 20");
+  });
+});
+
+describe("agent row", () => {
+  const format = { locale: "en-US", timeZone: "America/Los_Angeles", hour12: true } as const;
+  // Tuesday Dec 8 2026, 10:00 in Los Angeles.
+  const now = new Date("2026-12-08T18:00:00.000Z");
+  const min = (n: number) => new Date(now.getTime() + n * 60_000);
+  const wake = (at: Date, source = "ea-jobs", label?: string) => ({
+    at: at.toISOString(),
+    source,
+    ...(label === undefined ? {} : { label }),
+  });
+  const row = (input: Partial<AgentRowInput>): AgentRowInput => ({
+    nextWake: null,
+    overdueWake: null,
+    lastRunAt: null,
+    queued: 0,
+    now,
+    showWakeTimes: false,
+    format,
+    ...input,
+  });
+
+  it("is quiet for an agent that wakes within two hours or ran within the hour", () => {
+    // David: ea-jobs wakes him in 10 minutes, his item waits for Monday.
+    expect(agentRowNote(row({ nextWake: wake(min(10)), lastRunAt: min(-200) }))).toBeNull();
+    expect(agentRowNote(row({ nextWake: wake(min(119)) }))).toBeNull();
+    expect(
+      agentRowNote(row({ nextWake: wake(min(6 * 24 * 60), "work item"), lastRunAt: min(-30) })),
+    ).toBeNull();
+    // Nothing known says nothing rather than a misleading time.
+    expect(agentRowNote(row({}))).toBeNull();
+    expect(agentRowNote(row({ lastRunAt: min(-3000) }))).toBeNull();
+  });
+
+  it("shows when an agent asleep a while next wakes, shortest", () => {
+    expect(agentRowNote(row({ nextWake: wake(min(300)), lastRunAt: min(-90) }))).toEqual({
+      kind: "asleep",
+      text: "3pm",
+    });
+    // Monday Dec 14, 9am.
+    expect(agentRowNote(row({ nextWake: wake(new Date("2026-12-14T17:00:00.000Z")) }))).toEqual({
+      kind: "asleep",
+      text: "Mon",
+    });
+    expect(agentRowNote(row({ nextWake: wake(new Date("2026-12-21T17:00:00.000Z")) }))).toEqual({
+      kind: "asleep",
+      text: "Dec 21",
+    });
+  });
+
+  it("marks a reported wake over 30 minutes late with no run since", () => {
+    const overdueWake = wake(min(-45));
+    expect(agentRowNote(row({ overdueWake, nextWake: wake(min(10_000)) }))).toEqual({
+      kind: "overdue",
+      text: "9:15am",
+    });
+    expect(agentRowNote(row({ overdueWake, lastRunAt: min(-40) }))).toBeNull();
+    expect(agentRowNote(row({ overdueWake: wake(min(-20)) }))).toBeNull();
+  });
+
+  it("always shows the next wake, else the last run, with showAgentWakeTimes", () => {
+    const show = { showWakeTimes: true };
+    expect(agentRowNote(row({ ...show, nextWake: wake(min(42)), lastRunAt: min(-5) }))).toEqual({
+      kind: "wake",
+      text: "10:42am",
+    });
+    expect(agentRowNote(row({ ...show, lastRunAt: min(-12) }))).toEqual({
+      kind: "ran",
+      text: "ran 12m ago",
+    });
+    expect(agentRowNote(row(show))).toBeNull();
+  });
+
+  it("puts the next wake and its source, a missed wake, the last run and the queue on hover", () => {
+    expect(
+      agentRowDetail(
+        row({
+          nextWake: wake(min(10), "ea-jobs", "heartbeat"),
+          lastRunAt: min(-12),
+          queued: 9,
+        }),
+      ),
+    ).toEqual([
+      "Next wake 10:10am · ea-jobs: heartbeat",
+      "Last ran 12m ago",
+      "9 items queued for your decision window",
+    ]);
+    expect(agentRowDetail(row({ overdueWake: wake(min(-45)), queued: 1 }))).toEqual([
+      "No wake scheduled",
+      "Missed ea-jobs wake at 9:15am",
+      "Not run yet",
+      "1 item queued for your decision window",
+    ]);
+  });
+
+  it("formats short days and elapsed time", () => {
+    expect(formatWakeDay(min(30), now, format)).toBe("10:30am");
+    expect(formatAgo(min(0), now)).toBe("just now");
+    expect(formatAgo(min(-180), now)).toBe("3h ago");
+    expect(formatAgo(min(-3000), now)).toBe("2d ago");
   });
 });
 

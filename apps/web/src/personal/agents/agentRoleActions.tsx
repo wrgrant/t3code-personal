@@ -1,7 +1,7 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ContextMenuItem, ScopedThreadRef } from "@t3tools/contracts";
 import { msg, useGT } from "gt-react";
-import { BotIcon, BotOffIcon } from "lucide-react";
+import { AlarmClockIcon, BotIcon, BotOffIcon } from "lucide-react";
 
 import { ITEM_ICON_CLASS, type CommandPaletteActionItem } from "~/components/CommandPalette.logic";
 import type { ThreadActionMenuId } from "~/components/threadActionMenu.logic";
@@ -9,6 +9,7 @@ import { toastManager } from "~/components/ui/toast";
 import { m, type MessageResolver } from "~/i18n/messages";
 import { canMakeAgent, setAgentRole, useAgentRolesStore } from "./agentRolesStore";
 import type { AgentRole } from "./agentShelf.logic";
+import { toggleShowAgentWakeTimes, useShowAgentWakeTimes } from "./agentWakesStore";
 
 // Not upstream's menu ids: handleAgentRoleChoice claims them before upstream's switch.
 const MENU_PREFIX = "personal:agent:";
@@ -96,4 +97,21 @@ export function useAgentRolePaletteItems(
     });
   }
   return items;
+}
+
+/** "Toggle agent wake times": the experimental always-show variant of the shelf's rows. */
+export function useAgentWakeTimesPaletteItem(): CommandPaletteActionItem {
+  const gt = useGT();
+  const on = useShowAgentWakeTimes((state) => state.showAgentWakeTimes);
+  return {
+    kind: "action",
+    value: "action:toggle-agent-wake-times",
+    searchTerms: ["agent", "wake", "times", "shelf", "sleep", "last run", "toggle"],
+    title: gt`Toggle agent wake times`,
+    icon: <AlarmClockIcon className={ITEM_ICON_CLASS} />,
+    checked: on,
+    run: async () => {
+      toggleShowAgentWakeTimes();
+    },
+  };
 }

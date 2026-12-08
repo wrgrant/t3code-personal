@@ -17,22 +17,7 @@ export function sortAgents<T extends { readonly role: AgentRole; readonly title:
   );
 }
 
-const isOpen = (item: Pick<WorkItem, "status">) =>
-  item.status !== "done" && item.status !== "dropped";
-
-/** The agent's next wake: the earliest `wakeAt` among its open items, or null. */
-export function nextWakeAt(items: ReadonlyArray<Pick<WorkItem, "status" | "wakeAt">>): Date | null {
-  let earliest: number | null = null;
-  for (const item of items) {
-    if (!isOpen(item) || item.wakeAt === undefined) continue;
-    const at = Date.parse(item.wakeAt);
-    if (Number.isNaN(at)) continue;
-    if (earliest === null || at < earliest) earliest = at;
-  }
-  return earliest === null ? null : new Date(earliest);
-}
-
-/** How many of the agent's open items wait on William. */
+/** How many of the agent's open items wait on William, queued for his decision window. */
 export function waitingOnWilliamCount(items: ReadonlyArray<Pick<WorkItem, "status">>): number {
   return items.filter((item) => item.status === "waiting on William").length;
 }
@@ -87,16 +72,126 @@ export function formatWake(wake: Date, now: Date, options: WakeFormatOptions = {
   return new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", timeZone }).format(wake);
 }
 
-/** What the agent's row needs from its items. */
-export interface AgentItemSummary {
-  readonly nextWake: Date | null;
-  readonly waiting: number;
+/**
+ * The wake as the sleep note shows it, shortest: "3pm" today, "Mon" this week, "Dec 20" further
+ * out. The hover detail has the exact time.
+ */
+export function formatWakeDay(wake: Date, now: Date, options: WakeFormatOptions = {}): string {
+  const { locale, timeZone } = options;
+  const days = dayIndex(wake, timeZone) - dayIndex(now, timeZone);
+  if (days <= 0) return formatCompactTime(wake, options);
+  if (days < 7) return new Intl.DateTimeFormat(locale, { weekday: "short", timeZone }).format(wake);
+  return new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", timeZone }).format(wake);
 }
 
-export function summarizeAgentItems(
-  items: ReadonlyArray<Pick<WorkItem, "status" | "wakeAt">>,
-): AgentItemSummary {
-  return { nextWake: nextWakeAt(items), waiting: waitingOnWilliamCount(items) };
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+
+/** "just now", "12m ago", "3h ago", "2d ago". */
+export function formatAgo(at: Date, now: Date): string {
+  const ms = Math.max(0, now.getTime() - at.getTime());
+  if (ms < MINUTE_MS) return "just now";
+  if (ms < HOUR_MS) return `${Math.floor(ms / MINUTE_MS)}m ago`;
+  if (ms < DAY_MS) return `${Math.floor(ms / HOUR_MS)}h ago`;
+  return `${Math.floor(ms / DAY_MS)}d ago`;
+}
+
+/** A wake the server reports for an agent (`/api/personal/work-items?nextWake=1`). */
+export interface AgentWake {
+  readonly at: string;
+  /** `work item`, `scheduled task`, or an outside scheduler such as `ea-jobs`. */
+  readonly source: string;
+  readonly label?: string;
+}
+
+/** An agent that wakes within this long, or ran within `RAN_RECENTLY_MS`, shows no note. */
+export const WAKES_SOON_MS = 2 * HOUR_MS;
+export const RAN_RECENTLY_MS = HOUR_MS;
+/** A reported wake this late with no run since is the one thing worth William's eye. */
+export const OVERDUE_MS = 30 * MINUTE_MS;
+
+export type AgentRowNote =
+  /** A reported wake that passed with no run since: the time it was due. */
+  | { readonly kind: "overdue"; readonly text: string }
+  /** Asleep a while: when it next wakes ("3pm", "Mon"). */
+  | { readonly kind: "asleep"; readonly text: string }
+  /** `showAgentWakeTimes` only: the next wake, or when it last ran. */
+  | { readonly kind: "wake"; readonly text: string }
+  | { readonly kind: "ran"; readonly text: string };
+
+export interface AgentRowInput {
+  readonly nextWake: AgentWake | null;
+  readonly overdueWake: AgentWake | null;
+  readonly lastRunAt: Date | null;
+  /** Items waiting on William that are not cards yet. */
+  readonly queued: number;
+  readonly now: Date;
+  /** The experimental always-show variant. */
+  readonly showWakeTimes: boolean;
+  readonly format?: WakeFormatOptions;
+}
+
+const parse = (wake: AgentWake | null) => {
+  if (wake === null) return null;
+  const at = new Date(wake.at);
+  return Number.isNaN(at.getTime()) ? null : at;
+};
+
+/** The overdue wake's time, when it is well past and the agent has not run since. */
+function missedWake(input: AgentRowInput): Date | null {
+  const due = parse(input.overdueWake);
+  if (due === null || input.now.getTime() - due.getTime() <= OVERDUE_MS) return null;
+  return input.lastRunAt !== null && input.lastRunAt.getTime() >= due.getTime() ? null : due;
+}
+
+/**
+ * The dim note after an agent's name, or null for none. Quiet by default: an agent that wakes
+ * soon or ran lately shows nothing, one asleep a while shows when it wakes, and a missed reported
+ * wake is marked. `showWakeTimes` always shows the next wake, else when it last ran.
+ */
+export function agentRowNote(input: AgentRowInput): AgentRowNote | null {
+  const format = input.format ?? {};
+  const missed = missedWake(input);
+  if (missed !== null) return { kind: "overdue", text: formatCompactTime(missed, format) };
+  const next = parse(input.nextWake);
+  if (input.showWakeTimes) {
+    if (next !== null) return { kind: "wake", text: formatWake(next, input.now, format) };
+    if (input.lastRunAt !== null)
+      return { kind: "ran", text: `ran ${formatAgo(input.lastRunAt, input.now)}` };
+    return null;
+  }
+  const now = input.now.getTime();
+  if (input.lastRunAt !== null && now - input.lastRunAt.getTime() < RAN_RECENTLY_MS) return null;
+  if (next === null || next.getTime() - now <= WAKES_SOON_MS) return null;
+  return { kind: "asleep", text: formatWakeDay(next, input.now, format) };
+}
+
+/** The hover detail, one line each: next wake and its source, a missed wake, last run, queue. */
+export function agentRowDetail(input: AgentRowInput): string[] {
+  const format = input.format ?? {};
+  const lines: string[] = [];
+  const next = parse(input.nextWake);
+  if (next !== null && input.nextWake !== null) {
+    const { source, label } = input.nextWake;
+    lines.push(
+      `Next wake ${formatWake(next, input.now, format)} · ${label ? `${source}: ${label}` : source}`,
+    );
+  } else {
+    lines.push("No wake scheduled");
+  }
+  const missed = missedWake(input);
+  if (missed !== null && input.overdueWake !== null) {
+    lines.push(`Missed ${input.overdueWake.source} wake at ${formatCompactTime(missed, format)}`);
+  }
+  lines.push(
+    input.lastRunAt === null ? "Not run yet" : `Last ran ${formatAgo(input.lastRunAt, input.now)}`,
+  );
+  if (input.queued > 0) {
+    lines.push(
+      `${input.queued} ${input.queued === 1 ? "item" : "items"} queued for your decision window`,
+    );
+  }
+  return lines;
 }
 
 /**

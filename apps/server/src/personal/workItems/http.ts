@@ -4,7 +4,9 @@ import * as Layer from "effect/Layer";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import { authenticateRawRouteWithScope } from "../../http.ts";
+import { ScheduledTaskService } from "../../scheduledTasks/ScheduledTaskService.ts";
 import * as WorkItemEvents from "./events.ts";
+import * as NextWake from "./nextWake.ts";
 import * as Rules from "./rules.ts";
 import * as WorkItems from "./WorkItems.ts";
 
@@ -23,6 +25,16 @@ const admit = Effect.fn("WorkItemsHttp.admit")(function* (
   return yield* HttpServerRequest.HttpServerRequest;
 });
 
+/** Upstream's scheduled tasks, or none when this server runs no scheduler or the read fails. */
+const scheduledTasks = Effect.gen(function* () {
+  const scheduler = yield* Effect.serviceOption(ScheduledTaskService);
+  if (scheduler._tag === "None") return [];
+  return yield* scheduler.value.list().pipe(
+    Effect.map((result) => result.tasks),
+    Effect.orElseSucceed(() => []),
+  );
+});
+
 const listRoute = HttpRouter.add(
   "GET",
   WORK_ITEMS_ROUTE,
@@ -33,8 +45,19 @@ const listRoute = HttpRouter.add(
     if (!threadId) return refusal(400, "invalid_request");
     const items = yield* WorkItems.listItems(threadId, false).pipe(Effect.option);
     if (items._tag === "None") return refusal(503, "unavailable");
+    // The Agents shelf also asks for the thread's next wake from every scheduler.
+    const wakes =
+      params.get("nextWake") === "1"
+        ? yield* WorkItems.nextWakeFor(threadId, yield* scheduledTasks).pipe(
+            Effect.map((found) => ({
+              nextWake: NextWake.presentNextWake(found.next),
+              overdueWake: NextWake.presentNextWake(found.overdue),
+            })),
+            Effect.orElseSucceed(() => ({})),
+          )
+        : {};
     return HttpServerResponse.jsonUnsafe(
-      { items: items.value.map(Rules.presentItem) },
+      { items: items.value.map(Rules.presentItem), ...wakes },
       { headers: NO_STORE },
     );
   }),
