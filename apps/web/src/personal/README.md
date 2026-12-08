@@ -149,8 +149,10 @@ Stop watching ends it. Opening the thread by any route clears it, the thread on 
 escalates, and the lock waits while a dialog is open, the open thread asks a question (decision
 cards included) or William is already in a watched thread. `WatchSync` renders `WatchPressure`,
 which ticks once a second and draws the lock; `QuietRowTrailing` renders `WatchPressureWash`.
-Settings (on by default; 2/5/8 min; 5 min snooze) live in `watch/pressureSettings.ts` with the
-palette's "Toggle watch pressure" until the Personal settings page takes them.
+Settings › Personal › Watch holds the switch (on by default) and the stage times (2/5/8 min),
+kept per window in `watch/pressureSettings.ts`; the palette's "Toggle watch pressure" flips the
+switch. The lock's card sits mid-window, below the title bar's drag band, which swallows clicks in
+Electron.
 
 - **Hooks:** server: `apps/server/src/personal/watch.ts` adds one Layer in `server.ts`, keeps
   `<stateDir>/personal/watched-threads.json`, serves `/api/personal/watch`, and subscribes to
@@ -192,9 +194,9 @@ Standing agents (inner circle and area-of-focus agents) leave the thread list fo
   color: the one case worth William's eye. Hovering shows the detail: the next wake and its
   source, a missed wake, the last run (the latest run's start), and "N items queued for your
   decision window" (items waiting on William). No source knowing a wake shows nothing rather than a
-  guess. The palette's "Toggle agent wake times" (`showAgentWakeTimes`, per browser, off by
-  default) is the experimental always-show variant: the next wake with an alarm, else "ran 12m
-  ago". It moves to the Personal settings page once that exists.
+  guess. "Agent wake times" on Settings › Personal, or the palette's "Toggle agent wake times"
+  (`showAgentWakeTimes`, per browser, off by default), is the experimental always-show variant:
+  the next wake with an alarm, else "ran 12m ago".
 - **The next wake** (`apps/server/src/personal/workItems/nextWake.ts`) is the earliest still to
   come of the thread's open items' `wakeAt`, upstream's enabled scheduled tasks bound to the thread
   (`threadId` set, read through `ScheduledTaskService.list` in `http.ts`), and the wakes outside
@@ -320,9 +322,9 @@ Files: `apps/server/src/personal/workItems/`, `apps/web/src/personal/workItems/`
 
 ### `threadTools`
 
-Per-thread switches for the MCP servers a provider loads itself (Claude's config, claude.ai
-connectors, `--chrome`; Codex's stdio servers), with per-server defaults, named tool sets, launch
-switches for new threads, and agents turning their own tools on mid-turn.
+Per-thread switches for the MCP servers a thread's agent gets, with per-server defaults, what each
+server costs a prompt, named tool sets, launch switches for new threads, and agents turning their
+own tools on mid-turn.
 
 A thread's switches ride in upstream's `toolOverrides.mcpServers` as `<id>` or `<id>/<tool>`, so
 they persist, sync and restart sessions like T3's own server switches.
@@ -360,7 +362,8 @@ default whose newest 400 turn items called that server (`dynamic_tool` items nam
 switch first. A working thread is skipped, since changing its switches would end its turn.
 
 The agent tool `thread_tools` reads and sets all of it. With no arguments it is the catalogue:
-every server with its readable name, on/off, and source (`thread` switch or `default`), plus the
+every server the defaults page lists, T3-managed ones such as fusion included, with the
+same readable name, on/off, and source (`thread` switch or `default`), plus the
 sets. Servers are named by id, readable name or a unique part ("gmail", "calendar"); `set` turns
 a set on and `defineSet` saves one. Its listed description ends with what is off in that thread
 ("Off in this thread: Gmail, Google Calendar, … (+N more)."). A registered tool's description is
@@ -391,35 +394,36 @@ its id. Code outside T3 uses `bin/t3-tools`: `overrides --set email --on slack` 
 (operate scope); `sets`, `define-set` and `servers` read and edit the file.
 
 - **Hooks:** web: `chat/ComposerControlsBar.tsx` mounts `ThreadToolsMenu` beside the model
-  picker; the palette's "Thread tools…" submenu and "Default tools…" item come through
-  `CommandPalette.tsx`; `PersonalHost` mounts the defaults screen. Server: `server.ts` adds
-  `ThreadToolsHttp.layer` (routes and the self-service follower); `mcp/resolveAgentTools.ts` calls
-  `withThreadNativeBlocks` and `withNativeServerRows`; `mcp/McpHttpServer.ts` registers the
-  `thread_tools` tool with its list-only visibility, the per-session listing source and the
-  store;
+  picker; the palette's "Thread tools…" submenu and "Default tools…" item (which opens Settings ›
+  Personal) come through `CommandPalette.tsx`. Server: `server.ts` adds `ThreadToolsHttp.layer` (routes and the
+  self-service follower);
+  `mcp/resolveAgentTools.ts` calls `withThreadNativeBlocks` (blocks, and T3-managed servers
+  defaulted off dropped) and `withNativeServerRows`; `mcp/McpHttpServer.ts` registers the
+  `thread_tools` tool with its list-only visibility, the per-session listing source and the store;
   `scheduledTasks/ScheduledTaskService.ts` spreads `scheduledTaskToolOverrides(task id)` into a
   task's thread launch; `provider/agentContextBudget.json` counts the extra tool.
-- **Why there:** a thread's server list is resolved in one place, so the blocks apply where it is
-  built; the composer bar is the only control row beside the composer; a scheduled task's thread
-  is launched only in `ScheduledTaskService`, and switches given at `thread.create` are in place
-  before the first turn.
-- **Core edits:** `ClaudeAdapterV2.ts` (`withClaudeNativeBlocks` deny rules, `recordClaudeInit`)
-  and `CodexAdapterV2.ts` (`codexNativeBlockConfig`), one call each into
-  `personal/threadTools/providerHooks.ts`: each provider's own server list and session config
-  exist only inside its adapter. `packages/provider-core/src/server/mcpSession.ts` adds the
-  optional `nativeBlocks` field to `McpProviderSessionTools`, the one value the server hands each
-  adapter.
-- **Tests:** `threadTools.test.ts` (blocks, listing, defaults), `selfService.test.ts` (the off
-  clause and its cap, names and sets, scheduled launch switches, pending-then-apply with the
-  follow-up and its row, another working thread refused).
+- **Why there:** a thread's server list is resolved in one place, so the blocks and defaults apply
+  where it is built; the composer bar is the only control row beside the composer; a scheduled
+  task's thread is launched only in `ScheduledTaskService`, and switches given at `thread.create`
+  are in place before the first turn.
+- **Core edits:** `ClaudeAdapterV2.ts` (`withClaudeNativeBlocks` deny rules; `recordClaudeInit`,
+  which also starts the size count; the query session's optional `contextUsage`, which wraps the
+  SDK's `getContextUsage`) and `CodexAdapterV2.ts` (`codexNativeBlockConfig`), one call each into
+  `personal/threadTools/providerHooks.ts`: each provider's own server list, session config and
+  live query exist only inside its adapter. `packages/provider-core/src/server/mcpSession.ts` adds
+  the optional `nativeBlocks` field to `McpProviderSessionTools`, the one value the server hands
+  each adapter.
+- **Tests:** `threadTools.test.ts` (blocks, listing, defaults, sizes), `selfService.test.ts` (the
+  off clause and its cap, names and sets, scheduled launch switches, pending-then-apply with the
+  follow-up and its row, another working thread refused, a T3-managed server).
 
 Files: `apps/server/src/personal/threadTools/`, `apps/web/src/personal/threadTools/`, `bin/t3-tools`, `apps/web/src/components/chat/ComposerControlsBar.tsx`, `apps/web/src/components/CommandPalette.tsx`, `apps/server/src/server.ts`, `apps/server/src/mcp/resolveAgentTools.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/scheduledTasks/ScheduledTaskService.ts`, `apps/server/src/provider/agentContextBudget.json`, `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`, `packages/provider-core/src/server/mcpSession.ts`
 
 ### `personalSettings`
 
 Settings › Personal holds the fork's own settings: Default tools (each server's default, its
-size, and the total for the servers on in every new thread) and the composer's vim mode. New fork
-settings with a switch go here.
+size, and the total for the servers on in every new thread), the composer's vim mode, the
+Agents shelf's wake times and watch pressure. New fork settings with a switch go here.
 
 - **Hooks:** `routes/_chat.settings.personal.tsx` mounts `PersonalSettingsPanel`
   (`personal/settings/`), and `routeTree.gen.ts` lists it (generated: regenerate on a conflict);
@@ -618,6 +622,8 @@ bin/t3-items update W2 --thread <ownerThreadId> --status done        # --wake ""
 bin/t3-items get W2 --thread <ownerThreadId>
 bin/t3-items list --thread <ownerThreadId> --all
 bin/t3-items list --wakes                                           # every thread's items with a wake
+bin/t3-items withdraw W2 --thread <ownerThreadId> --reason "settled in chat"   # {"withdrawn": false, ...} when none is open
+bin/t3-items decisions [--thread <id>]                              # open decision cards, with age
 bin/t3-items next-wake --thread <threadId> --source ea-jobs --at 2026-12-08T10:42:00-08:00 --label heartbeat
 bin/t3-items next-wake --thread <threadId> --source ea-jobs --clear
 ```

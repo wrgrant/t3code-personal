@@ -64,6 +64,104 @@ export interface WorkItemPatch {
   readonly wakeAt?: number | null | undefined;
 }
 
+/**
+ * A decision card's lifecycle. `open` is on William's screen; every other state is final until the
+ * same item revision is asked again, which reopens it. `dismissed` is William closing it unanswered.
+ */
+export const CARD_STATES = [
+  "open",
+  "answered",
+  "dismissed",
+  "withdrawn",
+  "superseded",
+  "expired",
+] as const;
+export type CardState = (typeof CARD_STATES)[number];
+/** States that close a card without an answer on the asker's side: a late click is refused. */
+export const WITHDRAWN_STATES: ReadonlySet<CardState> = new Set([
+  "withdrawn",
+  "superseded",
+  "expired",
+]);
+
+export interface CardEvent {
+  readonly at: number;
+  readonly event: string;
+  readonly reason?: string;
+}
+
+export interface DecisionCard {
+  /** `decision:<item id>:<revision>`, the card's runtime request id. */
+  readonly requestId: string;
+  readonly itemId: string;
+  readonly threadId: string;
+  readonly revision: number;
+  readonly question: string;
+  readonly state: CardState;
+  readonly reason: string | null;
+  readonly raisedAt: number;
+  readonly updatedAt: number;
+  readonly expiresAt: number | null;
+  readonly closedAt: number | null;
+  /** Closed here, but the thread's card is still up: the server's wake check takes it down. */
+  readonly pendingClose: boolean;
+  readonly history: ReadonlyArray<CardEvent>;
+}
+
+export interface CardRaise {
+  readonly requestId: string;
+  readonly itemId: string;
+  readonly threadId: string;
+  readonly revision: number;
+  readonly question: string;
+  readonly expiresAt?: number | undefined;
+}
+
+interface CardRow {
+  readonly request_id: string;
+  readonly item_id: string;
+  readonly thread_id: string;
+  readonly revision: number;
+  readonly question: string;
+  readonly state: string;
+  readonly reason: string | null;
+  readonly raised_at: number;
+  readonly updated_at: number;
+  readonly expires_at: number | null;
+  readonly closed_at: number | null;
+  readonly pending_close: number;
+  readonly history: string;
+}
+
+const toCard = (row: CardRow): DecisionCard => ({
+  requestId: row.request_id,
+  itemId: row.item_id,
+  threadId: row.thread_id,
+  revision: row.revision,
+  question: row.question,
+  state: (CARD_STATES as ReadonlyArray<string>).includes(row.state)
+    ? (row.state as CardState)
+    : "open",
+  reason: row.reason,
+  raisedAt: row.raised_at,
+  updatedAt: row.updated_at,
+  expiresAt: row.expires_at,
+  closedAt: row.closed_at,
+  pendingClose: row.pending_close === 1,
+  history: (() => {
+    try {
+      const parsed = JSON.parse(row.history) as Array<CardEvent & { reason?: string | null }>;
+      return Array.isArray(parsed)
+        ? parsed.map(({ reason, ...event }) => (reason == null ? event : { ...event, reason }))
+        : [];
+    } catch {
+      return [];
+    }
+  })(),
+});
+
+const APPEND_HISTORY = `history = json_insert(history, '$[#]', json_object('at', CAST(? AS INTEGER), 'event', ?, 'reason', ?))`;
+
 /** An outside scheduler's word that it will wake a thread at `at` (`bin/t3-items next-wake`). */
 export interface ReportedWake {
   readonly threadId: string;
@@ -136,6 +234,22 @@ CREATE TABLE IF NOT EXISTS thread_marks (
   thread_id TEXT PRIMARY KEY,
   last_block_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS decision_cards (
+  request_id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  question TEXT NOT NULL,
+  state TEXT NOT NULL,
+  reason TEXT,
+  raised_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  expires_at INTEGER,
+  closed_at INTEGER,
+  pending_close INTEGER NOT NULL DEFAULT 0,
+  history TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS decision_cards_item ON decision_cards (item_id, state);
 CREATE TABLE IF NOT EXISTS next_wakes (
   thread_id TEXT NOT NULL,
   source TEXT NOT NULL,

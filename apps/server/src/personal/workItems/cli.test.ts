@@ -150,6 +150,50 @@ describe("work items CLI", () => {
     }
   });
 
+  it("withdraws an item's open card and lists open cards, for the server to take down", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "work-items-cli-cards-"));
+    const db = NodePath.join(dir, "items.sqlite");
+    try {
+      const item = cli(db, "add", "--thread", "david", "--title", "Venue", "--no-wake").json;
+      const none = cli(db, "withdraw", "W1", "--thread", "david");
+      assert.strictEqual(none.status, 0);
+      assert.deepStrictEqual(none.json, { withdrawn: false, message: "No open card for W1." });
+
+      const store = new WorkItemStore(db);
+      const requestId = `decision:${item.id}:0`;
+      store.raiseCard(
+        { requestId, itemId: item.id, threadId: "david", revision: 0, question: "Which venue?" },
+        1,
+      );
+      const listed = cli(db, "decisions").json.cards;
+      assert.lengthOf(listed, 1);
+      assert.deepInclude(listed[0], {
+        item: "W1",
+        title: "Venue",
+        threadId: "david",
+        question: "Which venue?",
+        raisedAt: "1970-01-01T00:00:00.001Z",
+      });
+      assert.match(listed[0].age, /^\d+d$/u);
+      assert.lengthOf(cli(db, "decisions", "--thread", "someone-else").json.cards, 0);
+
+      const withdrawn = cli(db, "withdraw", "W1", "--thread", "david", "--reason", "booked");
+      assert.deepStrictEqual(withdrawn.json, {
+        withdrawn: true,
+        message: "Withdrawn: booked (W1).",
+      });
+      assert.lengthOf(cli(db, "decisions").json.cards, 0);
+      assert.deepInclude(store.card(requestId), {
+        state: "withdrawn",
+        reason: "booked",
+        pendingClose: true,
+      });
+      store.close();
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("next-wake records one wake per thread and source, replaces it, and clears it", () => {
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "work-items-cli-next-"));
     const db = NodePath.join(dir, "items.sqlite");

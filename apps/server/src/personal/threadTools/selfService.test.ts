@@ -18,6 +18,7 @@ import {
 } from "./selfService.ts";
 import {
   configureThreadToolsStore,
+  defaultToolRows,
   launchOverrides,
   nativeServerRows,
   offInThreadClause,
@@ -27,6 +28,7 @@ import {
   serverLabel,
   type ThreadToolsProfile,
   withSet,
+  withThreadNativeBlocks,
   writeThreadToolsProfile,
 } from "./threadTools.ts";
 import { THREAD_TOOLS_DESCRIPTION, writePlan } from "./toolkit.ts";
@@ -228,6 +230,77 @@ describe("self-enable during a turn", () => {
           ]);
           // Nothing pending: a later turn end does nothing.
           assert.strictEqual(yield* applyPending("thread-1", deps), "none");
+        }),
+      (dir) =>
+        Effect.sync(() => {
+          configureThreadToolsStore(undefined);
+          NodeFS.rmSync(dir, { recursive: true, force: true });
+        }),
+    ),
+  );
+});
+
+describe("T3-managed servers", () => {
+  const managedProfile: ThreadToolsProfile = {
+    ...profile,
+    defaults: { ...profile.defaults, fusion: "off" },
+  };
+  const fusionRow = {
+    name: "fusion",
+    summary: "http://127.0.0.1:9999/mcp",
+    definedBy: "settings" as const,
+    settingsEnabled: true,
+    enabled: true,
+  };
+  const rowsFor = (overrides: ThreadToolOverrides | undefined) =>
+    nativeServerRows(managedProfile, overrides, [fusionRow]);
+
+  it("lists a managed server defaulted off by the defaults page's name", () => {
+    const off = rowsFor(undefined)
+      .filter((row) => !row.enabled)
+      .map((row) => serverLabel(managedProfile, row.name));
+    assert.include(offInThreadClause(off), "Fusion");
+    const page = defaultToolRows(managedProfile, [
+      { name: "fusion", summary: fusionRow.summary, enabled: true },
+    ]).find((row) => row.id === "fusion");
+    assert.strictEqual(page?.label, serverLabel(managedProfile, "fusion"));
+  });
+
+  it.effect("self-enables a managed server: it applies at turn end and stays in the session", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "thread-tools-managed-"));
+        configureThreadToolsStore(dir);
+        writeThreadToolsProfile(managedProfile);
+        return dir;
+      }),
+      () =>
+        Effect.gen(function* () {
+          const servers = requestedSwitches(managedProfile, rowsFor(undefined), {
+            servers: { fusion: true },
+          });
+          assert.deepStrictEqual(servers, { fusion: true });
+          let overrides: ThreadToolOverrides | undefined = undefined;
+          const texts: Array<string> = [];
+          addPending("thread-2", { servers: servers as Record<string, boolean>, tools: {} });
+          const result = yield* applyPending("thread-2", {
+            read: () => Effect.sync(() => ({ overrides, busy: false, rows: rowsFor })),
+            setOverrides: (_threadId, next) => Effect.sync(() => void (overrides = next)),
+            queueFollowUp: (_threadId, text) => Effect.sync(() => void texts.push(text)),
+          } satisfies ApplyDeps<never>);
+          assert.strictEqual(result, "applied");
+          assert.deepStrictEqual(overrides, { mcpServers: { fusion: true } });
+          assert.deepStrictEqual(texts, ["Tools now on: Fusion. Continue where you left off."]);
+          const session = withThreadNativeBlocks(
+            { servers: [{ name: "fusion" }], fingerprint: "f" },
+            overrides,
+          );
+          assert.deepStrictEqual(session.servers, [{ name: "fusion" }]);
+          const before = withThreadNativeBlocks(
+            { servers: [{ name: "fusion" }], fingerprint: "f" },
+            undefined,
+          );
+          assert.deepStrictEqual(before.servers, []);
         }),
       (dir) =>
         Effect.sync(() => {

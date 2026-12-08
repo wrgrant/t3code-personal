@@ -33,6 +33,8 @@ export interface ThreadToolsProfile {
   /** Per-server default; `"off"` keeps a server off until a thread turns it on. */
   readonly defaults: Readonly<Record<string, "on" | "off">>;
   readonly seen: Readonly<Record<string, SeenServer>>;
+  /** Per server id, T3's own and T3-managed servers included. */
+  readonly sizes?: Readonly<Record<string, ServerSize>>;
   /** Named sets of servers to turn on together: `"email": ["claude_ai_gmail", …]`. */
   readonly sets?: Readonly<Record<string, ReadonlyArray<string>>>;
   /** Servers a scheduled task's new thread starts with, by task id: a set name or server list. */
@@ -624,11 +626,13 @@ function decodeProfile(text: string): ThreadToolsProfile {
     const value: unknown = Reflect.get(raw, name);
     return value !== null && typeof value === "object" && !Array.isArray(value) ? value : undefined;
   };
+  const sizes = field("sizes");
   const sets = field("sets");
   const scheduled = field("scheduled");
   return {
     defaults: field("defaults") ?? {},
     seen: field("seen") ?? {},
+    ...(sizes === undefined ? {} : { sizes }),
     ...(sets === undefined ? {} : { sets }),
     ...(scheduled === undefined ? {} : { scheduled }),
   } as ThreadToolsProfile;

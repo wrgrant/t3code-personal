@@ -73,6 +73,18 @@ const routes = Layer.unwrap(
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const settingsService = yield* ServerSettings.ServerSettingsService;
 
+    /** The servers T3's own settings define, which the defaults screen lists as T3's. */
+    const managedServers = settingsService.getSettings.pipe(
+      Effect.map((settings) =>
+        Object.entries(settings.mcpServers).map(([name, server]): ManagedServer => ({
+          name,
+          summary: mcpServerTransportSummary(server.transport),
+          enabled: server.enabled,
+        })),
+      ),
+      Effect.orElseSucceed((): ReadonlyArray<ManagedServer> => []),
+    );
+
     const readShell = (threadId: string) =>
       projections.getThreadShell(ThreadId.make(threadId)).pipe(Effect.orElseSucceed(() => null));
 

@@ -20,7 +20,7 @@ export function setAgentWakes(threadId: string, wakes: AgentWakes): void {
 /**
  * `showAgentWakeTimes`: the experimental variant that always shows each agent's next wake (or
  * last run). Off by default, so the shelf stays quiet. Per browser, like the other personal
- * switches, until a Personal settings page exists.
+ * switches; Settings › Personal and the palette both flip it.
  */
 export const useShowAgentWakeTimes = create<{ showAgentWakeTimes: boolean }>()(
   persist((): { showAgentWakeTimes: boolean } => ({ showAgentWakeTimes: false }), {

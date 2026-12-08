@@ -69,7 +69,7 @@ export function useWatchPaletteItem(
   };
 }
 
-/** "Toggle watch pressure", checked while it is on. Moves to the Personal settings page later. */
+/** "Toggle watch pressure", checked while it is on; Settings › Personal has it too, with the stage times. */
 export function useWatchPressurePaletteItem(): CommandPaletteActionItem {
   const gt = useGT();
   const enabled = usePressureSettings((settings) => settings.enabled);

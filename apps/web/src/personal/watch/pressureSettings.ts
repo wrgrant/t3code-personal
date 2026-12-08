@@ -4,8 +4,8 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import { MINUTE_MS, type PressureTimes } from "./pressureMachine";
 
 /**
- * Watch pressure's settings, kept per browser like the other personal settings until the Personal
- * settings page takes them. Stage times are minutes after the finish (of focused, visible time).
+ * Watch pressure's settings, kept per window like the other personal settings and shown on
+ * Settings › Personal. Stage times are minutes after the finish (of focused, visible time).
  */
 export interface PressureSettings {
   enabled: boolean;

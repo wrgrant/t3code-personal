@@ -6,13 +6,16 @@ import {
   SettingsSection,
 } from "~/components/settings/settingsLayout";
 import { Switch } from "~/components/ui/switch";
+import { useShowAgentWakeTimes } from "../agents/agentWakesStore";
 import { useComposerVimStore } from "../composerVim/composerVimStore";
 import { DefaultToolsSection } from "../threadTools/DefaultToolsSection";
+import { WatchPressureSection } from "../watch/WatchPressureSection";
 
 /** Settings › Personal: the fork's own settings. */
 export function PersonalSettingsPanel() {
   const gt = useGT();
   const vim = useComposerVimStore((state) => state.enabled);
+  const wakeTimes = useShowAgentWakeTimes((state) => state.showAgentWakeTimes);
   return (
     <SettingsPageContainer>
       <DefaultToolsSection />
@@ -31,6 +34,24 @@ export function PersonalSettingsPanel() {
           }
         />
       </SettingsSection>
+      <SettingsSection id="personal-agents" title={gt`Agents shelf`}>
+        <SettingsRow
+          id="personal-agent-wake-times"
+          devicePreference
+          title={gt`Agent wake times`}
+          description={gt`Experimental. Always show each agent's next wake, or when it last ran. Off keeps the shelf quiet. Saved in this window.`}
+          control={
+            <Switch
+              checked={wakeTimes}
+              aria-label={gt`Agent wake times`}
+              onCheckedChange={(showAgentWakeTimes) =>
+                useShowAgentWakeTimes.setState({ showAgentWakeTimes })
+              }
+            />
+          }
+        />
+      </SettingsSection>
+      <WatchPressureSection />
     </SettingsPageContainer>
   );
 }
