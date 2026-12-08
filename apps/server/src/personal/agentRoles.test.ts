@@ -71,4 +71,35 @@ describe("agent roles on the server", () => {
       }),
     ),
   );
+
+  it.effect("keeps each agent's soul slug beside its role, and drops it with the role", () =>
+    withFile((filePath) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const file = yield* makeAgentRolesFile(filePath);
+        yield* file.set("david", "inner");
+        yield* file.set("studio", "area");
+        assert.strictEqual(yield* file.setSoul("david", "david"), true);
+        assert.strictEqual(yield* file.setSoul("studio", "t3-personal"), true);
+        assert.strictEqual(yield* file.setSoul("worker", "worker"), false);
+        const reopened = yield* makeAgentRolesFile(filePath);
+        assert.deepStrictEqual(reopened.souls(), { david: "david", studio: "t3-personal" });
+        assert.deepStrictEqual(reopened.roles(), { david: "inner", studio: "area" });
+        yield* reopened.set("studio", null);
+        yield* reopened.observe(event("thread.deleted", "david"));
+        assert.deepStrictEqual((yield* makeAgentRolesFile(filePath)).souls(), {});
+        // A file without souls, as older servers wrote it, still reads.
+        yield* fs.writeFileString(filePath, JSON.stringify({ roles: { a: "inner" } }));
+        assert.deepStrictEqual((yield* makeAgentRolesFile(filePath)).roles(), { a: "inner" });
+        // A malformed slug is dropped on its own; the roles survive it.
+        yield* fs.writeFileString(
+          filePath,
+          JSON.stringify({ roles: { a: "inner", b: "area" }, soul: { a: "../etc", b: "b" } }),
+        );
+        const mixed = yield* makeAgentRolesFile(filePath);
+        assert.deepStrictEqual(mixed.roles(), { a: "inner", b: "area" });
+        assert.deepStrictEqual(mixed.souls(), { b: "b" });
+      }),
+    ),
+  );
 });

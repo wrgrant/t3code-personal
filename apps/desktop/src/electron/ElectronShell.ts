@@ -32,6 +32,14 @@ const isAppLaunchUrl = (url: URL) =>
   url.hash.length === 0 &&
   [...url.searchParams.keys()].join() === "text";
 
+// personal agentSoul: the SOUL.md dialog opens the file in Obsidian, obsidian://open?vault=&file= only.
+const isObsidianOpenUrl = (url: URL) =>
+  url.protocol === "obsidian:" &&
+  url.host === "open" &&
+  url.username.length === 0 &&
+  url.hash.length === 0 &&
+  [...url.searchParams.keys()].join() === "vault,file";
+
 // Zed embeds [user@]host in the path; reject passwords and ports there.
 const ZED_SSH_PATHNAME = /^\/(?:[^/@:]+@)?[^/@:]+\/.*$/;
 
@@ -58,6 +66,7 @@ export function parseSafeExternalUrl(rawUrl: unknown): Option.Option<string> {
     const url = new URL(rawUrl);
     return SAFE_WEB_PROTOCOLS.has(url.protocol) ||
       isAppLaunchUrl(url) ||
+      isObsidianOpenUrl(url) ||
       isRemoteEditorUrl(url) ||
       isLocalEditorFileUrl(url)
       ? Option.some(url.href)

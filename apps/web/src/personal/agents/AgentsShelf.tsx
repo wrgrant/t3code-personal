@@ -10,7 +10,7 @@ import {
 import type { ContextMenuSource, ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { useGT } from "gt-react";
-import { AlarmClockIcon, AlarmClockOffIcon, MoonIcon } from "lucide-react";
+import { AlarmClockIcon, AlarmClockOffIcon, FileWarningIcon, MoonIcon } from "lucide-react";
 import * as Schema from "effect/Schema";
 import { type MouseEvent as ReactMouseEvent, useEffect } from "react";
 
@@ -29,7 +29,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { QuietRowTrailing, ThreadWorkingDot } from "../sidebar/QuietRow";
 import { fetchWorkItemsWithWakes, type WorkItem } from "../workItems/workItemsClient";
 import { setThreadWorkItems, useWorkItemsDataStore } from "../workItems/workItemsStore";
-import { useAgentRolesStore } from "./agentRolesStore";
+import { useAgentRolesStore, useAgentSoul } from "./agentRolesStore";
 import {
   type AgentRole,
   type AgentRowInput,
@@ -186,7 +186,14 @@ function AgentRow(props: {
     format: { hour12: resolveHour12(timestampFormat) },
   };
   const note = agentRowNote(rowInput);
-  const detail = agentRowDetail(rowInput);
+  const soul = useAgentSoul(key);
+  // A SOUL.md the server can't serve: the agent runs on a notice instead (the dialog says why).
+  const soulFlag =
+    soul !== null && soul.status !== null && soul.status !== "ok"
+      ? gt`SOUL.md not loaded (${{ status: soul.status }})`
+      : null;
+  const detail =
+    soulFlag === null ? agentRowDetail(rowInput) : [...agentRowDetail(rowInput), soulFlag];
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   const open = () =>
     void navigate({
@@ -232,6 +239,14 @@ function AgentRow(props: {
               <span className="min-w-0 grow truncate">{props.agent.title}</span>
               {/* The note is compact and always whole; a long name truncates instead. */}
               {note === null ? null : <AgentNote note={note} />}
+              {soulFlag === null ? null : (
+                <FileWarningIcon
+                  data-agent-soul-flag
+                  role="img"
+                  aria-label={soulFlag}
+                  className="size-3 shrink-0 text-warning-foreground/80"
+                />
+              )}
               <QuietRowTrailing
                 threadKey={key}
                 hidden={false}

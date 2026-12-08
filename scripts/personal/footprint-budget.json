@@ -70,6 +70,11 @@
       "feature": "devElectron",
       "why": "The second-instance handler that focuses the running window lives here, so a tagged dev launch must return before it."
     },
+    "apps/desktop/src/electron/ElectronShell.ts": {
+      "lines": 9,
+      "feature": "agentSoul",
+      "why": "The desktop opens only allowlisted external link shapes here; the SOUL.md dialog's Obsidian button needs exactly obsidian://open?vault=&file=."
+    },
     "apps/server/src/http.ts": {
       "lines": 2,
       "feature": "settleWhenDone",
@@ -91,14 +96,14 @@
       "why": "t3_pending_request answers questions here, so one line refuses a decision card, which only the user answers from the card."
     },
     "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts": {
-      "lines": 15,
-      "feature": "threadTools",
-      "why": "Claude's query options, its init message and its live query exist only inside the adapter, so the deny rules, the reported server list and Claude's per-tool token counts (getContextUsage, exposed as the query session's optional contextUsage) go through one call each into personal/threadTools/providerHooks.ts."
+      "lines": 18,
+      "feature": ["threadTools", "agentSoul"],
+      "why": "Claude's query options, its init message and its live query exist only inside the adapter, so the deny rules, the reported server list and Claude's per-tool token counts (getContextUsage, exposed as the query session's optional contextUsage) go through one call each into personal/threadTools/providerHooks.ts. The thread's soul joins the system-prompt append where the adapter builds it at process open."
     },
     "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts": {
-      "lines": 2,
-      "feature": "threadTools",
-      "why": "Codex's session config is assembled only inside the adapter; one spread adds the fork's disabled servers."
+      "lines": 7,
+      "feature": ["threadTools", "agentSoul"],
+      "why": "Codex's session config is assembled only inside the adapter; one spread adds the fork's disabled servers. The thread's soul joins the turn's additionalContext as numbered application entries where the params are assembled."
     },
     "apps/server/src/orchestration-v2/EffectOutbox.ts": {
       "lines": 3,
@@ -292,6 +297,31 @@
       "lines": 2,
       "feature": "threadTools",
       "why": "A scheduled task's new thread is launched only here, so the switches thread-tools.json maps to the task id join that launch before its first turn starts."
+    },
+    "apps/server/src/orchestration-v2/ProviderSessionManager.ts": {
+      "lines": 2,
+      "feature": "agentSoul",
+      "why": "Every provider's session runtime is opened here before any turn, resume or compaction reaches it; mapping the opened runtime through AgentSoul.withSoulTurns adds the thread's soul to all three, for every provider."
+    },
+    "packages/provider-acp/src/server/adapter.ts": {
+      "lines": 1,
+      "feature": "agentSoul",
+      "why": "ACP agents' (Antigravity's) runtime instructions are built inside the adapter; one argument passes the thread's soul."
+    },
+    "packages/provider-core/src/server/ProviderAdapter.ts": {
+      "lines": 2,
+      "feature": "agentSoul",
+      "why": "The turn input every adapter receives is defined here; threadInstructions is one optional field beside agentFeedback."
+    },
+    "packages/provider-core/src/server/runtimeInstructions.ts": {
+      "lines": 6,
+      "feature": "agentSoul",
+      "why": "Every adapter builds its runtime instructions here and re-sends them after a compaction or when they change, so ending them with the thread's instructions carries the soul through compaction on every provider."
+    },
+    "packages/provider-cursor/src/server/adapter.ts": {
+      "lines": 1,
+      "feature": "agentSoul",
+      "why": "Grok Build's runtime instructions are built inside the adapter; one argument passes the thread's soul."
     }
   }
 }

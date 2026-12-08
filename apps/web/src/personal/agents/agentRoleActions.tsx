@@ -1,7 +1,7 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ContextMenuItem, ScopedThreadRef } from "@t3tools/contracts";
 import { msg, useGT } from "gt-react";
-import { AlarmClockIcon, BotIcon, BotOffIcon } from "lucide-react";
+import { AlarmClockIcon, BotIcon, BotOffIcon, ScrollTextIcon } from "lucide-react";
 
 import { ITEM_ICON_CLASS, type CommandPaletteActionItem } from "~/components/CommandPalette.logic";
 import type { ThreadActionMenuId } from "~/components/threadActionMenu.logic";
@@ -10,10 +10,12 @@ import { m, type MessageResolver } from "~/i18n/messages";
 import { canMakeAgent, setAgentRole, useAgentRolesStore } from "./agentRolesStore";
 import type { AgentRole } from "./agentShelf.logic";
 import { toggleShowAgentWakeTimes, useShowAgentWakeTimes } from "./agentWakesStore";
+import { openSoulDialog } from "./SoulDialog";
 
 // Not upstream's menu ids: handleAgentRoleChoice claims them before upstream's switch.
 const MENU_PREFIX = "personal:agent:";
-const menuId = (choice: AgentRole | "none") => `${MENU_PREFIX}${choice}` as ThreadActionMenuId;
+const menuId = (choice: AgentRole | "none" | "soul") =>
+  `${MENU_PREFIX}${choice}` as ThreadActionMenuId;
 
 function assign(threadRef: ScopedThreadRef, role: AgentRole | null, resolve: MessageResolver) {
   setAgentRole(threadRef, role, () =>
@@ -24,7 +26,10 @@ function assign(threadRef: ScopedThreadRef, role: AgentRole | null, resolve: Mes
   );
 }
 
-/** A `flatMap` callback that puts "Make agent ▸" just after the menu's Pin item. */
+/**
+ * A `flatMap` callback that puts "Make agent ▸" just after the menu's Pin item, and for an agent
+ * "Instructions…" (its SOUL.md) after that.
+ */
 export function withAgentRoleMenuItem(threadRef: ScopedThreadRef, resolve: MessageResolver = m) {
   const role = useAgentRolesStore.getState().roles[scopedThreadKey(threadRef)] ?? null;
   const offered = canMakeAgent(threadRef);
@@ -49,6 +54,7 @@ export function withAgentRoleMenuItem(threadRef: ScopedThreadRef, resolve: Messa
               { id: menuId("none"), label: resolve(msg("Not an agent")), checked: role === null },
             ],
           },
+          ...(role === null ? [] : [{ id: menuId("soul"), label: resolve(msg("Instructions…")) }]),
         ]
       : [item];
 }
@@ -61,6 +67,10 @@ export function handleAgentRoleChoice(
 ): boolean {
   if (!value.startsWith(MENU_PREFIX)) return false;
   const choice = value.slice(MENU_PREFIX.length);
+  if (choice === "soul") {
+    openSoulDialog(threadRef);
+    return true;
+  }
   assign(threadRef, choice === "inner" || choice === "area" ? choice : null, resolve);
   return true;
 }
@@ -94,6 +104,16 @@ export function useAgentRolePaletteItems(
       title: gt`Make agent: Not an agent`,
       icon: <BotOffIcon className={ITEM_ICON_CLASS} />,
       run: async () => assign(threadRef, null, m),
+    });
+  }
+  if (role !== null) {
+    items.push({
+      kind: "action",
+      value: "action:agent-soul",
+      searchTerms: ["agent", "soul", "instructions", "SOUL.md", "prompt", "identity"],
+      title: gt`Agent instructions (SOUL.md)`,
+      icon: <ScrollTextIcon className={ITEM_ICON_CLASS} />,
+      run: async () => openSoulDialog(threadRef),
     });
   }
   return items;

@@ -17,6 +17,7 @@ import * as ServerConfig from "../config.ts";
 import { authenticateRawRouteWithScope } from "../http.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import { forkParked } from "../serverActivation.ts";
+import * as AgentSoul from "./agentSoul/AgentSoul.ts";
 
 /** The web client's "Make agent" marks a thread as a standing agent here; the shelf reads it. */
 const AGENT_ROLES_ROUTE = "/api/personal/agent-roles";
@@ -25,24 +26,42 @@ const AGENT_ROLES_ROUTE = "/api/personal/agent-roles";
 export const AgentRole = Schema.Literals(["inner", "area"]);
 export type AgentRole = typeof AgentRole.Type;
 
-const RolesFile = Schema.Struct({ roles: Schema.Record(Schema.String, AgentRole) });
+/** A SOUL.md lives at `agents/<slug>/SOUL.md` in the vault (`personal/agentSoul/soulFile.ts`). */
+export const SOUL_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
+export const SoulSlug = Schema.String.check(Schema.isPattern(SOUL_SLUG_PATTERN));
+
+const RolesFile = Schema.Struct({
+  roles: Schema.Record(Schema.String, AgentRole),
+  /** Each agent thread's SOUL.md slug; a malformed one is dropped on read, not the whole file. */
+  soul: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+});
 const RolesJson = Schema.fromJsonString(RolesFile);
 const decodeRoles = Schema.decodeUnknownEffect(RolesJson);
 const encodeRoles = Schema.encodeEffect(RolesJson);
 
 type Roles = Readonly<Record<string, AgentRole>>;
+type Souls = Readonly<Record<string, string>>;
 
-/** Agent roles in a small JSON file beside, not inside, T3's database. */
+/** Agent roles and SOUL.md slugs in a small JSON file beside, not inside, T3's database. */
 export const makeAgentRolesFile = Effect.fnUntraced(function* (filePath: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  let roles: Roles = yield* fs.readFileString(filePath).pipe(
+  let { roles, souls } = yield* fs.readFileString(filePath).pipe(
     Effect.flatMap(decodeRoles),
-    Effect.map((file): Roles => ({ ...file.roles })),
+    Effect.map((file): { roles: Roles; souls: Souls } => ({
+      roles: { ...file.roles },
+      souls: Object.fromEntries(
+        Object.entries(file.soul ?? {}).filter(
+          ([threadId, slug]) => threadId in file.roles && SOUL_SLUG_PATTERN.test(slug),
+        ),
+      ),
+    })),
     // A missing or unreadable file starts empty.
-    Effect.orElseSucceed((): Roles => ({})),
+    Effect.orElseSucceed((): { roles: Roles; souls: Souls } => ({ roles: {}, souls: {} })),
   );
-  const save = Effect.suspend(() => encodeRoles({ roles })).pipe(
+  const save = Effect.suspend(() =>
+    encodeRoles(Object.keys(souls).length === 0 ? { roles } : { roles, soul: souls }),
+  ).pipe(
     Effect.flatMap((contents) => writeFileStringAtomically({ filePath, contents })),
     Effect.provideService(FileSystem.FileSystem, fs),
     Effect.provideService(Path.Path, path),
@@ -50,17 +69,31 @@ export const makeAgentRolesFile = Effect.fnUntraced(function* (filePath: string)
       Effect.logWarning("Agent roles could not save their file", { cause }),
     ),
   );
-  /** Sets the thread's role, or clears it with null. */
+  const without = <V>(record: Readonly<Record<string, V>>, key: string) => {
+    const { [key]: _previous, ...rest } = record;
+    return rest;
+  };
+  /** Sets the thread's role, or clears it with null; a thread that stops being an agent loses its soul. */
   const set = (threadId: string, role: AgentRole | null) =>
     Effect.suspend(() => {
       if ((roles[threadId] ?? null) === role) return Effect.void;
-      const { [threadId]: _previous, ...rest } = roles;
-      roles = role === null ? rest : { ...rest, [threadId]: role };
+      roles = role === null ? without(roles, threadId) : { ...roles, [threadId]: role };
+      if (role === null) souls = without(souls, threadId);
       return save;
+    });
+  /** Sets an agent thread's SOUL.md slug, or clears it with null. False when the thread is no agent. */
+  const setSoul = (threadId: string, slug: string | null) =>
+    Effect.suspend(() => {
+      if (slug !== null && !(threadId in roles)) return Effect.succeed(false);
+      if ((souls[threadId] ?? null) === slug) return Effect.succeed(true);
+      souls = slug === null ? without(souls, threadId) : { ...souls, [threadId]: slug };
+      return Effect.as(save, true);
     });
   return {
     roles: (): Roles => roles,
+    souls: (): Souls => souls,
     set,
+    setSoul,
     /** A deleted thread stops being an agent; settling, archiving and runs leave the role alone. */
     observe: (event: Pick<OrchestrationV2DomainEvent, "type" | "threadId">) =>
       event.type === "thread.deleted" && event.threadId in roles
@@ -73,7 +106,9 @@ export class AgentRoles extends Context.Service<
   AgentRoles,
   {
     readonly roles: Effect.Effect<Roles>;
+    readonly souls: Effect.Effect<Souls>;
     readonly setRole: (threadId: string, role: AgentRole | null) => Effect.Effect<void>;
+    readonly setSoul: (threadId: string, slug: string | null) => Effect.Effect<boolean>;
   }
 >()("t3/personal/agentRoles") {}
 
@@ -84,18 +119,32 @@ const make = Effect.gen(function* () {
   const file = yield* makeAgentRolesFile(
     path.join(config.stateDir, "personal", "agent-roles.json"),
   );
+  const soul = AgentSoul.register({ stateDir: config.stateDir, souls: file.souls });
+  yield* Effect.addFinalizer(() => Effect.sync(soul.unregister));
   const start = forkParked(
-    Stream.runForEach(engine.streamDomainEvents, file.observe).pipe(
+    Stream.runForEach(engine.streamDomainEvents, (event) =>
+      Effect.andThen(file.observe(event), soul.observe(event)),
+    ).pipe(
       Effect.catchCause((cause) => Effect.logWarning("Agent roles event stream failed", { cause })),
     ),
   );
   return {
     start,
-    service: AgentRoles.of({ roles: Effect.sync(file.roles), setRole: file.set }),
+    service: AgentRoles.of({
+      roles: Effect.sync(file.roles),
+      souls: Effect.sync(file.souls),
+      setRole: file.set,
+      setSoul: file.setSoul,
+    }),
   };
 });
 
-const SetRoleBody = Schema.Struct({ threadId: Schema.String, role: Schema.NullOr(AgentRole) });
+/** `role`, `soul` or both; a role cleared to null takes the soul with it. */
+const SetRoleBody = Schema.Struct({
+  threadId: Schema.String,
+  role: Schema.optionalKey(Schema.NullOr(AgentRole)),
+  soul: Schema.optionalKey(Schema.NullOr(SoulSlug)),
+});
 
 const listRoute = (agentRoles: AgentRoles["Service"]) =>
   HttpRouter.add(
@@ -103,7 +152,13 @@ const listRoute = (agentRoles: AgentRoles["Service"]) =>
     AGENT_ROLES_ROUTE,
     Effect.gen(function* () {
       yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
-      return HttpServerResponse.jsonUnsafe({ roles: yield* agentRoles.roles });
+      const souls = yield* agentRoles.souls;
+      return HttpServerResponse.jsonUnsafe({
+        roles: yield* agentRoles.roles,
+        soul: souls,
+        // Each soul's load status, so the shelf can flag one the agent isn't getting.
+        soulStatus: yield* Effect.promise(() => AgentSoul.soulStatuses(souls)),
+      });
     }),
   );
 
@@ -119,8 +174,15 @@ const setRoute = (agentRoles: AgentRoles["Service"]) =>
         Effect.option,
       );
       if (body._tag === "None") return HttpServerResponse.text("Bad Request", { status: 400 });
-      yield* agentRoles.setRole(body.value.threadId, body.value.role);
-      return HttpServerResponse.jsonUnsafe({ role: body.value.role });
+      const { threadId, role, soul } = body.value;
+      if (role !== undefined) yield* agentRoles.setRole(threadId, role);
+      if (soul !== undefined && !(yield* agentRoles.setSoul(threadId, soul))) {
+        return HttpServerResponse.text("Only an agent thread has a soul", { status: 409 });
+      }
+      return HttpServerResponse.jsonUnsafe({
+        role: (yield* agentRoles.roles)[threadId] ?? null,
+        soul: (yield* agentRoles.souls)[threadId] ?? null,
+      });
     }),
   );
 
@@ -137,6 +199,6 @@ const layerService = Layer.effect(
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
     const agentRoles = yield* AgentRoles;
-    return Layer.mergeAll(listRoute(agentRoles), setRoute(agentRoles));
+    return Layer.mergeAll(listRoute(agentRoles), setRoute(agentRoles), AgentSoul.route);
   }),
 ).pipe(Layer.provide(layerService));

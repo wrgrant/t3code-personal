@@ -8,9 +8,26 @@ import type { AgentRole } from "./agentShelf.logic";
 /** The server's route (apps/server/src/personal/agentRoles.ts) owns the roles. */
 const ROUTE = "/api/personal/agent-roles";
 
+/** Why an agent's SOUL.md isn't reaching it, or "ok" (`personal/agentSoul/soulFile.ts`). */
+export type SoulStatus =
+  | "ok"
+  | "missing"
+  | "uncommitted"
+  | "symlink"
+  | "over-cap"
+  | "invalid-slug"
+  | "unreadable";
+
+export interface AgentSoulMirror {
+  readonly slug: string;
+  readonly status: SoulStatus | null;
+}
+
 interface AgentRolesState {
   /** A mirror of every connected server's agent roles, by thread key. */
   roles: Readonly<Record<string, AgentRole>>;
+  /** Each agent's SOUL.md slug and load status, by thread key. */
+  souls: Readonly<Record<string, AgentSoulMirror>>;
   /** Each environment's keys, so one environment's refresh leaves the others' roles. */
   byEnvironment: Readonly<Record<string, ReadonlyArray<string>>>;
   /** Environments whose server answered without the fork's route (an upstream server). */
@@ -19,6 +36,7 @@ interface AgentRolesState {
 
 export const useAgentRolesStore = create<AgentRolesState>()(() => ({
   roles: {},
+  souls: {},
   byEnvironment: {},
   unserved: {},
 }));
@@ -39,13 +57,20 @@ const isNotFound = (error: unknown) =>
 function setEnvironmentRoles(
   environmentId: EnvironmentId,
   entries: ReadonlyArray<readonly [string, AgentRole]>,
+  soulEntries: ReadonlyArray<readonly [string, AgentSoulMirror]> = [],
 ) {
   useAgentRolesStore.setState((state) => {
     const roles: Record<string, AgentRole> = { ...state.roles };
-    for (const key of state.byEnvironment[environmentId] ?? []) delete roles[key];
+    const souls: Record<string, AgentSoulMirror> = { ...state.souls };
+    for (const key of state.byEnvironment[environmentId] ?? []) {
+      delete roles[key];
+      delete souls[key];
+    }
     for (const [key, role] of entries) roles[key] = role;
+    for (const [key, soul] of soulEntries) souls[key] = soul;
     return {
       roles,
+      souls,
       byEnvironment: { ...state.byEnvironment, [environmentId]: entries.map(([key]) => key) },
     };
   });
@@ -53,7 +78,11 @@ function setEnvironmentRoles(
 
 /** Replaces the environment's part of the mirror with its server's roles. */
 export async function refreshAgentRoles(environmentId: EnvironmentId): Promise<void> {
-  let body: { roles?: Readonly<Record<string, AgentRole>> };
+  let body: {
+    roles?: Readonly<Record<string, AgentRole>>;
+    soul?: Readonly<Record<string, string>>;
+    soulStatus?: Readonly<Record<string, SoulStatus>>;
+  };
   try {
     body = (await requestEnvironmentRoute(environmentId, ROUTE)) as typeof body;
   } catch (error) {
@@ -65,13 +94,31 @@ export async function refreshAgentRoles(environmentId: EnvironmentId): Promise<v
     }
     throw error;
   }
+  const keyOf = (threadId: string) =>
+    scopedThreadKey({ environmentId, threadId } as ScopedThreadRef);
   setEnvironmentRoles(
     environmentId,
-    Object.entries(body.roles ?? {}).map(
-      ([threadId, role]) =>
-        [scopedThreadKey({ environmentId, threadId } as ScopedThreadRef), role] as const,
+    Object.entries(body.roles ?? {}).map(([threadId, role]) => [keyOf(threadId), role] as const),
+    Object.entries(body.soul ?? {}).map(
+      ([threadId, slug]) =>
+        [keyOf(threadId), { slug, status: body.soulStatus?.[threadId] ?? null }] as const,
     ),
   );
+}
+
+export function useAgentSoul(threadKey: string | null): AgentSoulMirror | null {
+  return useAgentRolesStore((state) =>
+    threadKey === null ? null : (state.souls[threadKey] ?? null),
+  );
+}
+
+/** Points the agent at `agents/<slug>/SOUL.md`, or clears it with null, then refreshes the mirror. */
+export async function setAgentSoul(threadRef: ScopedThreadRef, slug: string | null): Promise<void> {
+  await requestEnvironmentRoute(threadRef.environmentId, ROUTE, {
+    method: "POST",
+    body: JSON.stringify({ threadId: threadRef.threadId, soul: slug }),
+  });
+  await refreshAgentRoles(threadRef.environmentId);
 }
 
 function setLocal(key: string, role: AgentRole | null) {
