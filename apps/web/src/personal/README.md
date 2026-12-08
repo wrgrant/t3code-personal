@@ -338,7 +338,8 @@ stdio and HTTP) and the ones T3's settings define, such as fusion. A T3-managed 
 session and listed as off, with T3 and its URL as its source. A default applies to every thread
 without its own switch, running ones included, on their next turn.
 
-The composer's Thread tools menu shows each server by a readable name ("Gmail" for
+The composer's Thread tools menu lists T3's servers and the provider servers the thread's own
+provider loads (a Codex-only server is not in a Cursor session), each by a readable name ("Gmail" for
 `claude_ai_gmail`), its source as dim metadata, its two sizes ("49 · 28.6k": up front, then the
 full size dimmer) over a bar of the full size on a shared scale, and its switch in one column;
 long text truncates with the full text on hover. Up front is what the thread's own provider pays
@@ -370,8 +371,7 @@ that does nothing. Codex's plugin and app servers (`codex_apps`, the ChatGPT con
 (`~/.cursor/mcp.json`), Antigravity (each T3 profile's `config/mcp_config.json`) and Gemini CLI
 (`~/.gemini/settings.json`) load their own files with no per-session way to leave a server out;
 `providerConfigs.ts` reads those files on every listing and forgets servers that left them. Such a
-server lists as on with its switch disabled and "Set in Cursor's config; can't switch off here",
-only in threads of a provider that loads it; `thread_tools` refuses to switch it, and no default
+server lists as on with its switch disabled and "Set in Cursor's config; can't switch off here"; `thread_tools` refuses to switch it, and no default
 turns it off. Cursor's project file (`<repo>/.cursor/mcp.json`) depends on the thread's folder and
 isn't read.
 

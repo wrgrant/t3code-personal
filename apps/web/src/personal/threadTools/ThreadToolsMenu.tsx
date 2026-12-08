@@ -51,10 +51,12 @@ export function ThreadToolsMenu(props: {
   if (thread === null) return null;
 
   const provider = nativeProvider(props.provider);
-  // A server another provider loads from its own config is not in this session, and a disabled
-  // switch for it would only be noise.
+  // A server only other providers load from their own config is not in this session: its switch
+  // would do nothing and its size would inflate the total. T3's own servers reach every provider.
   const rows = switches.servers.filter(
-    (row) => row.locked.length === 0 || (provider !== null && row.providers.includes(provider)),
+    (row) =>
+      row.providers.length === 0 ||
+      (provider === null ? row.locked.length === 0 : row.providers.includes(provider)),
   );
   // T3's own server is always on and not switchable here, but its tools fill the prompt too.
   const onServers = [
