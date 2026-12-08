@@ -93,6 +93,49 @@ try {
     }),
   );
   NodeFS.symlinkSync(NodePath.join(slots, "b"), NodePath.join(dir, "live"));
+  // agentSoul: a vault with a committed SOUL.md (two versions, then an uncommitted edit).
+  const vault = NodePath.join(dir, "vault");
+  const soulFile = NodePath.join(vault, "agents/probe/SOUL.md");
+  NodeFS.mkdirSync(NodePath.dirname(soulFile), { recursive: true });
+  const vaultGit = (...gitArgs) =>
+    NodeChildProcess.execFileSync("git", ["-C", vault, ...gitArgs], {
+      env: {
+        ...baseEnv,
+        GIT_AUTHOR_NAME: "Sample Writer",
+        GIT_AUTHOR_EMAIL: "writer@example.com",
+        GIT_COMMITTER_NAME: "Sample Writer",
+        GIT_COMMITTER_EMAIL: "writer@example.com",
+      },
+    });
+  vaultGit("init", "-q");
+  const soulText = (job) =>
+    `# Probe\n\nYou are Probe, a sample agent.\n\n## Job\n${job}\n\n## Boundaries\n- Ask before anything outward-facing.\n`;
+  NodeFS.writeFileSync(soulFile, soulText("Check that the soul reaches the model."));
+  vaultGit("add", "-f", "agents/probe/SOUL.md");
+  vaultGit("commit", "-qm", "Add the Probe soul");
+  NodeFS.writeFileSync(
+    soulFile,
+    soulText("Check that the soul reaches the model, after every compaction too."),
+  );
+  vaultGit("commit", "-qam", "Probe: survive compaction");
+  // The replay agent behind a tee, so the check can read what an ACP agent was sent.
+  const acpInput = NodePath.join(dir, "acp-input.log");
+  const replayWrapper = NodePath.join(dir, "replay-tee.mjs");
+  NodeFS.writeFileSync(
+    replayWrapper,
+    `import * as ChildProcess from "node:child_process";
+import * as FS from "node:fs";
+const child = ChildProcess.spawn(process.execPath, process.argv.slice(2), {
+  stdio: ["pipe", "inherit", "inherit"],
+});
+process.stdin.on("data", (chunk) => {
+  FS.appendFileSync(${JSON.stringify(acpInput)}, chunk);
+  child.stdin.write(chunk);
+});
+process.stdin.on("end", () => child.stdin.end());
+child.on("exit", (code) => process.exit(code ?? 0));
+`,
+  );
   NodeFS.mkdirSync(NodePath.join(serverHome, "userdata"), { recursive: true });
   // Replay (dev) stands in for a paid provider.
   NodeFS.writeFileSync(
@@ -105,7 +148,10 @@ try {
           config: {
             source: "local",
             commandPath: process.execPath,
-            commandArgs: [NodePath.join(repoRoot, "apps/server/scripts/dev-replay-agent.ts")],
+            commandArgs: [
+              replayWrapper,
+              NodePath.join(repoRoot, "apps/server/scripts/dev-replay-agent.ts"),
+            ],
           },
         },
       },
@@ -133,6 +179,7 @@ try {
         T3_PERSONAL_SERVER_LIVE: NodePath.join(dir, "live"),
         T3_PERSONAL_SWAP_CMD: "true",
         T3_PERSONAL_SWAP_CANCEL_CMD: "true",
+        T3_PERSONAL_VAULT_DIR: vault,
       },
     },
   );
@@ -290,11 +337,49 @@ try {
   await page.getByText("Vim mode", { exact: true }).waitFor({ timeout: 10_000 });
   await page.screenshot({ path: NodePath.join(outDir, "remote-env-check-personal-settings.png") });
 
+  // agentSoul: make the thread an agent, point it at the soul, run a turn, and read the dialog.
+  await page.goto("t3code-dev://app/#/");
+  await page.getByText("Remote env check").first().click({ timeout: 30_000 });
+  await runCommand("Make agent: Inner circle");
+  await page
+    .locator("[data-agents-shelf]")
+    .getByText("Remote env check")
+    .waitFor({ timeout: 10_000 });
+  await runCommand("Agent instructions (SOUL.md)");
+  const soulDialog = page.getByTestId("agent-soul-dialog");
+  await soulDialog.getByRole("textbox").fill("probe");
+  await soulDialog.getByRole("button", { name: "Save" }).click();
+  await soulDialog.locator('[data-soul-state="unknown"]').waitFor({ timeout: 10_000 });
+  await page.keyboard.press("Escape");
+  NodeChildProcess.execFileSync(
+    process.execPath,
+    [serverBin, "thread", "send", threadId, "Check the soul", "--wait", "--base-dir", serverHome],
+    { env: baseEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+  );
+  const acpSoul = NodeFS.readFileSync(acpInput, "utf8").includes("after every compaction too");
+  if (!acpSoul) throw new Error("The ACP agent was not sent the committed SOUL.md");
+  NodeFS.appendFileSync(soulFile, "- Draft: an edit not committed yet.\n");
+  await runCommand("Agent instructions (SOUL.md)");
+  await soulDialog.locator('[data-soul-state="applied"]').waitFor({ timeout: 10_000 });
+  await soulDialog.getByText("Probe: survive compaction").click();
+  const soulShots = [];
+  for (const scheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await sleep(500);
+    const shot = NodePath.join(outDir, `agent-soul-dialog-${scheme}.png`);
+    await page.screenshot({ path: shot });
+    soulShots.push(shot);
+  }
+  await page.emulateMedia({ colorScheme: null });
+
   console.log(`Connection: ${session}`);
   console.log(`Update pill: ${await banner.innerText()}`);
   console.log(`Work items strip: ${itemTitle}`);
   console.log("Watch: kept by the server across a reload");
   console.log(`Settings › Personal: ${defaultTools} default tools listed`);
+  console.log(
+    `Agent soul: applied after a turn; the ACP agent was sent it (${soulShots.join(", ")})`,
+  );
   console.log(`PASS. Screenshot: ${screenshot}`);
 } catch (error) {
   console.error(`FAIL: ${error instanceof Error ? error.message : String(error)}`);

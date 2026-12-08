@@ -205,6 +205,54 @@ Standing agents (inner circle and area-of-focus agents) leave the thread list fo
 
 Files: `apps/server/src/personal/agentRoles.ts`, `apps/web/src/personal/agents/`, `apps/server/src/server.ts`, `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/chat/ThreadTimeline.tsx`
 
+### `agentSoul`
+
+Each standing agent can run on a `SOUL.md` in the vault (`agents/<slug>/SOUL.md`): its name, job,
+boundaries and pointers to runbooks. T3 hands it to the model with its own runtime instructions,
+so a compaction can't erode it, on every provider.
+
+- **Hooks:** server: the agent-roles layer (`agentRoles.ts`) keeps an optional `soul` map
+  (`{ soul: { <threadId>: "<slug>" } }`, POST `{ threadId, soul | null }`, agents only), starts
+  `personal/agentSoul/AgentSoul.ts` and merges its route, GET `/api/personal/agent-soul?threadId=`
+  (owner scope): path, status, applied or pending, size against the cap, and the last 8 commits
+  with diffs. `ProviderSessionManager` maps each opened session runtime through `AgentSoul.withSoulTurns` (a proxy), which
+  passes every turn, resume and compaction input through `withThreadInstructions`: it sets
+  `threadInstructions` and never fails. Web: the
+  agent's menu (shelf row or sidebar) gains "Instructions…" through `withAgentRoleMenuItem`, the
+  palette gains "Agent instructions (SOUL.md)", `PersonalHost` mounts `SoulDialogHost`, and a shelf
+  row shows a warning icon when the file can't be served.
+- **Rules:** the server serves the committed version (`git show HEAD:`), never the working file,
+  so a half-written edit never reaches a model; the dialog shows uncommitted edits as such. Over
+  10,000 characters, a symlink (committed or on disk), a path that leaves the vault, an invalid
+  slug or any read failure serves a one-line notice naming the file and the problem instead, and
+  never fails the turn. Each thread pins the version it loaded until its context ends (a
+  compaction, a fresh-context run or a new native session), so a commit doesn't bust the prompt
+  cache mid-context; pins live in `<stateDir>/personal/agent-soul-pins.json`. The vault is
+  `T3_PERSONAL_VAULT_DIR`, else `~/Documents/My vault`.
+- **Per provider:** Claude appends it to the system prompt when its process opens, and a new pin
+  reopens the process (resuming the same session), unless background work is running in it. Codex sends it as
+  `additionalContext` application entries, split under 3,600 bytes each
+  (`personal/agentSoul/codexContext.ts`). Grok Build (cursor) and Gemini (ACP) append it to the
+  runtime text they re-send after a compaction or a change; cursor reports no compaction, so its
+  pin renews only on a new native session or a fresh-context run. Opencode and Muse don't pass
+  runtime instructions, so they don't get it.
+- **Why there:** the turn input is the one value every adapter receives, and
+  `buildRuntimeInstructions` is where cursor and ACP already rebuild and re-send their runtime
+  text; Claude's system-prompt append and Codex's `additionalContext` are each built once in their
+  adapter.
+- **Core edits:** `ProviderSessionManager.ts` (one map where it opens the runtime),
+  `provider-core` `ProviderAdapter.ts` (the optional `threadInstructions` field) and
+  `runtimeInstructions.ts` (appends it), one field in the cursor and ACP adapters' calls,
+  `ClaudeAdapterV2.ts` (the append, and the soul in the key that reopens the query) and
+  `CodexAdapterV2.ts` (one call), and `ElectronShell.ts` (the exact
+  `obsidian://open` link shape).
+- **Tests:** `agentSoul/soulFile.test.ts` (a real git vault: committed vs pending, missing, cap,
+  symlinks, invalid slug, history), `pins.test.ts`, `delivery.test.ts` (each adapter's delivery and
+  the Codex split), `AgentSoul.test.ts` (pin until compaction, pending vs applied, restart),
+  `soulDialog.logic.test.ts`, and `apps/desktop/src/personal/obsidianLink.test.ts`.
+
+Files: `apps/server/src/personal/agentSoul/`, `apps/server/src/personal/agentRoles.ts`, `apps/web/src/personal/agents/`, `apps/desktop/src/personal/`, `apps/server/src/orchestration-v2/ProviderSessionManager.ts`, `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`, `packages/provider-core/src/server/ProviderAdapter.ts`, `packages/provider-core/src/server/runtimeInstructions.ts`, `packages/provider-cursor/src/server/adapter.ts`, `packages/provider-acp/src/server/adapter.ts`, `apps/desktop/src/electron/ElectronShell.ts`
+
 ### `peek`
 
 Option-click a sidebar row, or Option+Enter in Cmd+K, to read and reply to a thread without
@@ -742,7 +790,8 @@ The script starts a second fork server (its own home, fake build slots, Replay (
 web dev server, and dev Electron with the local environment off, its own `HOME` and a mock
 keychain, so it never meets the live window. It pairs Electron to the server through the UI,
 prints the connection kind (`dpop-access-token`), checks that the work items strip and the update
-pill appear, that a Watch set from the palette survives a reload, and that the palette's "Default
-tools…" opens Settings › Personal with the server's defaults listed, saves screenshots, and stops everything. Extend its checks when a new feature calls a
+pill appear, that a Watch set from the palette survives a reload, that the palette's "Default
+tools…" opens Settings › Personal with the server's defaults listed, that an agent's SOUL.md
+dialog reads the paired server and the ACP agent is sent the committed soul, saves screenshots, and stops everything. Extend its checks when a new feature calls a
 fork route. It launches Electron directly: `dev-electron.mjs` would take over `t3code-dev://`
 links from the live window.

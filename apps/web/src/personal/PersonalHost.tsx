@@ -1,4 +1,5 @@
 import { AgentRolesSync } from "./agents/AgentRolesSync";
+import { SoulDialogHost } from "./agents/SoulDialog";
 import { ThreadPeekHost } from "./peek/ThreadPeekDialog";
 import { QuickThreadDialogHost } from "./quickThread/QuickThreadDialog";
 import { SettleWhenDoneSync } from "./settleWhenDone/SettleWhenDoneSync";
@@ -13,6 +14,7 @@ export function PersonalHost() {
       <AgentRolesSync />
       <QuickThreadDialogHost />
       <SettleWhenDoneSync />
+      <SoulDialogHost />
       <ThreadPeekHost />
       <UpdateSwapBanner />
       <VimScrollHost />
