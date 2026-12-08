@@ -19,17 +19,20 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../../config.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { forkParked } from "../../serverActivation.ts";
-import { applyItemSignal, itemEventOf, itemSignalOf } from "./eventRules.ts";
+import { applyItemSignal, eventReason, itemEventOf, itemSignalOf } from "./eventRules.ts";
 import { formatTurnBlock, formatWakeDigest, formatWakeLine } from "./format.ts";
 import * as Rules from "./rules.ts";
 import * as ThreadIds from "./threadIds.ts";
 import {
+  decisionClosePayload,
   WAKE_MESSAGE_PREFIX,
   type WorkItemDecisionRef,
   WorkItemWakeRef,
   WorkItemWakeReason,
 } from "./schemas.ts";
 import {
+  type CardRaise,
+  type DecisionCard,
   isOpenStatus,
   type QueuedWake,
   type WorkItem,
@@ -356,7 +359,22 @@ export const runDueWakes = Effect.gen(function* () {
       }
       store.clearWake(item.id, wakeAt);
     }
+    // An expired card withdraws itself and wakes its thread to re-ask or decide without it.
+    for (const card of store.expireCards(now)) {
+      const item = store.get(card.itemId);
+      if (item === undefined) continue;
+      store.enqueueWake(
+        {
+          key: `${item.id}:event:decision_expired:${card.requestId}:${now}`,
+          threadId: card.threadId,
+          itemId: item.id,
+          reason: JSON.stringify(eventReason("decision_expired")),
+        },
+        now,
+      );
+    }
   });
+  yield* sendCardClosures(store);
   yield* sendQueuedWakes(store);
 });
 
@@ -402,6 +420,94 @@ export const closeDecision = Effect.fn("WorkItems.closeDecision")(function* (
   const store = yield* requireStore;
   const now = yield* Clock.currentTimeMillis;
   yield* Effect.sync(() => Rules.closeDecision(store, threadId, decision, now));
+});
+
+/*
+ * Decision cards' lifecycle lives in the item store (`decision_cards`), so every writer (the
+ * orchestrator's hooks, the tools, the strip, the CLI and the wake check) reads one record. These are
+ * no-ops before the store opens.
+ */
+
+export const decisionCard = (requestId: string) => Effect.sync(() => current?.card(requestId));
+
+export const respondToCard = Effect.fn("WorkItems.respondToCard")(function* (
+  requestId: string,
+  state: "answered" | "dismissed",
+) {
+  const store = current;
+  const now = yield* Clock.currentTimeMillis;
+  return store?.transaction(() => store.respondToCard(requestId, state, now));
+});
+
+export const raiseCard = Effect.fn("WorkItems.raiseCard")(function* (input: CardRaise) {
+  const store = current;
+  const now = yield* Clock.currentTimeMillis;
+  return store?.transaction(() => store.raiseCard(input, now));
+});
+
+export const supersedeCard = Effect.fn("WorkItems.supersedeCard")(function* (requestId: string) {
+  const now = yield* Clock.currentTimeMillis;
+  return current?.closeCard(requestId, "superseded", "replaced by a newer card", now, {
+    pendingClose: false,
+  });
+});
+
+/** Open cards, in every thread or one named in any id form. */
+export const listOpenCards = Effect.fn("WorkItems.listOpenCards")(function* (
+  threadId: string | undefined,
+) {
+  const store = yield* requireStore;
+  const thread = threadId === undefined ? undefined : yield* normalizeThreadId(threadId);
+  return Rules.listOpenCards(store, thread, yield* Clock.currentTimeMillis);
+});
+
+/** Takes down one card the store has closed but its thread still shows. */
+const sendCardClosure = Effect.fn("WorkItems.sendCardClosure")(function* (
+  store: WorkItemStore,
+  card: DecisionCard,
+  commandId: CommandId,
+) {
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const shell = yield* threads.getThreadShell(ThreadId.make(card.threadId));
+  if (shell !== null && shell.deletedAt === null) {
+    yield* threads.dispatch({
+      type: "extension.dispatch",
+      commandId,
+      threadId: shell.id,
+      payload: decisionClosePayload(card.requestId),
+    });
+  }
+  store.settleCard(card.requestId, card.closedAt);
+});
+
+/** Takes down every card the store closed outside a thread: a CLI withdrawal, a closed item, expiry. */
+const sendCardClosures = Effect.fn("WorkItems.sendCardClosures")(function* (store: WorkItemStore) {
+  for (const card of store.cardsPendingClose()) {
+    const commandId = CommandId.make(`personal-decision-close:${card.requestId}:${card.closedAt}`);
+    yield* sendCardClosure(store, card, commandId).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Decision card close failed", { requestId: card.requestId, cause }),
+      ),
+    );
+  }
+});
+
+/**
+ * Withdraws an item's open card in `threadId` and takes it down now; the wake check retries a
+ * take-down that fails. With no open card it says so.
+ */
+export const withdrawCard = Effect.fn("WorkItems.withdrawCard")(function* (
+  threadId: string,
+  item: string,
+  reason: string | undefined,
+  commandId: CommandId,
+) {
+  const store = yield* requireStore;
+  const result = yield* orFail(
+    Rules.withdrawCard(store, threadId, item, reason, yield* Clock.currentTimeMillis),
+  );
+  if (result.withdrawn) yield* sendCardClosure(store, result.card, commandId);
+  return result;
 });
 
 const TURN_CONTEXT_TIMEOUT_MS = 2_000;

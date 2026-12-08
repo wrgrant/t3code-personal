@@ -51,6 +51,7 @@ export const WorkItemDecisionInput = Schema.Struct({
       }),
     ).check(Schema.isMaxLength(DECISION_LIMITS.options)),
   ),
+  expiresAt: Schema.optional(Schema.String),
 });
 export type WorkItemDecisionInput = typeof WorkItemDecisionInput.Type;
 
@@ -63,6 +64,12 @@ export const WorkItemDecisionToolInput = Schema.Struct({
     Schema.Array(
       Schema.Struct({ label: TrimmedNonEmptyString, description: TrimmedNonEmptyString }),
     ),
+  ),
+  expiresAt: Schema.optional(
+    Schema.String.annotate({
+      description:
+        "ISO 8601 time the question stops mattering, such as the end of a decision window. The card then withdraws itself and you wake to re-ask or decide without the answer.",
+    }),
   ),
 });
 export type WorkItemDecisionToolInput = typeof WorkItemDecisionToolInput.Type;
@@ -93,6 +100,7 @@ export const fitDecisionInput = (input: WorkItemDecisionToolInput): WorkItemDeci
       : `${input.recommendation}\n\nMore options: ${extra.map((option) => option.label).join("; ")}.`;
   return {
     item: input.item,
+    ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
     question: fitText(input.question, DECISION_LIMITS.question),
     recommendation: fitText(recommendation, DECISION_LIMITS.recommendation),
     ...(input.options === undefined
@@ -116,10 +124,22 @@ export const DecisionOpenPayload = Schema.Struct({
   ...WorkItemDecisionInput.fields,
 });
 
+/** The `extension.dispatch` payload that takes down a card the item store has closed. */
+export const DecisionClosePayload = Schema.Struct({
+  kind: Schema.Literal("work-item.decision.close"),
+  requestId: TrimmedNonEmptyString,
+});
+
+export const DecisionPayload = Schema.Union([DecisionOpenPayload, DecisionClosePayload]);
+
 /** The JSON an `extension.dispatch` carries to open a decision card. */
 const encodeDecisionOpen = Schema.encodeSync(Schema.toCodecJson(DecisionOpenPayload));
 export const decisionOpenPayload = (input: WorkItemDecisionInput) =>
   encodeDecisionOpen({ kind: "work-item.decision.open", ...input });
+
+const encodeDecisionClose = Schema.encodeSync(Schema.toCodecJson(DecisionClosePayload));
+export const decisionClosePayload = (requestId: string) =>
+  encodeDecisionClose({ kind: "work-item.decision.close", requestId });
 
 /*
  * A decision's runtime request id names its item and revision, and the queued answer's message id

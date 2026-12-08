@@ -25,6 +25,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import * as CheckpointStore from "../../checkpointing/CheckpointStore.ts";
@@ -41,6 +42,7 @@ import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ProviderRuntimeRecoveryService from "../../orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
 import * as RuntimeLayer from "../../orchestration-v2/runtimeLayer.ts";
+import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
@@ -52,6 +54,7 @@ import * as SourceControlProviderRegistry from "../../sourceControl/SourceContro
 import * as VcsDriverRegistry from "../../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import * as WorkItemHooks from "./orchestratorHooks.ts";
+import * as Rules from "./rules.ts";
 import {
   decisionOpenPayload,
   fitDecisionInput,
@@ -327,7 +330,10 @@ const withThread = <A, E>(
   ) => Effect.Effect<
     A,
     E,
-    Orchestrator.OrchestratorV2 | EffectWorker.OrchestrationEffectWorkerV2 | EventSink.EventSinkV2
+    | Orchestrator.OrchestratorV2
+    | EffectWorker.OrchestrationEffectWorkerV2
+    | EventSink.EventSinkV2
+    | ThreadManagementService.ThreadManagementService
   >,
 ) =>
   Effect.gen(function* () {
@@ -367,13 +373,20 @@ const withThread = <A, E>(
     }).pipe(Effect.provide(makeLayerTest(database)));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
 
-const openCard = (threadId: ThreadId, item: string, key: string, question = "Which finish?") =>
+const openCard = (
+  threadId: ThreadId,
+  item: string,
+  key: string,
+  question = "Which finish?",
+  expiresAt?: string,
+) =>
   ({
     type: "extension.dispatch",
     commandId: CommandId.make(`ask-${key}`),
     threadId,
     payload: decisionOpenPayload({
       item,
+      ...(expiresAt === undefined ? {} : { expiresAt }),
       question,
       recommendation: "Matte matches the trim.",
       options: [
@@ -585,4 +598,210 @@ it("leaves other requests and messages to upstream", () => {
   assert.equal(WorkItemHooks.decisionAnswerText("message-1", "Yes"), "Yes");
   assert.isFalse(WorkItemHooks.isDecisionRequestId("approval:abc"));
   assert.isTrue(WorkItemHooks.isDecisionRequestId("decision:wi_0123456789ab:4"));
+});
+
+/** The quiet rows the thread shows for cards taken down unanswered. */
+const quietRows = (threadId: ThreadId) =>
+  Effect.gen(function* () {
+    const projection = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(threadId);
+    return projection.turnItems.flatMap((item) =>
+      item.type === "system_notice" ? [item.message] : [],
+    );
+  });
+
+it.effect(
+  "withdraws a card: no answer, one quiet row, nothing to the agent, item unchanged; a late answer is told why",
+  () => {
+    const threadId = ThreadId.make("birch-withdraw");
+    return withThread(threadId, (store) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const item = store.add(
+          {
+            ownerThreadId: threadId,
+            requester: "william",
+            title: "Finish",
+            status: "waiting on William",
+          },
+          1,
+        );
+        yield* orchestrator.dispatch(openCard(threadId, item.ref, "withdraw"));
+        const requestId = `decision:${item.id}:${item.revision}`;
+        assert.lengthOf(store.openCards({ threadId }), 1);
+
+        const result = yield* WorkItems.withdrawCard(
+          threadId,
+          item.ref,
+          "settled in chat",
+          CommandId.make("withdraw-1"),
+        );
+        assert.deepInclude(result, { withdrawn: true });
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(
+          projection.runtimeRequests.find((r) => r.id === requestId)?.status,
+          "cancelled",
+        );
+        assert.lengthOf(yield* pendingCards(threadId), 0);
+        assert.isNull(
+          (yield* orchestrator.getThreadShell(threadId))?.pendingRuntimeRequest ?? null,
+        );
+        assert.deepEqual(yield* quietRows(threadId), ["Withdrawn: settled in chat"]);
+        // Nothing goes to the asking agent, and the item keeps its status.
+        assert.lengthOf(projection.messages, 0);
+        assert.lengthOf(projection.runs, 0);
+        assert.equal(store.get(item.id)?.status, "waiting on William");
+        const card = store.card(requestId)!;
+        assert.equal(card.state, "withdrawn");
+        assert.isFalse(card.pendingClose);
+        assert.deepEqual(
+          card.history.map((event) => event.event),
+          ["raised", "withdrawn"],
+        );
+
+        // A late click, from a stale window or the phone, is told why and sends nothing.
+        const late = yield* Effect.flip(
+          orchestrator.dispatch(answerCard(threadId, requestId, "late")),
+        );
+        assert.include(
+          String((late as { cause?: unknown }).cause),
+          "This card was withdrawn: settled in chat",
+        );
+        assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).messages, 0);
+
+        // Again: nothing open, which is not an error.
+        const again = yield* WorkItems.withdrawCard(
+          threadId,
+          item.ref,
+          undefined,
+          CommandId.make("withdraw-2"),
+        );
+        assert.deepEqual(again, { withdrawn: false, message: "No open card for W1." });
+
+        // Asking again at the same revision opens the card again.
+        yield* orchestrator.dispatch(openCard(threadId, item.ref, "reask"));
+        assert.deepEqual(
+          (yield* pendingCards(threadId)).map((request) => request.id),
+          [requestId],
+        );
+        assert.equal(store.card(requestId)?.state, "open");
+      }),
+    );
+  },
+);
+
+it.effect("closing an item done or dropped withdraws its card, from any writer", () => {
+  const threadId = ThreadId.make("birch-closed");
+  return withThread(threadId, (store) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const done = store.add({ ownerThreadId: threadId, requester: "william", title: "Ship" }, 1);
+      const dropped = store.add({ ownerThreadId: threadId, requester: "william", title: "Pad" }, 2);
+      yield* orchestrator.dispatch(openCard(threadId, done.ref, "done"));
+      yield* orchestrator.dispatch(openCard(threadId, dropped.ref, "dropped"));
+      assert.lengthOf(yield* pendingCards(threadId), 2);
+
+      // The strip and the tools go through WorkItems; the CLI writes the file through the rules.
+      yield* WorkItems.updateItem(threadId, done.ref, { status: "done" });
+      Rules.updateItem(store, threadId, dropped.ref, { status: "dropped" }, 3);
+      assert.lengthOf(store.openCards({ threadId }), 0);
+      assert.lengthOf(yield* pendingCards(threadId), 2);
+      // The server's wake check takes them down.
+      yield* WorkItems.runDueWakes;
+      assert.lengthOf(yield* pendingCards(threadId), 0);
+      assert.sameMembers(yield* quietRows(threadId), [
+        "Withdrawn: item closed (done)",
+        "Withdrawn: item closed (dropped)",
+      ]);
+      assert.lengthOf(store.cardsPendingClose(), 0);
+      assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).messages, 0);
+      // A second pass has nothing left to do.
+      yield* WorkItems.runDueWakes;
+      assert.lengthOf(yield* quietRows(threadId), 2);
+    }),
+  );
+});
+
+it.effect("an expired card withdraws itself and wakes its thread with one quiet row", () => {
+  const threadId = ThreadId.make("birch-expired");
+  return withThread(threadId, (store) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const item = store.add({ ownerThreadId: threadId, requester: "william", title: "Venue" }, 1);
+      yield* orchestrator.dispatch(
+        openCard(threadId, item.ref, "expiring", "Which venue?", "1970-01-01T00:10:00Z"),
+      );
+      const requestId = `decision:${item.id}:${item.revision}`;
+      assert.equal(store.card(requestId)?.expiresAt, 600_000);
+      yield* WorkItems.runDueWakes;
+      assert.lengthOf(yield* pendingCards(threadId), 1);
+
+      yield* TestClock.adjust("11 minutes");
+      yield* WorkItems.runDueWakes;
+      assert.lengthOf(yield* pendingCards(threadId), 0);
+      assert.equal(store.card(requestId)?.state, "expired");
+      assert.deepEqual(yield* quietRows(threadId), ["Withdrawn: expired"]);
+      const wakes = (yield* orchestrator.getThreadProjection(threadId)).messages;
+      assert.lengthOf(wakes, 1);
+      assert.equal(wakes[0]?.notification?.summary, "Decision expired W1 Venue");
+      assert.include(wakes[0]!.text, "Re-ask with t3_request_decision");
+      // The item is still open, and a late answer is told the card expired.
+      assert.equal(store.get(item.id)?.status, "worker on it");
+      const late = yield* Effect.flip(
+        orchestrator.dispatch(answerCard(threadId, requestId, "expired")),
+      );
+      assert.include(
+        String((late as { cause?: unknown }).cause),
+        "This card was withdrawn: expired",
+      );
+    }),
+  );
+});
+
+it.effect("records each card's lifecycle: amended, superseded, answered", () => {
+  const threadId = ThreadId.make("birch-lifecycle");
+  return withThread(threadId, (store) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const item = store.add({ ownerThreadId: threadId, requester: "william", title: "Trim" }, 1);
+      const first = `decision:${item.id}:${item.revision}`;
+      yield* orchestrator.dispatch(openCard(threadId, item.ref, "life-1"));
+      const raised = (yield* pendingCards(threadId))[0]!;
+      yield* orchestrator.dispatch(openCard(threadId, item.ref, "life-2", "Which trim, really?"));
+      // Amended in place: the same request, untouched, so the phone isn't notified again.
+      assert.deepEqual((yield* pendingCards(threadId))[0], raised);
+      assert.equal(store.card(first)?.question, "Which trim, really?");
+
+      const changed = store.update(item.id, { note: "New supplier" }, 2)!;
+      yield* orchestrator.dispatch(openCard(threadId, item.ref, "life-3"));
+      const second = `decision:${item.id}:${changed.revision}`;
+      assert.equal(store.card(first)?.state, "superseded");
+      assert.deepEqual(yield* quietRows(threadId), ["Replaced by a newer card"]);
+      const late = yield* Effect.flip(
+        orchestrator.dispatch(answerCard(threadId, first, "life-late")),
+      );
+      assert.include(
+        String((late as { cause?: unknown }).cause),
+        "This card was withdrawn: replaced by a newer card",
+      );
+
+      // A normal answer closes the card and its item as before, with no quiet row.
+      yield* orchestrator.dispatch(answerCard(threadId, second, "life-answer"));
+      yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+      assert.equal(store.get(item.id)?.status, "done");
+      assert.equal(store.card(second)?.state, "answered");
+      assert.deepEqual(yield* quietRows(threadId), ["Replaced by a newer card"]);
+      assert.deepEqual(
+        store.card(first)!.history.map((event) => event.event),
+        ["raised", "amended", "superseded"],
+      );
+      assert.deepEqual(
+        store.card(second)!.history.map((event) => event.event),
+        ["raised", "answered"],
+      );
+      const reply = (yield* orchestrator.getThreadProjection(threadId)).messages.find(
+        (message) => message.id === `async-answer:${second}`,
+      );
+      assert.equal(reply?.text, "Matte");
+    }),
+  );
 });

@@ -1,4 +1,5 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
@@ -58,6 +59,15 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
     () => [undefined],
     (input) =>
       Effect.gen(function* () {
+        if (input.expiresAt !== undefined) {
+          const expiresAt = yield* parseWakeAt(input.expiresAt);
+          if (expiresAt == null || expiresAt <= (yield* Clock.currentTimeMillis)) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "expiresAt must be an ISO 8601 time in the future.",
+            });
+          }
+        }
         const { threads, projection } = yield* readThread();
         const result = yield* threads
           .dispatch({
@@ -69,6 +79,28 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
           .pipe(Effect.mapError(dispatchFailure));
         return { sequence: result.sequence };
       }),
+  ),
+  // Same access as asking: the caller's own thread, which must be able to write.
+  t3_withdraw_decision: McpToolAccess.writesThreads(
+    () => [undefined],
+    (input) =>
+      Effect.gen(function* () {
+        const { projection } = yield* readThread();
+        const result = yield* WorkItems.withdrawCard(
+          String(projection.thread.id),
+          input.item,
+          input.reason,
+          yield* newCommandId(),
+        ).pipe(
+          Effect.mapError((error) =>
+            error._tag === "OrchestratorMcpFailure" ? error : dispatchFailure(error),
+          ),
+        );
+        return { withdrawn: result.withdrawn, message: result.message };
+      }),
+  ),
+  t3_list_decisions: McpToolAccess.readsAsCaller((input) =>
+    Effect.map(WorkItems.listOpenCards(input.threadId), (cards) => ({ cards })),
   ),
   item_list: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {

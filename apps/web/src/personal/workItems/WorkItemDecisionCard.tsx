@@ -117,6 +117,10 @@ interface Failure {
   readonly retry: () => void;
 }
 
+/** The server's answer to a late click on a card taken down unanswered: final, nothing to retry. */
+const WITHDRAWN = "This card was withdrawn";
+const isWithdrawn = (failure: Failure | undefined) => failure?.message.includes(WITHDRAWN) === true;
+
 /**
  * The card itself. `onSend` and `onDismiss` resolve to a failure's reason, or undefined once the
  * server took the command. A failure stays on the card with a Retry, beside the answer it was for;
@@ -142,7 +146,8 @@ export function DecisionCardView({
   const [responding, setResponding] = useState(false);
   const [chosen, setChosen] = useState<string | undefined>(undefined);
   const [failure, setFailure] = useState<Failure | undefined>(undefined);
-  const disabled = !canOperate || responding;
+  const withdrawn = isWithdrawn(failure);
+  const disabled = !canOperate || responding || withdrawn;
 
   async function run(action: () => Promise<string | undefined>, retry: () => void) {
     setResponding(true);
@@ -175,7 +180,7 @@ export function DecisionCardView({
   return (
     <ComposerBanner.Root
       detached
-      variant={failure === undefined ? "default" : "error"}
+      variant={failure === undefined || withdrawn ? "default" : "error"}
       className="mb-2"
       role="region"
       aria-label={header}
@@ -233,7 +238,12 @@ export function DecisionCardView({
               {gt`Send`}
             </Button>
           </form>
-          {failure !== undefined && (
+          {withdrawn && failure !== undefined && (
+            <div role="alert" className="text-muted-foreground">
+              {failure.message.slice(failure.message.indexOf(WITHDRAWN))}
+            </div>
+          )}
+          {failure !== undefined && !withdrawn && (
             <div role="alert" className="flex items-center gap-2 text-destructive-foreground">
               <span className="min-w-0 flex-1">
                 {gt`Not sent:`} {failure.message}

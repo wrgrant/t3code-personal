@@ -64,6 +64,102 @@ export interface WorkItemPatch {
   readonly wakeAt?: number | null | undefined;
 }
 
+/**
+ * A decision card's lifecycle. `open` is on William's screen; every other state is final until the
+ * same item revision is asked again, which reopens it. `dismissed` is William closing it unanswered.
+ */
+export const CARD_STATES = [
+  "open",
+  "answered",
+  "dismissed",
+  "withdrawn",
+  "superseded",
+  "expired",
+] as const;
+export type CardState = (typeof CARD_STATES)[number];
+/** States that close a card without an answer on the asker's side: a late click is refused. */
+export const WITHDRAWN_STATES: ReadonlySet<CardState> = new Set([
+  "withdrawn",
+  "superseded",
+  "expired",
+]);
+
+export interface CardEvent {
+  readonly at: number;
+  readonly event: string;
+  readonly reason?: string;
+}
+
+export interface DecisionCard {
+  /** `decision:<item id>:<revision>`, the card's runtime request id. */
+  readonly requestId: string;
+  readonly itemId: string;
+  readonly threadId: string;
+  readonly revision: number;
+  readonly question: string;
+  readonly state: CardState;
+  readonly reason: string | null;
+  readonly raisedAt: number;
+  readonly updatedAt: number;
+  readonly expiresAt: number | null;
+  readonly closedAt: number | null;
+  /** Closed here, but the thread's card is still up: the server's wake check takes it down. */
+  readonly pendingClose: boolean;
+  readonly history: ReadonlyArray<CardEvent>;
+}
+
+export interface CardRaise {
+  readonly requestId: string;
+  readonly itemId: string;
+  readonly threadId: string;
+  readonly revision: number;
+  readonly question: string;
+  readonly expiresAt?: number | undefined;
+}
+
+interface CardRow {
+  readonly request_id: string;
+  readonly item_id: string;
+  readonly thread_id: string;
+  readonly revision: number;
+  readonly question: string;
+  readonly state: string;
+  readonly reason: string | null;
+  readonly raised_at: number;
+  readonly updated_at: number;
+  readonly expires_at: number | null;
+  readonly closed_at: number | null;
+  readonly pending_close: number;
+  readonly history: string;
+}
+
+const toCard = (row: CardRow): DecisionCard => ({
+  requestId: row.request_id,
+  itemId: row.item_id,
+  threadId: row.thread_id,
+  revision: row.revision,
+  question: row.question,
+  state: (CARD_STATES as ReadonlyArray<string>).includes(row.state)
+    ? (row.state as CardState)
+    : "open",
+  reason: row.reason,
+  raisedAt: row.raised_at,
+  updatedAt: row.updated_at,
+  expiresAt: row.expires_at,
+  closedAt: row.closed_at,
+  pendingClose: row.pending_close === 1,
+  history: (() => {
+    try {
+      const parsed = JSON.parse(row.history) as CardEvent[];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  })(),
+});
+
+const APPEND_HISTORY = `history = json_insert(history, '$[#]', json_object('at', ?, 'event', ?, 'reason', ?))`;
+
 export interface QueuedWake {
   readonly key: string;
   readonly threadId: string;
@@ -125,6 +221,22 @@ CREATE TABLE IF NOT EXISTS thread_marks (
   thread_id TEXT PRIMARY KEY,
   last_block_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS decision_cards (
+  request_id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  question TEXT NOT NULL,
+  state TEXT NOT NULL,
+  reason TEXT,
+  raised_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  expires_at INTEGER,
+  closed_at INTEGER,
+  pending_close INTEGER NOT NULL DEFAULT 0,
+  history TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS decision_cards_item ON decision_cards (item_id, state);
 CREATE TABLE IF NOT EXISTS item_signals (
   item_id TEXT NOT NULL,
   signal TEXT NOT NULL,
@@ -291,7 +403,154 @@ export class WorkItemStore {
         now,
         id,
       );
+    const status = patch.status ?? current.status;
+    if (isOpenStatus(current.status) && !isOpenStatus(status)) {
+      // Closing an item withdraws its open card, whoever closed it.
+      for (const card of this.openCards({ itemId: id })) {
+        this.closeCard(card.requestId, "withdrawn", `item closed (${status})`, now, {
+          pendingClose: true,
+        });
+      }
+    }
     return this.get(id);
+  }
+
+  card(requestId: string): DecisionCard | undefined {
+    const row = this.#db
+      .prepare("SELECT * FROM decision_cards WHERE request_id = ?")
+      .get(requestId) as CardRow | undefined;
+    return row === undefined ? undefined : toCard(row);
+  }
+
+  /** Open cards, oldest first, optionally for one thread or item. */
+  openCards(filter?: { readonly threadId?: string; readonly itemId?: string }): DecisionCard[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT * FROM decision_cards WHERE state = 'open'
+           AND (?1 IS NULL OR thread_id = ?1) AND (?2 IS NULL OR item_id = ?2)
+         ORDER BY raised_at, request_id`,
+      )
+      .all(filter?.threadId ?? null, filter?.itemId ?? null) as unknown as CardRow[];
+    return rows.map(toCard);
+  }
+
+  /**
+   * Records a card the thread now shows: a new card, an amendment of the open card at the same
+   * revision (new question, same card), or a closed card at that revision opened again.
+   */
+  raiseCard(input: CardRaise, now: number): "raised" | "amended" | "reopened" {
+    const existing = this.card(input.requestId);
+    if (existing === undefined) {
+      this.#db
+        .prepare(
+          `INSERT INTO decision_cards
+            (request_id, item_id, thread_id, revision, question, state, raised_at, updated_at,
+             expires_at, history)
+           VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, json_array(json_object('at', ?, 'event', 'raised')))`,
+        )
+        .run(
+          input.requestId,
+          input.itemId,
+          input.threadId,
+          input.revision,
+          input.question,
+          now,
+          now,
+          input.expiresAt ?? null,
+          now,
+        );
+      return "raised";
+    }
+    const event = existing.state === "open" ? "amended" : "reopened";
+    this.#db
+      .prepare(
+        `UPDATE decision_cards SET question = ?, state = 'open', reason = NULL, closed_at = NULL,
+           pending_close = 0, updated_at = ?, expires_at = ?, ${APPEND_HISTORY}
+         WHERE request_id = ?`,
+      )
+      .run(
+        input.question,
+        now,
+        input.expiresAt ?? (event === "amended" ? existing.expiresAt : null),
+        now,
+        event,
+        null,
+        input.requestId,
+      );
+    return event;
+  }
+
+  /**
+   * Closes an open card as `state`. Only an open card closes this way; returns whether it did.
+   * `pendingClose` marks a card whose thread still shows it, for the server to take down.
+   */
+  closeCard(
+    requestId: string,
+    state: Exclude<CardState, "open" | "answered" | "dismissed">,
+    reason: string | null,
+    now: number,
+    options: { readonly pendingClose: boolean },
+  ): boolean {
+    const result = this.#db
+      .prepare(
+        `UPDATE decision_cards SET state = ?, reason = ?, closed_at = ?, updated_at = ?,
+           pending_close = ?, ${APPEND_HISTORY}
+         WHERE request_id = ? AND state = 'open'`,
+      )
+      .run(state, reason, now, now, options.pendingClose ? 1 : 0, now, state, reason, requestId);
+    return Number(result.changes) > 0;
+  }
+
+  /**
+   * William answered or dismissed the card. A withdrawn card refuses the answer and is returned,
+   * so the caller can say why; otherwise undefined (including a card this store never saw).
+   */
+  respondToCard(
+    requestId: string,
+    state: "answered" | "dismissed",
+    now: number,
+  ): DecisionCard | undefined {
+    const card = this.card(requestId);
+    if (card === undefined) return undefined;
+    if (WITHDRAWN_STATES.has(card.state)) return card;
+    if (card.state === state) return undefined;
+    this.#db
+      .prepare(
+        `UPDATE decision_cards SET state = ?, closed_at = ?, updated_at = ?, ${APPEND_HISTORY}
+         WHERE request_id = ?`,
+      )
+      .run(state, now, now, now, state, null, requestId);
+    return undefined;
+  }
+
+  /** Open cards whose expiry has passed, closed as expired for the server to take down. */
+  expireCards(now: number): DecisionCard[] {
+    const due = this.#db
+      .prepare(
+        "SELECT * FROM decision_cards WHERE state = 'open' AND expires_at IS NOT NULL AND expires_at <= ?",
+      )
+      .all(now) as unknown as CardRow[];
+    return due.flatMap((row) =>
+      this.closeCard(row.request_id, "expired", "expired", now, { pendingClose: true })
+        ? [this.card(row.request_id)!]
+        : [],
+    );
+  }
+
+  cardsPendingClose(): DecisionCard[] {
+    const rows = this.#db
+      .prepare("SELECT * FROM decision_cards WHERE pending_close = 1 ORDER BY closed_at")
+      .all() as unknown as CardRow[];
+    return rows.map(toCard);
+  }
+
+  /** The thread no longer shows the card. */
+  settleCard(requestId: string, closedAt: number | null): void {
+    this.#db
+      .prepare(
+        "UPDATE decision_cards SET pending_close = 0 WHERE request_id = ? AND closed_at IS ?",
+      )
+      .run(requestId, closedAt);
   }
 
   list(ownerThreadId: string, options?: { readonly includeClosed?: boolean }): WorkItem[] {

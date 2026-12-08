@@ -69,3 +69,27 @@ it("shows a thrown failure too, never nothing", async () => {
     .toBeVisible();
   await expect.element(screen.getByRole("textbox", { name: "Your answer" })).toHaveValue("Gloss");
 });
+
+it("says a late answer's card was withdrawn, with nothing to retry", async () => {
+  const onSend = vi
+    .fn<(text: string) => Promise<string | undefined>>()
+    .mockResolvedValue("This card was withdrawn: settled in chat");
+  await using screen = await render(
+    <DecisionCardView
+      header="Panel finish"
+      body={<p>Which finish?</p>}
+      options={options}
+      canOperate
+      onSend={onSend}
+      onDismiss={() => Promise.resolve(undefined)}
+    />,
+    { router: false },
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Matte" }));
+  await expect
+    .element(screen.getByRole("alert").getByText("This card was withdrawn: settled in chat"))
+    .toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: "Satin" })).toBeDisabled();
+  expect(onSend.mock.calls).toEqual([["Matte"]]);
+});

@@ -30,12 +30,15 @@ import type {
 import {
   changedItemNote,
   decisionRequestId,
-  DecisionOpenPayload,
+  type DecisionOpenPayload,
+  DecisionPayload,
   isDecisionRequestId,
   isWakeMessageId,
   parseDecisionRequestId,
 } from "./schemas.ts";
+import * as Rules from "./rules.ts";
 import * as WorkItems from "./WorkItems.ts";
+import { WITHDRAWN_STATES } from "./WorkItemStore.ts";
 
 export { decisionAnswerText, isDecisionRequestId, isWakeMessageId } from "./schemas.ts";
 export { withTurnContext } from "./WorkItems.ts";
@@ -54,7 +57,7 @@ type Emit<E> = <Event extends OrchestrationV2DomainEvent>(
   event: Omit<Event, "id">,
 ) => Effect.Effect<unknown, E>;
 
-const decodeDecisionOpen = Schema.decodeUnknownEffect(DecisionOpenPayload);
+const decodeDecision = Schema.decodeUnknownEffect(DecisionPayload);
 
 /** `t3_pending_request` leaves decision cards to the user, who answers them from the card. */
 export const refuseAgentAnswer = (requestId: string) =>
@@ -72,14 +75,19 @@ export const allowsNoEvents = (command: OrchestrationV2ServerCommand) =>
   command.type === "extension.dispatch" ||
   (command.type === "message.dispatch" && isWakeMessageId(command.messageId));
 
-/** Closes an open card without an answer: a newer card for the same item replaced it. */
-const supersede = Effect.fn("WorkItems.supersede")(function* <E>(
+/**
+ * Takes a card the thread still shows down unanswered: closes its request, node and turn item, and
+ * adds one quiet row saying why. Nothing goes to the agent. A card already closed is left alone.
+ */
+const takeDown = Effect.fn("WorkItems.takeDown")(function* <E>(
   threadId: ThreadId,
   { request, node, item }: ProjectionRuntimeResponseContext,
+  row: string,
   occurredAt: DateTime.Utc,
+  ordinal: number,
   emit: Emit<E>,
 ) {
-  if (request === undefined) return;
+  if (request?.status !== "pending") return false;
   const common = { threadId, nodeId: request.nodeId, occurredAt };
   yield* emit({
     ...common,
@@ -100,24 +108,88 @@ const supersede = Effect.fn("WorkItems.supersede")(function* <E>(
       payload: { ...item, status: "cancelled", completedAt: occurredAt, updatedAt: occurredAt },
     });
   }
+  yield* emit({
+    ...common,
+    type: "turn-item.updated",
+    payload: {
+      id: TurnItemId.make(`turn-item:${request.id}:closed:${DateTime.toEpochMillis(occurredAt)}`),
+      type: "system_notice",
+      threadId,
+      runId: null,
+      nodeId: request.nodeId,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal,
+      status: "completed",
+      title: row,
+      message: row,
+      level: "info",
+      startedAt: occurredAt,
+      completedAt: occurredAt,
+      updatedAt: occurredAt,
+    },
+  });
+  return true;
 });
 
+type PlanStore = Pick<
+  ProjectionStoreV2Shape,
+  "getThread" | "getRuntimeResponseContext" | "getNextTurnItemOrdinal"
+>;
+
 /**
- * Plans a work-item decision card: a non-blocking message-mode question whose request id names its
- * item and revision. One open card per item: a newer revision supersedes older open cards, and the
- * same revision replaces (or reopens) its card in place.
+ * Plans the fork's `extension.dispatch` commands: open (or amend) a decision card, or take down a
+ * card the item store has closed (withdrawn, expired, or its item closed).
  */
 export const plan = Effect.fn("WorkItems.plan")(function* <E>(
   command: ExtensionDispatch,
-  projectionStore: Pick<
-    ProjectionStoreV2Shape,
-    "getThread" | "getRuntimeResponseContext" | "getNextTurnItemOrdinal"
-  >,
+  projectionStore: PlanStore,
   emit: Emit<E>,
 ) {
-  const input = yield* decodeDecisionOpen(command.payload).pipe(
+  const payload = yield* decodeDecision(command.payload).pipe(
     Effect.mapError(() => "The decision card's fields are not valid."),
   );
+  if (payload.kind === "work-item.decision.close") {
+    return yield* closeCard(command.threadId, payload.requestId, projectionStore, emit);
+  }
+  return yield* openCard(command, payload, projectionStore, emit);
+});
+
+const closeCard = Effect.fn("WorkItems.closeCard")(function* <E>(
+  threadId: ThreadId,
+  requestId: string,
+  projectionStore: PlanStore,
+  emit: Emit<E>,
+) {
+  const card = yield* WorkItems.decisionCard(requestId);
+  if (card === undefined || card.state === "open" || card.threadId !== threadId) return;
+  const context = yield* projectionStore.getRuntimeResponseContext(
+    threadId,
+    RuntimeRequestId.make(requestId),
+  );
+  yield* takeDown(
+    threadId,
+    context,
+    Rules.withdrawnRow(card),
+    yield* DateTime.now,
+    yield* projectionStore.getNextTurnItemOrdinal(threadId),
+    emit,
+  );
+});
+
+/**
+ * Opens a work-item decision card: a non-blocking message-mode question whose request id names its
+ * item and revision. One open card per item: a newer revision supersedes older open cards, and the
+ * same revision amends its open card in place (no second notification) or reopens a closed one.
+ */
+const openCard = Effect.fn("WorkItems.openCard")(function* <E>(
+  command: ExtensionDispatch,
+  input: typeof DecisionOpenPayload.Type,
+  projectionStore: PlanStore,
+  emit: Emit<E>,
+) {
   const { threadId } = command;
   const thread = yield* projectionStore.getThread(threadId);
   if (isProviderNativeSubagentThread(thread)) {
@@ -132,17 +204,23 @@ export const plan = Effect.fn("WorkItems.plan")(function* <E>(
   const item = yield* WorkItems.getDecisionItem(threadId, input.item).pipe(
     Effect.mapError((failure) => failure.message),
   );
+  const expiresAt = Rules.parseWakeAt(input.expiresAt);
+  if (!expiresAt.ok) return yield* Effect.fail(expiresAt.message.replace("wakeAt", "expiresAt"));
   const requestId = RuntimeRequestId.make(
     decisionRequestId({ itemId: item.id, revision: item.revision }),
   );
   const occurredAt = yield* DateTime.now;
+  let nextOrdinal = yield* projectionStore.getNextTurnItemOrdinal(threadId);
   // Older revisions' cards: every one still open is superseded by this one.
   for (let revision = item.revision - 1; revision >= 0; revision -= 1) {
+    const olderId = decisionRequestId({ itemId: item.id, revision });
     const older = yield* projectionStore.getRuntimeResponseContext(
       threadId,
-      RuntimeRequestId.make(decisionRequestId({ itemId: item.id, revision })),
+      RuntimeRequestId.make(olderId),
     );
-    if (older.request?.status === "pending") yield* supersede(threadId, older, occurredAt, emit);
+    yield* WorkItems.supersedeCard(olderId);
+    const row = Rules.withdrawnRow({ state: "superseded", reason: null });
+    if (yield* takeDown(threadId, older, row, occurredAt, nextOrdinal, emit)) nextOrdinal += 1;
   }
   const existing = yield* projectionStore.getRuntimeResponseContext(threadId, requestId);
   const existingItem = existing.item?.type === "user_input_request" ? existing.item : undefined;
@@ -151,45 +229,57 @@ export const plan = Effect.fn("WorkItems.plan")(function* <E>(
       `${item.ref} was just decided; its answer is on its way to this thread.`,
     );
   }
+  yield* WorkItems.raiseCard({
+    requestId,
+    itemId: item.id,
+    threadId,
+    revision: item.revision,
+    question: input.question,
+    expiresAt: expiresAt.value ?? undefined,
+  });
+  // An open card amended in place keeps its request as it is, so nothing notifies again.
+  const amending = existing.request?.status === "pending";
 
   const nodeId = existing.request?.nodeId ?? NodeId.make(`node:${requestId}`);
   const common = { threadId, nodeId, occurredAt };
-  yield* emit({
-    ...common,
-    type: "node.updated",
-    payload: {
-      id: nodeId,
-      threadId,
-      runId: null,
-      parentNodeId: null,
-      rootNodeId: nodeId,
-      kind: "user_input_request",
-      status: "waiting",
-      countsForRun: false,
-      providerThreadId: null,
-      providerTurnId: null,
-      nativeItemRef: null,
-      runtimeRequestId: requestId,
-      checkpointScopeId: null,
-      startedAt: existing.node?.startedAt ?? occurredAt,
-      completedAt: null,
-    },
-  });
-  yield* emit({
-    ...common,
-    type: "runtime-request.updated",
-    payload: {
-      id: requestId,
-      nodeId,
-      providerTurnId: null,
-      nativeRequestRef: null,
-      kind: "user_input",
-      status: "pending",
-      responseCapability: { type: "message" },
-      createdAt: existing.request?.createdAt ?? occurredAt,
-      resolvedAt: null,
-    },
-  });
+  if (!amending) {
+    yield* emit({
+      ...common,
+      type: "node.updated",
+      payload: {
+        id: nodeId,
+        threadId,
+        runId: null,
+        parentNodeId: null,
+        rootNodeId: nodeId,
+        kind: "user_input_request",
+        status: "waiting",
+        countsForRun: false,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        runtimeRequestId: requestId,
+        checkpointScopeId: null,
+        startedAt: existing.node?.startedAt ?? occurredAt,
+        completedAt: null,
+      },
+    });
+    yield* emit({
+      ...common,
+      type: "runtime-request.updated",
+      payload: {
+        id: requestId,
+        nodeId,
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "user_input",
+        status: "pending",
+        responseCapability: { type: "message" },
+        createdAt: existing.request?.createdAt ?? occurredAt,
+        resolvedAt: null,
+      },
+    });
+  }
   yield* emit({
     ...common,
     type: "turn-item.updated",
@@ -203,7 +293,7 @@ export const plan = Effect.fn("WorkItems.plan")(function* <E>(
       providerTurnId: null,
       nativeItemRef: null,
       parentItemId: null,
-      ordinal: existingItem?.ordinal ?? (yield* projectionStore.getNextTurnItemOrdinal(threadId)),
+      ordinal: existingItem?.ordinal ?? nextOrdinal,
       status: "waiting",
       title: item.title,
       startedAt: existingItem?.startedAt ?? occurredAt,
@@ -223,6 +313,22 @@ export const plan = Effect.fn("WorkItems.plan")(function* <E>(
       ],
     },
   });
+});
+
+/**
+ * Runs before upstream reads a response to a decision card. A card taken down unanswered
+ * (withdrawn, expired, replaced) refuses a late answer from a stale window or the phone with why,
+ * instead of upstream's bare "not pending"; a dismissal is recorded on the card.
+ */
+export const respond = Effect.fn("WorkItems.respond")(function* (command: RuntimeRequestRespond) {
+  if (!isDecisionRequestId(command.requestId)) return;
+  const card = yield* WorkItems.decisionCard(command.requestId);
+  if (card !== undefined && WITHDRAWN_STATES.has(card.state)) {
+    return yield* Effect.fail(Rules.withdrawnAnswer(card));
+  }
+  if (command.decision === "cancel" || command.decision === "decline") {
+    yield* WorkItems.respondToCard(command.requestId, "dismissed");
+  }
 });
 
 /**
@@ -247,6 +353,9 @@ export const answer = Effect.fn("WorkItems.answer")(function* (
       `Work item ${decision.itemId} is no longer in this thread, so this answer can't be delivered.`,
     );
   }
+  // Atomic with a withdrawal from outside the thread lock: one of the two wins.
+  const withdrawn = yield* WorkItems.respondToCard(command.requestId, "answered");
+  if (withdrawn !== undefined) return yield* Effect.fail(Rules.withdrawnAnswer(withdrawn));
   const followUp = {
     dispatchMode: { type: "queue_after_active" } as const,
     explicitQueue: true as const,

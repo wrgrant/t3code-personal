@@ -1,6 +1,7 @@
 // @effect-diagnostics globalDate:off -- plain functions shared with the bare-node CLI.
 import type { WorkItemDecisionRef, WorkItemWakeReason } from "./schemas.ts";
 import {
+  type DecisionCard,
   isOpenStatus,
   WORK_ITEM_STATUSES,
   type WorkItem,
@@ -173,6 +174,81 @@ export const closeDecision = (
     const item = decisionItem(store, threadId, decision.itemId);
     if (item?.revision === decision.revision) applyPatch(store, item, { status: "done" }, now);
   });
+
+/** The quiet row a thread shows when its card is taken down unanswered. */
+export const withdrawnRow = (card: Pick<DecisionCard, "state" | "reason">) =>
+  card.state === "superseded"
+    ? "Replaced by a newer card"
+    : card.reason
+      ? `Withdrawn: ${card.reason}`
+      : "Card withdrawn";
+
+/** What a late answer to a card taken down unanswered gets back. */
+export const withdrawnAnswer = (card: Pick<DecisionCard, "state" | "reason">) =>
+  `This card was withdrawn${card.reason ? `: ${card.reason}` : "."}`;
+
+export type WithdrawResult =
+  | { readonly withdrawn: true; readonly card: DecisionCard; readonly message: string }
+  | { readonly withdrawn: false; readonly message: string };
+
+/**
+ * Withdraws the open card of an item in `threadId` (by ref or id). The thread still shows it
+ * until the server takes it down; with no open card it says so, which is not a failure.
+ */
+export const withdrawCard = (
+  store: WorkItemStore,
+  threadId: string | undefined,
+  idOrRef: string,
+  reason: string | undefined,
+  now: number,
+): RuleResult<WithdrawResult> =>
+  store.transaction(() => {
+    const item = store.find(idOrRef, threadId);
+    if (item === undefined || (threadId !== undefined && item.ownerThreadId !== threadId)) {
+      return fail(
+        "invalid_request",
+        `No work item ${idOrRef}${threadId === undefined ? "" : " in this thread"}.`,
+      );
+    }
+    const card = store.openCards({ itemId: item.id })[0];
+    const label = /^w\d+$/iu.test(idOrRef.trim()) ? item.ref : item.id;
+    if (card === undefined) {
+      return { ok: true, value: { withdrawn: false, message: `No open card for ${label}.` } };
+    }
+    const why = reason?.trim() || null;
+    store.closeCard(card.requestId, "withdrawn", why, now, { pendingClose: true });
+    const closed = store.card(card.requestId)!;
+    return {
+      ok: true,
+      value: { withdrawn: true, card: closed, message: `${withdrawnRow(closed)} (${label}).` },
+    };
+  });
+
+/** What a tool or the CLI returns for an open card. */
+export const presentCard = (card: DecisionCard, item: WorkItem | undefined, now: number) => {
+  const minutes = Math.max(0, Math.round((now - card.raisedAt) / 60_000));
+  return {
+    item: item?.ref ?? card.itemId,
+    itemId: card.itemId,
+    ...(item === undefined ? {} : { title: item.title }),
+    threadId: card.threadId,
+    question: card.question,
+    raisedAt: new Date(card.raisedAt).toISOString(),
+    ...(card.expiresAt === null ? {} : { expiresAt: new Date(card.expiresAt).toISOString() }),
+    age:
+      minutes < 60
+        ? `${minutes}m`
+        : minutes < 48 * 60
+          ? `${Math.floor(minutes / 60)}h ${minutes % 60}m`
+          : `${Math.floor(minutes / 1440)}d`,
+  };
+};
+
+/** Open cards, for one thread or all, as tools and the CLI list them. */
+export const listOpenCards = (store: WorkItemStore, threadId: string | undefined, now: number) =>
+  store
+    .openCards(threadId === undefined ? undefined : { threadId })
+    .map((card) => presentCard(card, store.get(card.itemId), now));
 
 /** What a tool, the strip or the CLI returns for an item: ISO times, no empty fields. */
 export const presentItem = (item: WorkItem) => ({

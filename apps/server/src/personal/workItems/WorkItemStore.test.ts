@@ -92,4 +92,44 @@ describe("WorkItemStore", () => {
     second.close();
     NodeFS.rmSync(dir, { recursive: true, force: true });
   });
+
+  it("keeps one record per card through its lifecycle", () => {
+    const store = open();
+    const item = store.add({ ownerThreadId: "a", requester: "william", title: "Venue" }, 1);
+    const card = { requestId: "decision:x:0", itemId: item.id, threadId: "a", revision: 0 };
+    assert.strictEqual(store.raiseCard({ ...card, question: "Q?", expiresAt: 50 }, 2), "raised");
+    assert.strictEqual(store.raiseCard({ ...card, question: "Q2?" }, 3), "amended");
+    assert.deepInclude(store.card(card.requestId), { question: "Q2?", expiresAt: 50 });
+    assert.deepStrictEqual(store.expireCards(49), []);
+    assert.strictEqual(store.expireCards(50)[0]?.state, "expired");
+    // A late answer to an expired card is refused with the card; reopening clears that.
+    assert.strictEqual(store.respondToCard(card.requestId, "answered", 51)?.state, "expired");
+    assert.strictEqual(store.raiseCard({ ...card, question: "Q3?" }, 52), "reopened");
+    assert.strictEqual(store.respondToCard(card.requestId, "answered", 53), undefined);
+    assert.strictEqual(store.card(card.requestId)?.state, "answered");
+    assert.isFalse(
+      store.closeCard(card.requestId, "withdrawn", "late", 54, { pendingClose: true }),
+    );
+    assert.deepStrictEqual(
+      store.card(card.requestId)?.history.map((event) => event.event),
+      ["raised", "amended", "expired", "reopened", "answered"],
+    );
+  });
+
+  it("withdraws an item's open card when the item closes, whoever closes it", () => {
+    const store = open();
+    const item = store.add({ ownerThreadId: "a", requester: "william", title: "Venue" }, 1);
+    const card = { requestId: "decision:y:0", itemId: item.id, threadId: "a", revision: 0 };
+    store.raiseCard({ ...card, question: "Q?" }, 2);
+    store.update(item.id, { status: "blocked" }, 3);
+    assert.strictEqual(store.card(card.requestId)?.state, "open");
+    store.update(item.id, { status: "dropped" }, 4);
+    assert.deepInclude(store.card(card.requestId), {
+      state: "withdrawn",
+      reason: "item closed (dropped)",
+      pendingClose: true,
+    });
+    store.settleCard(card.requestId, 4);
+    assert.lengthOf(store.cardsPendingClose(), 0);
+  });
 });

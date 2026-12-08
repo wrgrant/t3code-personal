@@ -24,6 +24,10 @@ Commands:
           An empty --note or --wake clears it. Done wakes the requester thread.
   get     <ref|id> [--thread <id>]   (--thread is needed for a ref like W2)
   list    [--thread <id>] [--all (include done and dropped)] [--wakes (only items with a wake)]
+  withdraw <ref|id> --thread <id> [--reason <text>]
+          Withdraws the item's open decision card; the running server takes it down within
+          seconds. With no open card it prints {"withdrawn": false, ...} and exits 0.
+  decisions [--thread <id>]   Open decision cards, with question, raisedAt, expiresAt and age.
 
 --owner, --wake-at and --url are accepted for --thread, --wake and --link.
 
@@ -101,6 +105,7 @@ const run = (argv: ReadonlyArray<string>) => {
           url: { type: "string", multiple: true },
           link: { type: "string", multiple: true },
           note: { type: "string" },
+          reason: { type: "string" },
           "wake-at": { type: "string" },
           wake: { type: "string" },
           "no-wake": { type: "boolean" },
@@ -215,6 +220,16 @@ const run = (argv: ReadonlyArray<string>) => {
             .filter((item) => values.wakes !== true || item.wakeAt !== null)
             .map(Rules.presentItem),
         });
+        return;
+      }
+      case "withdraw": {
+        if (!target) usage("withdraw needs an item id or ref.");
+        const result = unwrap(Rules.withdrawCard(store, owner, target!, values.reason, now));
+        out({ withdrawn: result.withdrawn, message: result.message });
+        return;
+      }
+      case "decisions": {
+        out({ cards: Rules.listOpenCards(store, owner, now) });
         return;
       }
       default:

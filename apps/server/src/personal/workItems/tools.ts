@@ -110,14 +110,55 @@ const RequestDecisionTool = Tool.make("t3_request_decision", {
   ...shared,
   dependencies: [...shared.dependencies, SecureRandom.SecureRandom],
   description:
-    "Ask the user to decide a work item in this thread. The card stays open while turns continue, and an item has one card: asking again replaces its open card. Give the question, your recommendation, and up to 6 optional choices. The card fits longer text rather than failing: the question to 1000 characters, the recommendation to 2000, a choice's label to 80 (a cut label's full text moves into its description) and its description to 400, each ending in \"…\" when cut; choices past the sixth are listed in the recommendation. The user's answer returns as a queued follow-up and closes that revision of the item. If the item changed after the card was raised, the answer still arrives, says so, and leaves the item's status to you.",
+    "Ask the user to decide a work item in this thread. The card stays open while turns continue. An item has one card: asking again at the same item revision amends the open card in place (new text, no second notification); asking after the item changed replaces it with a new card. Give the question, your recommendation, up to 6 optional choices, and an optional `expiresAt` when the question stops mattering (the card then withdraws itself and you wake to re-ask or decide without it). The card fits longer text rather than failing: the question to 1000 characters, the recommendation to 2000, a choice's label to 80 (a cut label's full text moves into its description) and its description to 400, each ending in \"…\" when cut; choices past the sixth are listed in the recommendation. The user's answer returns as a queued follow-up and closes that revision of the item. If the item changed after the card was raised, the answer still arrives, says so, and leaves the item's status to you. Use t3_withdraw_decision when the question no longer needs asking.",
   parameters: WorkItemDecisionToolInput,
   success: Schema.Struct({ sequence: NonNegativeInt }),
 }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+export const WITHDRAW_DECISION_DESCRIPTION =
+  'Withdraw the open decision card on a work item in this thread when it no longer needs the user: the answer arrived elsewhere (they said it in chat, or another thread settled it), the question no longer applies, or you\'re about to change the item substantially. The card leaves their screen and phone, the thread shows one quiet row ("Withdrawn: <reason>"), nothing comes back to you, and the item\'s status stays as it is. A late click on the card shows that it was withdrawn and sends nothing. With no open card it returns "No open card for <item>", which is not an error. Re-asking with t3_request_decision replaces the open card, so there is no need to withdraw before re-asking. Closing an item (done or dropped) withdraws its card on its own.';
+
+const WithdrawDecisionTool = Tool.make("t3_withdraw_decision", {
+  ...shared,
+  dependencies: [...shared.dependencies, SecureRandom.SecureRandom],
+  description: WITHDRAW_DECISION_DESCRIPTION,
+  parameters: Schema.Struct({
+    item: Schema.String.annotate({ description: "Ref such as W2, or the item id." }),
+    reason: Schema.optionalKey(
+      Schema.String.annotate({
+        description: 'A few words the thread shows, such as "settled in chat".',
+      }),
+    ),
+  }),
+  success: Schema.Struct({ withdrawn: Schema.Boolean, message: Schema.String }),
+}).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const OpenCard = Schema.Struct({
+  item: Schema.String,
+  itemId: Schema.String,
+  title: Schema.optionalKey(Schema.String),
+  threadId: Schema.String,
+  question: Schema.String,
+  raisedAt: Schema.String,
+  expiresAt: Schema.optionalKey(Schema.String),
+  age: Schema.String,
+});
+
+const ListDecisionsTool = Tool.make("t3_list_decisions", {
+  ...shared,
+  description:
+    "List open decision cards (item, thread, question, raised at, expiresAt, age) in every thread, or one with `threadId`. Check before asking so you don't raise a card another thread already has, and to find stale cards to withdraw.",
+  parameters: Schema.Struct({ threadId: Schema.optionalKey(Schema.String) }),
+  success: Schema.Struct({ cards: Schema.Array(OpenCard) }),
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 export const WorkItemsToolkit = Toolkit.make(
   ItemAddTool,
   ItemUpdateTool,
   ItemListTool,
   RequestDecisionTool,
+  WithdrawDecisionTool,
+  ListDecisionsTool,
 );

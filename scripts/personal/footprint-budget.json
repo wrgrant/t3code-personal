@@ -86,9 +86,9 @@
       "why": "The worker runs outbox effects; the decision.close case is one line that delegates to the fork's decisionEffect."
     },
     "apps/server/src/orchestration-v2/Orchestrator.ts": {
-      "lines": 16,
+      "lines": 17,
       "feature": "workItems",
-      "why": "Runtime requests, queued runs and their commit under the thread lock belong to the orchestrator and have no seam, so one-line hooks plan the fork's extension.dispatch command, shape a decision answer, revalidate a queued work-item wake and allow those commands to commit no events; the logic is in personal/workItems/orchestratorHooks.ts."
+      "why": "Runtime requests, queued runs and their commit under the thread lock belong to the orchestrator and have no seam, so one-line hooks plan the fork's extension.dispatch command, refuse a late answer to a withdrawn decision card with its reason before upstream's not-pending check, shape a decision answer, revalidate a queued work-item wake and allow those commands to commit no events; the logic is in personal/workItems/orchestratorHooks.ts."
     },
     "apps/server/src/orchestration-v2/ProviderTurnStartService.ts": {
       "lines": 13,

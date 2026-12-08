@@ -243,9 +243,28 @@ Each thread's list of work items in flight (W1, W2…), kept by agents through M
 outside jobs through `bin/t3-items`, shown in a strip above the composer, replayed to the agent
 every turn, with wakes, event follow-ups and decision cards. Details: Work items below.
 
+- **Card lifecycle:** each decision card has one record in the item store (`decision_cards`:
+  state, reason, raised and expiry times, and a history of events), which every path reads.
+
+  | State      | How it gets there                                                                                                                      | What the thread and agent see                                                                                                       |
+  | ---------- | -------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+  | open       | `t3_request_decision`; asking again at the same revision amends it in place                                                            | The card above the composer, the phone's "waiting for input". An amendment changes the text and does not notify again               |
+  | answered   | William answers                                                                                                                        | The queued follow-up `Work-item decision for <item id>, revision N.`; a changed item adds the stale-answer sentence                 |
+  | dismissed  | William dismisses it                                                                                                                   | Nothing; asking again reopens it                                                                                                    |
+  | withdrawn  | `t3_withdraw_decision`, `bin/t3-items withdraw`, or the item moving to done or dropped by any writer (reason `item closed (<status>)`) | One quiet row, `Withdrawn: <reason>` (or `Card withdrawn`); nothing goes to the agent; the item's status stays                      |
+  | superseded | Asking after the item changed                                                                                                          | One quiet row on the old card, `Replaced by a newer card`, and the new card                                                         |
+  | expired    | `expiresAt` passed                                                                                                                     | The quiet row `Withdrawn: expired`, and one wake row for the asking thread (`Decision expired W3 …`) to re-ask or decide without it |
+
+  A click on a withdrawn, superseded or expired card (a stale window, the phone) is refused with
+  `This card was withdrawn: <reason>`, shown on the card, and sends nothing.
+  `t3_list_decisions` and `bin/t3-items decisions` list open cards with their age. A withdrawal
+  made outside the thread lock (the CLI, an item closing, expiry) marks the card closed in the store
+  at once, so a late answer is refused from then; the five-second wake check takes the card down
+  with an `extension.dispatch` close command. The tool takes it down immediately.
+
 - **Hooks:** `server.ts` adds `WorkItems.layer` and `WorkItemsHttp.layer`;
-  `mcp/McpHttpServer.ts` registers `WorkItemsToolkit` (which includes `t3_request_decision`)
-  beside `layerTools`; `mcp/toolkits/thread/handlers.ts` has `t3_pending_request` refuse a decision
+  `mcp/McpHttpServer.ts` registers `WorkItemsToolkit` (which includes `t3_request_decision`,
+  `t3_withdraw_decision` and `t3_list_decisions`) beside `layerTools`; `mcp/toolkits/thread/handlers.ts` has `t3_pending_request` refuse a decision
   card; `ChatView.tsx` mounts `WorkItemsStrip`, which renders the decision card after the strip;
   `chat/usePendingThreadRequests.ts` leaves decision cards out of upstream's question panel.
 - **Why there:** the area above the composer has no slot, so the strip mounts in `ChatView`; the
@@ -262,8 +281,10 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
     in its answer's message id (`async-answer:<request id>`), and a wake's item references live in
     the item store keyed by its message id (`personal-work-item-batch-message:<batch>`), with a
     `system` notification source. A generic upstream seam (extension commands) is the candidate PR.
-  - `Orchestrator.ts`: one-line hooks plan `extension.dispatch` (`Personal.plan`), shape a decision
-    answer into a queued follow-up and queue its close effect (`Personal.answer`), revalidate a
+  - `Orchestrator.ts`: one-line hooks plan `extension.dispatch` (`Personal.plan`: open, amend or
+    take down a card), refuse a late answer to a withdrawn card with its reason before upstream's
+    bare not-pending refusal (`Personal.respond`), shape a decision answer into a queued follow-up
+    and queue its close effect (`Personal.answer`), revalidate a
     queued work-item wake at dispatch and when its run starts (`orStaleWake`, `orCurrentWake`,
     `isStaleWake`, `refreshWake`), and let those commands commit no events (`allowsNoEvents`).
   - `ProviderTurnStartService.ts` wraps the turn text in `WorkItems.withTurnContext` (the
@@ -274,7 +295,8 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
     `schemas.ts`, runner in `decisionEffect.ts`), so closing the item revision commits with the
     answer through upstream's durable outbox instead of a fork-side write a restart could lose.
 - **Tests:** `personal/workItems/decisions.test.ts` runs a decision through the real orchestration
-  runtime across two restarts; `WorkItems.test.ts` covers wakes and their revalidation hooks;
+  runtime across two restarts, and each lifecycle state (withdrawn, auto-withdrawn on done and
+  dropped, expired, amended, superseded, answered, late answers); `WorkItems.test.ts` covers wakes and their revalidation hooks;
   `apps/web/src/personal/workItems/decisionCards.test.ts` covers the question-panel filter and
   `DecisionCardView.browser.test.tsx` the card's failure state.
 
@@ -465,9 +487,7 @@ status (`The item is now at revision M, status "blocked": it changed after the c
 it was not closed. Set its status yourself.`), and the item stays as it is. An answer that can't be
 delivered (the item is gone) stays on the card with its reason and a Retry.
 
-An item has one open card. Asking again at the same revision replaces the card's question in place
-(and reopens a dismissed card); asking after the item changed closes the older card unanswered and
-raises a new one. The tool fits long text rather than refusing the card: the question to 1000
+An item has one open card; its states are in the `workItems` entry's lifecycle table. The tool fits long text rather than refusing the card: the question to 1000
 characters, the recommendation to 2000, a choice's label to 80 (its full text moves into its
 description) and description to 400, each cut with "…"; choices past the sixth are listed in the
 recommendation.
@@ -504,6 +524,8 @@ bin/t3-items update W2 --thread <ownerThreadId> --status done        # --wake ""
 bin/t3-items get W2 --thread <ownerThreadId>
 bin/t3-items list --thread <ownerThreadId> --all
 bin/t3-items list --wakes                                           # every thread's items with a wake
+bin/t3-items withdraw W2 --thread <ownerThreadId> --reason "settled in chat"   # {"withdrawn": false, ...} when none is open
+bin/t3-items decisions [--thread <id>]                              # open decision cards, with age
 ```
 
 By default the CLI uses `$T3_WORK_ITEMS_DB`, or else `${T3CODE_HOME:-~/.t3}/userdata/personal-work-items.sqlite`,

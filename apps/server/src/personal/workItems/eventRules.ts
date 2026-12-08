@@ -15,7 +15,8 @@ export type ItemEvent =
   | "worker_failed"
   | "worker_interrupted"
   | "pr_merged"
-  | "pr_checks_failed";
+  | "pr_checks_failed"
+  | "decision_expired";
 
 export const EVENT_LABEL: Record<ItemEvent, string> = {
   worker_finished: "Worker finished",
@@ -23,6 +24,7 @@ export const EVENT_LABEL: Record<ItemEvent, string> = {
   worker_interrupted: "Worker interrupted",
   pr_merged: "PR merged",
   pr_checks_failed: "PR checks failed",
+  decision_expired: "Decision expired",
 };
 
 /** What the owner does next, after the one line naming the item and the event. */
@@ -32,6 +34,8 @@ export const EVENT_HINT: Record<ItemEvent, string> = {
   worker_interrupted: "Check the worker thread, then update the item.",
   pr_merged: "Close the item if nothing else remains.",
   pr_checks_failed: "The item is now blocked.",
+  decision_expired:
+    "Its card withdrew itself unanswered. Re-ask with t3_request_decision, or decide without William's answer.",
 };
 
 // The contract's wake reasons have no event kind, and contracts stay upstream's. An event rides as
