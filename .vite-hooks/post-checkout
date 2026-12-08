@@ -1,0 +1,10 @@
+# T3 Personal: point whoever checks out a branch at the fork's maintenance rules.
+# $3 is 1 for a branch checkout (including git worktree add) and 0 for a file checkout.
+# Never fails the checkout.
+if [ "${3:-0}" = "1" ]; then
+  {
+    echo "This is William's fork (T3 Personal)."
+    echo "Before you change code outside a personal/ folder, read the Maintenance budget in apps/web/src/personal/README.md."
+  } >&2 || true
+fi
+exit 0

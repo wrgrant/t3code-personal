@@ -3,7 +3,8 @@
 // Measures the fork's upstream footprint: every line this fork changes in a file upstream owns is
 // a future rebase conflict. Fork features live in `personal/` folders and reach upstream files only
 // through small hooks (apps/web/src/personal/README.md, "Maintenance budget"). This script holds
-// each upstream file to the allowance in footprint-budget.json.
+// each upstream file to the allowance in footprint-budget.json, and holds the budget and the README
+// to each other: every budget entry names a README feature, and that feature lists the file.
 //
 //   node scripts/personal/footprint.ts            merge base with origin/main vs the working tree
 //   node scripts/personal/footprint.ts --staged   ... vs the index (the pre-commit hook)
@@ -14,16 +15,17 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-interface Exception {
+interface Entry {
   readonly lines: number;
-  readonly note: string;
+  readonly feature: string | ReadonlyArray<string>;
+  readonly why?: string;
 }
 interface Budget {
   readonly about?: string;
   readonly forkOnly: ReadonlyArray<string>;
   readonly forbidden: ReadonlyArray<string>;
-  readonly exceptions: Record<string, Exception>;
-  readonly files: Record<string, number>;
+  readonly core: ReadonlyArray<string>;
+  readonly files: Record<string, Entry>;
 }
 interface Change {
   readonly path: string;
@@ -31,12 +33,14 @@ interface Change {
   readonly deleted: number;
   readonly lines: number;
   readonly allowance: number | null;
-  readonly forbidden: boolean;
+  readonly core: boolean;
   readonly problem: string | null;
 }
 
 const root = NodePath.resolve(import.meta.dirname, "../..");
 const budgetPath = NodePath.join(import.meta.dirname, "footprint-budget.json");
+const readmeName = "apps/web/src/personal/README.md";
+const readmePath = NodePath.join(root, readmeName);
 
 const args = process.argv.slice(2);
 const flag = (name: string) => args.includes(name);
@@ -72,6 +76,8 @@ const matches = (path: string, globs: ReadonlyArray<string>) =>
   globs.some((glob) => NodePath.posix.matchesGlob(path, glob));
 const isForkOnly = (path: string) =>
   path.split("/").includes("personal") || matches(path, budget.forkOnly);
+const featuresOf = (entry: Entry) =>
+  typeof entry.feature === "string" ? [entry.feature] : [...(entry.feature ?? [])];
 
 // --no-renames: a moved upstream file is a delete plus an add, which is what a rebase sees.
 const numstat = git(["diff", "--numstat", "--no-renames", ...(staged ? ["--cached"] : []), base]);
@@ -102,18 +108,53 @@ const changes: Change[] = [];
 for (const [path, { added, deleted }] of counts) {
   if (isForkOnly(path)) continue;
   const lines = added + deleted;
-  const forbidden = matches(path, budget.forbidden);
-  const allowance = forbidden
-    ? (budget.exceptions[path]?.lines ?? null)
-    : (budget.files[path] ?? null);
+  const entry = budget.files[path];
+  const core = matches(path, budget.core);
+  const allowance = entry?.lines ?? null;
   let problem: string | null = null;
-  if (forbidden && allowance === null) problem = "forbidden path, newly touched";
-  else if (allowance === null) problem = "upstream file with no budget entry";
-  else if (lines > allowance) problem = `over budget by ${lines - allowance}`;
-  changes.push({ path, added, deleted, lines, allowance, forbidden, problem });
+  if (matches(path, budget.forbidden)) problem = "forbidden: the fork never edits this path";
+  else if (entry === undefined) problem = "upstream file with no budget entry";
+  else if (featuresOf(entry).length === 0) problem = "budget entry names no feature";
+  else if (core && !entry.why?.trim())
+    problem = "core path with no reason: give its entry a one-sentence `why`";
+  else if (lines > entry.lines) problem = `over budget by ${lines - entry.lines}`;
+  changes.push({ path, added, deleted, lines, allowance, core, problem });
 }
 changes.sort((a, b) => b.lines - a.lines || a.path.localeCompare(b.path));
+
+// The README is the index of fork features. Each "### `name`" under "## Features" is a feature,
+// and its "Files:" line names the files it owns or hooks; every budget entry must be listed there.
+const readme = NodeFS.readFileSync(readmePath, "utf8");
+const featuresStart = readme.indexOf("\n## Features\n");
+const featuresText = featuresStart < 0 ? "" : readme.slice(featuresStart + 1).split(/\n## /)[0]!;
+const readmeFeatures = new Map<string, Set<string>>();
+for (const section of featuresText.split(/\n### /).slice(1)) {
+  const name = /^`([^`]+)`/.exec(section)?.[1];
+  if (!name) continue;
+  const filesLine = /^(?:\*\*)?Files:(?:\*\*)?(.*)$/m.exec(section)?.[1] ?? "";
+  readmeFeatures.set(name, new Set([...filesLine.matchAll(/`([^`]+)`/g)].map((m) => m[1]!)));
+}
+const docProblems: string[] = [];
+if (readmeFeatures.size === 0) docProblems.push(`${readmeName} has no "## Features" section`);
+for (const [name, files] of readmeFeatures) {
+  if (files.size === 0) docProblems.push(`feature \`${name}\` lists no files (add a Files: line)`);
+  for (const file of files) {
+    if (!NodeFS.existsSync(NodePath.join(root, file)))
+      docProblems.push(`feature \`${name}\` lists ${file}, which does not exist`);
+  }
+}
+for (const [path, entry] of Object.entries(budget.files)) {
+  for (const feature of featuresOf(entry)) {
+    const files = readmeFeatures.get(feature);
+    if (files === undefined)
+      docProblems.push(`${path}: feature \`${feature}\` has no entry in ${readmeName}`);
+    else if (!files.has(path))
+      docProblems.push(`${path}: not in the Files: line of feature \`${feature}\``);
+  }
+}
+
 const failures = changes.filter((change) => change.problem !== null);
+const ok = failures.length === 0 && docProblems.length === 0;
 const totals = {
   files: changes.length,
   added: changes.reduce((sum, c) => sum + c.added, 0),
@@ -123,39 +164,31 @@ const totals = {
 
 if (tighten) {
   const actual = new Map(changes.map((change) => [change.path, change.lines]));
-  const lower = (path: string, allowance: number) => Math.min(allowance, actual.get(path) ?? 0);
   const files = Object.fromEntries(
     Object.entries(budget.files)
       .filter(([path]) => actual.has(path))
-      .map(([path, allowance]) => [path, lower(path, allowance)]),
+      .map(([path, entry]) => [
+        path,
+        { ...entry, lines: Math.min(entry.lines, actual.get(path)!) },
+      ]),
   );
-  const exceptions = Object.fromEntries(
-    Object.entries(budget.exceptions)
-      .filter(([path]) => actual.has(path))
-      .map(([path, entry]) => [path, { ...entry, lines: lower(path, entry.lines) }]),
-  );
-  const next = { ...budget, exceptions, files };
-  NodeFS.writeFileSync(budgetPath, `${JSON.stringify(next, null, 2)}\n`);
-  const before =
-    Object.values(budget.files).reduce((s, n) => s + n, 0) +
-    Object.values(budget.exceptions).reduce((s, e) => s + e.lines, 0);
-  const after =
-    Object.values(files).reduce((s, n) => s + n, 0) +
-    Object.values(exceptions).reduce((s, e) => s + e.lines, 0);
+  NodeFS.writeFileSync(budgetPath, `${JSON.stringify({ ...budget, files }, null, 2)}\n`);
+  const sum = (entries: Record<string, Entry>) =>
+    Object.values(entries).reduce((s, e) => s + e.lines, 0);
   console.error(
-    `footprint: budget tightened from ${before} to ${after} lines; commit footprint-budget.json`,
+    `footprint: budget tightened from ${sum(budget.files)} to ${sum(files)} lines; commit footprint-budget.json`,
   );
 }
 
 if (json) {
   console.log(
     JSON.stringify(
-      { base: baseRef, mergeBase: base, staged, ok: failures.length === 0, totals, files: changes },
+      { base: baseRef, mergeBase: base, staged, ok, totals, files: changes, docProblems },
       null,
       2,
     ),
   );
-} else if (failures.length === 0) {
+} else if (ok) {
   if (!staged) {
     console.log(`Upstream footprint vs ${baseRef} (${base.slice(0, 10)})`);
     console.log(
@@ -165,21 +198,34 @@ if (json) {
       const row = [c.lines, c.added, c.deleted, c.allowance ?? "-"].map((n, i) =>
         String(n).padStart([5, 6, 6, 8][i]!),
       );
-      console.log(`${row.join("")}  ${c.path}${c.forbidden ? "  (known exception)" : ""}`);
+      console.log(`${row.join("")}  ${c.path}${c.core ? "  (core)" : ""}`);
     }
     console.log(`${totals.lines} lines across ${totals.files} upstream files. Within budget.`);
   }
 } else {
-  console.error("Upstream footprint check failed. Each line below is a future rebase conflict:\n");
-  for (const c of failures) {
-    const budgetText = c.allowance === null ? "no budget" : `budget ${c.allowance}`;
-    console.error(`  ${c.path}: ${c.lines} lines changed, ${budgetText} (${c.problem})`);
-  }
-  console.error(`
+  if (failures.length > 0) {
+    console.error(
+      "Upstream footprint check failed. Each line below is a future rebase conflict:\n",
+    );
+    for (const c of failures) {
+      const budgetText = c.allowance === null ? "no budget" : `budget ${c.allowance}`;
+      console.error(`  ${c.path}: ${c.lines} lines changed, ${budgetText} (${c.problem})`);
+    }
+    console.error(`
 Move the logic into a personal/ folder and reach it from the upstream file with a one- or
-two-line hook. If the change truly belongs in that file, raise its entry in
-scripts/personal/footprint-budget.json in the same commit and say why in the commit message.
-Never add packages/contracts or translation catalogs to the budget.
-See "Maintenance budget" in apps/web/src/personal/README.md.`);
+two-line hook. If the change truly belongs in that file, add or raise its entry in
+scripts/personal/footprint-budget.json in the same commit, with the README feature it serves
+and why the hook sits there. A core path (${budget.core.join(", ")}) is allowed only with a
+\`why\` that justifies the core edit: each one is a merge to maintain on every upstream sync.
+Translation catalogs are never edited: English renders from source through gt.`);
+  }
+  if (docProblems.length > 0) {
+    console.error(`\nThe budget and ${readmeName} disagree:\n`);
+    for (const problem of docProblems) console.error(`  ${problem}`);
+    console.error(`
+Every budget entry's feature needs a "### \`name\`" entry under "## Features" in the README,
+and that entry's Files: line names every file the feature owns or hooks.`);
+  }
+  console.error(`See "Maintenance budget" in ${readmeName}.`);
 }
-if (failures.length > 0) process.exitCode = 1;
+if (!ok) process.exitCode = 1;

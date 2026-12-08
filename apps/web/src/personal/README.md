@@ -1,63 +1,320 @@
-# Personal features
+# T3 Personal: engineering doc
 
-Fork-only features live here so upstream merges stay clean. Each feature owns its folder and
-touches upstream files only at the hook points listed below. Keep each hook to a line or two, and
-never edit translation catalogs (`src/i18n/translations/*.json`) or `packages/contracts`: English
-renders from source, and those files conflict on every upstream sync.
+This is the fork's engineering doc and the index of its features. Fork features live in
+`personal/` folders so upstream syncs stay clean, and reach upstream files only at the hooks
+listed here. Each feature below says what it does, where it hooks, why it hooks there rather than
+somewhere cheaper, and, for an edit to upstream core, why core.
 
-| Feature          | Hook points                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `quickThread`    | `appInit.tsx` (installs its `chat.new` scope after upstream's), `routes/__root.tsx` (mounts `PersonalHost`, which holds every personal overlay and watcher)                                                                                                                                                                                                                                                                                                                                                                       |
-| `sidebar`        | `QUIET_SIDEBAR` guards in `Sidebar.tsx`, `sidebar/SidebarThreadRow.tsx`, `SidebarThreadHeader.tsx`, `SidebarChrome.tsx`; `QuietRowTrailing` and `QuietConversationJoin` render inside the row; `ThreadWorkingDot` in `ThreadStatusIndicators.tsx`; the `rule` shelf variant in `SidebarListMarkers.tsx` and `ui/collapsible-section-header.tsx`                                                                                                                                                                                   |
-| `commandPalette` | `CommandPalette.tsx` calls `filterPersonalPaletteGroups` (threads first, numbered recents, attention filters), `handlePersonalPaletteKeyDown` (digits, Tab for commands, Ctrl+N/P), `personalPalettePlaceholder` and `usePersonalPaletteItems` (every personal action), and mounts `ThreadTools`; `CommandPalette.logic.ts` carries the `threadAttention`, `quickJump` and `threadActivityAt` item fields; `CommandPaletteResults.tsx` renders `ThreadActivityHint` (a thread row's last activity as an age, exact time on hover) |
-| `settleWhenDone` | The server watches and settles (see below); `PersonalHost` mounts `SettleWhenDoneSync`, which mirrors the server's armed list; `Sidebar.tsx` adds the menu item with `.flatMap(withSettleWhenDoneMenuItem(threadRef))` and claims the choice with `handleSettleWhenDoneChoice`; the palette item comes through `usePersonalPaletteItems`; `QuietRowTrailing` shows the mark                                                                                                                                                       |
-| `watch`          | The server keeps the list and clears a thread's watch when it is settled, archived or deleted (see below); `PersonalHost` mounts `WatchSync`, which mirrors it; `Sidebar.tsx` adds the menu item with `.flatMap(withWatchMenuItem(threadRef))` and claims the choice with `handleWatchChoice`; the palette item comes through `usePersonalPaletteItems`; `QuietRowTrailing` draws the ring and big green dot; `ThreadStatusIndicators.tsx` renders the palette's done dot as `PaletteDoneDot`                                     |
-| `peek`           | `PersonalHost` mounts the dialog and listens for Option-click / Option+Enter on sidebar rows (no upstream edits); `CommandPalette.tsx` passes the highlighted item to `handlePersonalPaletteKeyDown`, which peeks on Option+Enter. The dialog embeds upstream's `ChatView` the way `WorkflowThreadPane` does                                                                                                                                                                                                                      |
-| `vimScroll`      | `PersonalHost` mounts a window key listener: Ctrl+D / Ctrl+U scroll the thread half a page (Mac only; outside text fields, except the composer in vim normal mode). No upstream edits                                                                                                                                                                                                                                                                                                                                             |
-| `composerVim`    | `ComposerPromptEditorTiptap.tsx` adds `ComposerVimExtension` to the editor's extensions; the "Toggle composer vim mode" palette item comes through `usePersonalPaletteItems`. Esc in insert mode enters normal mode only after the composer's own Esc (menus, suggestion, held send) declines it; Esc in normal mode passes through to the chat                                                                                                                                                                                   |
-| `notifications`  | `ThreadNotificationCoordinator.tsx` gates `present` with `notifiesPersonally`: a finished thread never toasts, pops up or chimes; one that needs input still does                                                                                                                                                                                                                                                                                                                                                                 |
-| `workItems`      | `ChatView.tsx` mounts `WorkItemsStrip` above `ChildThreadApprovals`, over the composer. Server side, see Work items below                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `threadTools`    | `ComposerControlsBar.tsx` mounts `ThreadToolsMenu` (switches for this thread's MCP servers, each marked default or override, and a "Default tools…" link) beside the model picker; the palette's "Thread tools…" submenu (`commandPalette/ThreadTools.tsx`) shares its `useThreadToolSwitches` hook. `PersonalHost` mounts the defaults screen and `usePersonalPaletteItems` adds "Default tools…". Server side, see below                                                                                                        |
-| `updateSwap`     | `PersonalHost` mounts `UpdateSwapBanner` (no other upstream edits). Server side, `server.ts` adds `UpdateSwapHttp.layer` to the routes; see Update swap below                                                                                                                                                                                                                                                                                                                                                                     |
+The doc is enforced. `scripts/personal/footprint.ts` (run on every commit) fails when a file in
+`scripts/personal/footprint-budget.json` names a feature with no entry here, when an entry's
+`Files:` line leaves out a budgeted file or names one that doesn't exist, and when a feature lists
+no files. A change that touches an upstream file therefore updates this doc in the same commit.
 
-Message search lists threads found through their messages newest first, by their latest matching
-message, in Cmd+K and the sidebar. The ranking lives in `packages/shared/src/personal/messageSearchRecency.ts`
-(exported as `@t3tools/shared/personal/messageSearchRecency`). Hooks: `CommandPaletteThreadItems.tsx`
-and `Sidebar.tsx` call `rankMessageMatchesNewestFirst`; `SidebarThreadRow.tsx`'s search result row shows
-the matching message's age; server side, `orchestration-v2/ThreadSearch.ts` picks each thread's newest
-matching message as its snippet and orders by it before the limit cuts (agents' `searchThreads` keeps
-relevance order).
+## Hook patterns
 
-The same rule holds outside the web app. `apps/server/src/personal/attentionOnlyPush.ts` (hooked in
-`relay/AgentAwarenessRelay.ts`) publishes a finished thread as the clear state, so phones get no
-"completed" push. `apps/server/src/personal/settleWhenDone.ts` (one line in `server.ts`'s routes, and
-`http.ts` exports `authenticateRawRouteWithScope`) keeps armed threads in
-`<stateDir>/personal/settle-when-done.json`, serves `/api/personal/settle-when-done`, and sends
-`thread.settle` when an armed run completes with nothing pending, with or without a window open. `apps/server/src/personal/watch.ts` (one line in `server.ts`'s routes) keeps watched threads in
-`<stateDir>/personal/watched-threads.json`, serves `/api/personal/watch`, and drops a thread's watch
-on its `thread.settled`, `thread.archived` or `thread.deleted` event, with or without a window open. `apps/desktop/scripts/personal/launch-command.mjs` (hooked in
-`dev-electron.mjs`) starts dev Electron as its own responsible process, so macOS grants it the
-microphone.
+Pick the cheapest pattern that works. Each costs one or two lines in an upstream file.
 
-Thread tools (`apps/server/src/personal/threadTools`) switch the MCP servers a provider loads
-itself (Claude's config, claude.ai connectors, `--chrome`; Codex's stdio servers) per thread. A
-thread's switches ride in upstream's `toolOverrides.mcpServers` as `<id>` or `<id>/<tool>`, so they
-persist, sync and restart sessions like T3's own server switches. `<state>/personal/thread-tools.json`
-holds per-server defaults (`"off"` = opt-in) and the servers each provider reported. William sets
-the defaults on the "Default tools…" screen, which reads and writes them through
-`/api/personal/thread-tools/defaults` (`threadTools/http.ts`) on the open thread's environment, or
-on the first connected fork server when no thread is open. A default applies to every thread
-without its own switch, running ones included, on their next turn. Before saving an "off", the
-screen lists the open, unsettled threads following the default whose newest 400 turn items called
-that server (`dynamic_tool` items named `mcp__<server>__…` or `<codexName>.…`); "Keep it on for
-these" gives each idle one its own "on" switch first. A working thread is skipped, since changing
-its switches would end its turn. The agent tool `thread_tools` sets the same defaults. Hooks:
-`mcp/resolveAgentTools.ts` (`withThreadNativeBlocks`, `withNativeServerRows`),
-`server.ts` (`ThreadToolsHttp.layer` in the routes), `ClaudeAdapterV2.ts` (`withClaudeNativeBlocks`
-deny rules, `recordClaudeInit`), `CodexAdapterV2.ts`
-(`codexNativeBlockConfig`), `McpHttpServer.ts` (the `thread_tools` agent tool and the store), the
-`nativeBlocks` field on `McpProviderSessionTools` in `packages/provider-core`, and
-`provider/agentContextBudget.json` for the extra tool.
+- **Mount point.** One element in an upstream render tree, under which the fork mounts what it
+  likes. `routes/__root.tsx` renders `<PersonalHost />` once; every personal overlay, dialog,
+  watcher and key listener mounts inside it, so adding one touches no upstream file.
+- **Filter call.** Upstream computes a value inline; the fork passes it through one function on
+  its way out. `CommandPalette.tsx` hands its search groups to `filterPersonalPaletteGroups`, which
+  reorders and filters them in `personal/commandPalette/paletteGroups.ts`.
+- **Guarded swap.** Upstream's code stays; a constant picks the fork's version beside it.
+  `QUIET_SIDEBAR` (`personal/sidebar/quietSidebar.ts`, always `true`) guards each quiet-sidebar
+  change in `Sidebar.tsx` and its row and header components, so a sync conflict shows both
+  versions side by side and turning the guard off restores upstream.
+- **Server Layer or event subscription.** A fork service is an Effect `Layer` added with one line
+  in `server.ts` (`PersonalWatch.layer`, `WorkItemsHttp.layer`), and reacts to the orchestrator by
+  subscribing to `engine.streamDomainEvents` (`personal/watch.ts`) rather than editing the code
+  that emits the events.
+- **No-op seam.** When none of these exists, add one line in core that calls a fork-registered
+  handler and does nothing when none is registered, for example
+  `const userText = yield* WorkItems.withTurnContext(threadId, skip, text)` in
+  `ProviderTurnStartService.ts`. Keep the seam generic (named for what it lets you do, not for the
+  fork feature), so it could go upstream as a small PR.
+
+## Shape new features like extensions
+
+Where it fits, build a feature as one of the shapes upstream's host-extension PR (#34534)
+offers: a command (palette item), an agent tool, a menu item, a status item, a panel, or an event
+handler. The fork's existing ones already are: palette items through `usePersonalPaletteItems`,
+agent tools as fork MCP toolkits (`WorkItemsToolkit`, `thread_tools`), menu items through
+`withWatchMenuItem`, panels mounted by `PersonalHost`, handlers on `streamDomainEvents`. If that
+extension system ever merges, moving onto it is rewiring, not rewriting.
+
+## Features
+
+### `personalHost`
+
+The single mount point for every personal overlay, dialog and watcher in the web app.
+
+- **Hooks:** `routes/__root.tsx` imports and renders `<PersonalHost />` (two lines).
+- **Why there:** the root route renders in every window, so one mount reaches every screen and
+  later features mount inside `PersonalHost.tsx` with no upstream edit.
+
+Files: `apps/web/src/personal/PersonalHost.tsx`, `apps/web/src/routes/__root.tsx`
+
+### `quickThread`
+
+Command-N opens a quick-thread dialog (project, model, prompt) instead of upstream's new chat.
+
+- **Hooks:** `appInit.tsx` calls `installQuickThreadCommands` after upstream installs its
+  `chat.new` scope; `PersonalHost` mounts the dialog.
+- **Why there:** keybinding scopes resolve in install order, so the fork's scope must install
+  right after upstream's to take Command-N; there is no keybinding registry to add to.
+
+Files: `apps/web/src/personal/quickThread/`, `apps/web/src/appInit.tsx`
+
+### `sidebar`
+
+The quiet sidebar: plainer rows, a working dot, Pinned and Active shelves drawn as rules.
+
+- **Hooks:** `QUIET_SIDEBAR` guards in `Sidebar.tsx`, `sidebar/SidebarThreadRow.tsx`,
+  `SidebarThreadHeader.tsx` and `SidebarChrome.tsx`; `QuietRowTrailing` and
+  `QuietConversationJoin` render inside the row; `ThreadWorkingDot` in
+  `ThreadStatusIndicators.tsx`; a `completion` flag on the status pill in `Sidebar.logic.ts`; the
+  `rule` shelf variant in `SidebarListMarkers.tsx` and `ui/collapsible-section-header.tsx`; extra
+  thread states in the shared test fixture `test/fakeEnvironment.ts`.
+- **Why there:** the sidebar's layout is inline JSX with no slots, so the guarded swap keeps
+  upstream's markup beside the fork's; the shelf variant extends upstream's header rather than
+  copying it.
+
+Files: `apps/web/src/personal/sidebar/`, `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/Sidebar.logic.ts`, `apps/web/src/components/sidebar/SidebarThreadRow.tsx`, `apps/web/src/components/sidebar/SidebarThreadHeader.tsx`, `apps/web/src/components/sidebar/SidebarChrome.tsx`, `apps/web/src/components/sidebar/SidebarListMarkers.tsx`, `apps/web/src/components/ui/collapsible-section-header.tsx`, `apps/web/src/components/ThreadStatusIndicators.tsx`, `apps/web/test/fakeEnvironment.ts`
+
+### `commandPalette`
+
+A thread-first Cmd+K: threads before commands, numbered recents, attention filters, digit
+quick-jump, Tab for commands, Ctrl+N/P, and each thread's last activity as an age.
+
+- **Hooks:** `CommandPalette.tsx` calls `filterPersonalPaletteGroups`,
+  `handlePersonalPaletteKeyDown`, `personalPalettePlaceholder` and `usePersonalPaletteItems`
+  (every personal action), and mounts `ThreadTools`; `CommandPalette.logic.ts` adds the
+  `threadAttention`, `quickJump` and `threadActivityAt` item fields, which
+  `CommandPaletteThreadItems.tsx` fills; `CommandPaletteResults.tsx` renders
+  `ThreadActivityHint`. `ThreadCommandSubtitle.tsx` carries a `/** @public */` tag (see below).
+- **Why there:** the palette computes its groups, keys and placeholder inline in one large
+  component, so a filter call on each is the smallest reach; item fields have to be set where the
+  items are built.
+
+Files: `apps/web/src/personal/commandPalette/`, `apps/web/src/components/CommandPalette.tsx`, `apps/web/src/components/CommandPalette.logic.ts`, `apps/web/src/components/CommandPaletteThreadItems.tsx`, `apps/web/src/components/CommandPaletteResults.tsx`, `apps/web/src/components/ThreadCommandSubtitle.tsx`
+
+### `messageSearch`
+
+Threads found through their messages list newest first, by their latest matching message, in
+Cmd+K and the sidebar, with the match's age on the row.
+
+- **Hooks:** `CommandPaletteThreadItems.tsx` and `Sidebar.tsx` call
+  `rankMessageMatchesNewestFirst` (`packages/shared/src/personal/messageSearchRecency.ts`, exported
+  from `packages/shared/package.json`); `SidebarThreadRow.tsx` shows the match's age;
+  `CommandPalette.logic.ts` and `CommandPaletteResults.tsx` carry and render it.
+- **Why there:** the server has to order matches before its result limit cuts them, or the
+  newest match can be cut; agents' `searchThreads` keeps relevance order.
+- **Core edit:** `orchestration-v2/ThreadSearch.ts` picks each thread's newest matching message as
+  its snippet and orders by it inside the query. The order can't be fixed after the query returns,
+  because the limit has already dropped rows. `ThreadSearch.test.ts` pins it.
+
+Files: `packages/shared/src/personal/`, `packages/shared/package.json`, `apps/server/src/orchestration-v2/ThreadSearch.ts`, `apps/server/src/orchestration-v2/ThreadSearch.test.ts`, `apps/web/src/components/CommandPaletteThreadItems.tsx`, `apps/web/src/components/CommandPalette.logic.ts`, `apps/web/src/components/CommandPaletteResults.tsx`, `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/sidebar/SidebarThreadRow.tsx`
+
+### `settleWhenDone`
+
+Arm a thread to settle itself when its current run finishes with nothing pending, with or without
+a window open.
+
+- **Hooks:** server: `apps/server/src/personal/settleWhenDone.ts` adds one Layer in `server.ts`'s
+  routes, keeps armed threads in `<stateDir>/personal/settle-when-done.json`, serves
+  `/api/personal/settle-when-done`, and sends `thread.settle`; `http.ts` exports
+  `authenticateRawRouteWithScope` for every fork route. Web: `PersonalHost` mounts
+  `SettleWhenDoneSync`; `Sidebar.tsx` adds the menu item with
+  `.flatMap(withSettleWhenDoneMenuItem(threadRef))` and claims it with
+  `handleSettleWhenDoneChoice`; the palette item comes through `usePersonalPaletteItems`
+  (`CommandPalette.tsx`); `SidebarThreadRow.tsx` shows the mark through `QuietRowTrailing`.
+- **Why there:** the server owns settling so it works with no window; the auth export reuses
+  upstream's cookie, bearer and DPoP checks instead of copying them.
+
+Files: `apps/server/src/personal/settleWhenDone.ts`, `apps/web/src/personal/settleWhenDone/`, `apps/server/src/server.ts`, `apps/server/src/http.ts`, `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/CommandPalette.tsx`, `apps/web/src/components/sidebar/SidebarThreadRow.tsx`
+
+### `watch`
+
+Watch a thread: a ring on its row and a big green dot when it finishes; the watch clears when the
+thread is settled, archived or deleted.
+
+- **Hooks:** server: `apps/server/src/personal/watch.ts` adds one Layer in `server.ts`, keeps
+  `<stateDir>/personal/watched-threads.json`, serves `/api/personal/watch`, and subscribes to
+  `streamDomainEvents` to drop a watch on `thread.settled`, `thread.archived` or `thread.deleted`.
+  Web: `PersonalHost` mounts `WatchSync`; `Sidebar.tsx` adds `.flatMap(withWatchMenuItem(threadRef))`
+  and `handleWatchChoice`; `QuietRowTrailing` draws the ring and dot;
+  `ThreadStatusIndicators.tsx` renders the palette's done dot as `PaletteDoneDot`.
+- **Why there:** an event subscription clears watches without touching the code that settles,
+  archives or deletes.
+
+Files: `apps/server/src/personal/watch.ts`, `apps/web/src/personal/watch/`, `apps/server/src/server.ts`, `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/ThreadStatusIndicators.tsx`
+
+### `peek`
+
+Option-click a sidebar row, or Option+Enter in Cmd+K, to read and reply to a thread without
+leaving the one you're in.
+
+- **Hooks:** `PersonalHost` mounts the dialog and listens for Option-click / Option+Enter on rows
+  (no upstream edit); `CommandPalette.tsx` passes the highlighted item to
+  `handlePersonalPaletteKeyDown`. The dialog embeds upstream's `ChatView` the way
+  `WorkflowThreadPane` does.
+- **Why there:** a window listener inside the mount point needs no sidebar edit; the palette's
+  key handler is already a filter call.
+
+Files: `apps/web/src/personal/peek/`, `apps/web/src/components/CommandPalette.tsx`
+
+### `vimScroll`
+
+Ctrl+D / Ctrl+U scroll the thread half a page (Mac only; outside text fields, except the composer
+in vim normal mode).
+
+- **Hooks:** none in upstream files. `PersonalHost` mounts a window key listener.
+
+Files: `apps/web/src/personal/vimScroll/`
+
+### `composerVim`
+
+Vim normal and insert modes in the composer, opt in from the palette. Esc in insert mode enters
+normal mode only after the composer's own Esc (menus, suggestion, held send) declines it; Esc in
+normal mode passes through to the chat.
+
+- **Hooks:** `ComposerPromptEditorTiptap.tsx` adds `ComposerVimExtension` to the editor's
+  extension list; the "Toggle composer vim mode" palette item comes through
+  `usePersonalPaletteItems` (`CommandPalette.tsx`).
+- **Why there:** the extension list is the editor's own extension point; one entry.
+
+Files: `apps/web/src/personal/composerVim/`, `apps/web/src/components/ComposerPromptEditorTiptap.tsx`, `apps/web/src/components/CommandPalette.tsx`
+
+### `notifications`
+
+Only threads that need William notify. A finished thread never toasts, pops up, chimes or pushes
+to the phone; one that needs input still does.
+
+- **Hooks:** `ThreadNotificationCoordinator.tsx` gates `present` with `notifiesPersonally`;
+  `relay/AgentAwarenessRelay.ts` calls `attentionOnlyRelayState`
+  (`apps/server/src/personal/attentionOnlyPush.ts`), which publishes a finished thread as the
+  clear state.
+- **Why there:** each is the single place its channel decides what to present, so one gate covers
+  toasts, popups and chimes, and one call covers every phone push.
+
+Files: `apps/web/src/personal/notifications/`, `apps/server/src/personal/attentionOnlyPush.ts`, `apps/web/src/components/ThreadNotificationCoordinator.tsx`, `apps/server/src/relay/AgentAwarenessRelay.ts`
+
+### `workItems`
+
+Each thread's list of work items in flight (W1, W2…), kept by agents through MCP tools and by
+outside jobs through `bin/t3-items`, shown in a strip above the composer, replayed to the agent
+every turn, with wakes, event follow-ups and decision cards. Details: Work items below.
+
+- **Hooks:** `server.ts` adds `WorkItems.layer` and `WorkItemsHttp.layer`;
+  `mcp/McpHttpServer.ts` registers `WorkItemsToolkit` beside `layerTools`;
+  `mcp/toolkits/thread/tools.ts` and `handlers.ts` add `t3_request_decision`; `ChatView.tsx` mounts
+  `WorkItemsStrip` and `WorkItemDecisionCard` above the composer;
+  `chat/usePendingThreadRequests.ts` separates a decision from ordinary questions;
+  `chat/TimelineWorkEntryRow.logic.ts` handles the `work_item` notification source.
+  `chat/WorkItemDecisionCard.tsx` is a new file that imports only public pieces and could move to
+  `personal/workItems` to leave the budget.
+- **Why there:** the area above the composer has no slot, so the strip and card mount in
+  `ChatView`; the toolkit registers beside upstream's so the agent-context budget still measures
+  only upstream's tools.
+- **Core edits:**
+  - `ProviderTurnStartService.ts` wraps the turn text in `WorkItems.withTurnContext` (the
+    state-of-play block) and prefixes a decision answer: the provider's text is built only there.
+  - `Orchestrator.ts` opens decision cards as runtime requests and revalidates a queued wake when
+    its run starts; `ThreadManagementService.ts` carries the wake's notification onto the stored
+    message for that. Runtime requests and queued runs are owned by the orchestrator, and upstream
+    has no seam for either. This is the fork's largest core edit and the first candidate for a
+    generic upstream seam (a pluggable runtime-request kind and a queued-run revalidation hook).
+  - `EffectOutbox.ts` and `EffectWorker.ts` add a `decision.close` effect, so closing the item
+    revision commits with the answer through upstream's durable outbox instead of a fork-side
+    write a restart could lose.
+  - `packages/contracts`: `WorkItemDecisionRef`, `WorkItemWakeRef`, the `work_item` notification
+    source and the `work-item.decision.open` command, because decisions and wakes cross the
+    server-client wire inside upstream's closed unions, which have no opaque field to carry them.
+  - `packages/client-runtime`: `threadRequests.ts` carries the decision ref to every client;
+    `threadExecution.ts` and `threadFeed.ts` add the `work_item` case their exhaustive switches
+    need once contracts has it.
+  - Tests: `runtimeLayer.test.ts` and `testkit/OrchestratorScenario.ts` run decisions and wakes
+    through the real runtime harness.
+
+Files: `apps/server/src/personal/workItems/`, `apps/web/src/personal/workItems/`, `bin/t3-items`, `apps/server/src/server.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/mcp/toolkits/thread/tools.ts`, `apps/server/src/mcp/toolkits/thread/handlers.ts`, `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`, `apps/server/src/orchestration-v2/Orchestrator.ts`, `apps/server/src/orchestration-v2/ThreadManagementService.ts`, `apps/server/src/orchestration-v2/EffectOutbox.ts`, `apps/server/src/orchestration-v2/EffectWorker.ts`, `apps/server/src/orchestration-v2/runtimeLayer.test.ts`, `apps/server/src/orchestration-v2/testkit/OrchestratorScenario.ts`, `packages/contracts/src/orchestrationV2.ts`, `packages/contracts/src/composerContext.ts`, `packages/client-runtime/src/state/threadRequests.ts`, `packages/client-runtime/src/state/threadExecution.ts`, `packages/client-runtime/src/work-log/threadFeed.ts`, `apps/web/src/components/ChatView.tsx`, `apps/web/src/components/chat/WorkItemDecisionCard.tsx`, `apps/web/src/components/chat/usePendingThreadRequests.ts`, `apps/web/src/components/chat/TimelineWorkEntryRow.logic.ts`
+
+### `threadTools`
+
+Per-thread switches for the MCP servers a provider loads itself (Claude's config, claude.ai
+connectors, `--chrome`; Codex's stdio servers), with per-server defaults.
+
+A thread's switches ride in upstream's `toolOverrides.mcpServers` as `<id>` or `<id>/<tool>`, so
+they persist, sync and restart sessions like T3's own server switches.
+`<state>/personal/thread-tools.json` holds per-server defaults (`"off"` = opt-in) and the servers
+each provider reported. William sets the defaults on the "Default tools…" screen, which reads and
+writes them through `/api/personal/thread-tools/defaults` (`threadTools/http.ts`) on the open
+thread's environment, or on the first connected fork server when no thread is open. A default
+applies to every thread without its own switch, running ones included, on their next turn. Before
+saving an "off", the screen lists the open, unsettled threads following the default whose newest
+400 turn items called that server (`dynamic_tool` items named `mcp__<server>__…` or
+`<codexName>.…`); "Keep it on for these" gives each idle one its own "on" switch first. A working
+thread is skipped, since changing its switches would end its turn. The agent tool `thread_tools`
+sets the same defaults.
+
+- **Hooks:** web: `chat/ComposerControlsBar.tsx` mounts `ThreadToolsMenu` beside the model
+  picker; the palette's "Thread tools…" submenu and "Default tools…" item come through
+  `CommandPalette.tsx`; `PersonalHost` mounts the defaults screen. Server: `server.ts` adds
+  `ThreadToolsHttp.layer`; `mcp/resolveAgentTools.ts` calls `withThreadNativeBlocks` and
+  `withNativeServerRows`; `mcp/McpHttpServer.ts` registers the `thread_tools` tool and the store;
+  `provider/agentContextBudget.json` counts the extra tool.
+- **Why there:** a thread's server list is resolved in one place, so the blocks apply where it is
+  built; the composer bar is the only control row beside the composer.
+- **Core edits:** `ClaudeAdapterV2.ts` (`withClaudeNativeBlocks` deny rules, `recordClaudeInit`)
+  and `CodexAdapterV2.ts` (`codexNativeBlockConfig`), one call each into
+  `personal/threadTools/providerHooks.ts`: each provider's own server list and session config
+  exist only inside its adapter. `packages/provider-core/src/server/mcpSession.ts` adds the
+  optional `nativeBlocks` field to `McpProviderSessionTools`, the one value the server hands each
+  adapter.
+
+Files: `apps/server/src/personal/threadTools/`, `apps/web/src/personal/threadTools/`, `apps/web/src/components/chat/ComposerControlsBar.tsx`, `apps/web/src/components/CommandPalette.tsx`, `apps/server/src/server.ts`, `apps/server/src/mcp/resolveAgentTools.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/provider/agentContextBudget.json`, `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`, `packages/provider-core/src/server/mcpSession.ts`
+
+### `updateSwap`
+
+An "Update ready" banner swaps in the staged fork build with one click. Details: Update swap
+below.
+
+- **Hooks:** `PersonalHost` mounts `UpdateSwapBanner`; `server.ts` adds `UpdateSwapHttp.layer` to
+  the routes.
+- **Why there:** a mount and a route Layer; no other upstream edit.
+
+Files: `apps/server/src/personal/updateSwap/`, `apps/web/src/personal/updateSwap/`, `apps/server/src/server.ts`
+
+### `devElectron`
+
+Dev Electron launches as its own responsible process, so macOS grants it the microphone, and an
+orphaned window can't cause respawn loops or steal focus.
+
+- **Hooks:** `apps/desktop/scripts/dev-electron.mjs` wraps its spawn in `withPersonalLaunch`
+  (`apps/desktop/scripts/personal/launch-command.mjs`), finds and ends orphaned dev apps, backs off
+  quick exits, and tags its launches; `DesktopClerk.ts` returns early on a tagged second instance
+  so it never pulls the running window forward. `electron-launcher.test.mjs` and
+  `DesktopClerk.test.ts` cover both.
+- **Why there:** `dev-electron.mjs` is what spawns, kills and respawns Electron, and the
+  second-instance focus lives in `DesktopClerk`. The orphan guard is inline in `dev-electron.mjs`
+  (most of its 196 lines) and is the next candidate to move behind a hook into
+  `scripts/personal/`.
+
+Files: `apps/desktop/scripts/personal/`, `apps/desktop/scripts/dev-electron.mjs`, `apps/desktop/scripts/electron-launcher.test.mjs`, `apps/desktop/src/app/DesktopClerk.ts`, `apps/desktop/src/app/DesktopClerk.test.ts`
+
+### `maintenance`
+
+The guard that keeps this doc and the footprint honest.
+
+- **Hooks:** `.vite-hooks/pre-commit` runs `footprint.ts --staged`; `.vite-hooks/post-checkout`
+  prints a two-line pointer to the Maintenance budget on a branch checkout or `git worktree add`;
+  `AGENTS.md` opens with the same pointer; `knip.jsonc` lists fork-only entry points.
+  An upstream export that only upstream's replaced UI calls keeps its code and gets a one-line
+  `/** @public … */` tag, so Knip passes without deleting upstream code a sync would bring back.
+- **Why there:** every commit and checkout passes through the hooks, agents read `AGENTS.md`
+  first, and Knip has no include file.
+
+Files: `scripts/personal/`, `.vite-hooks/pre-commit`, `.vite-hooks/post-checkout`, `AGENTS.md`, `knip.jsonc`
 
 ## Maintenance budget
 
@@ -65,31 +322,49 @@ Every line the fork changes in an upstream file is a conflict on some future ups
 `scripts/personal/footprint.ts` measures that footprint: it diffs the merge base with
 `origin/main` against your changes and counts added plus deleted lines in every file outside a
 `personal/` folder (and outside fork-only files such as `bin/t3-items`). The pre-commit hook runs
-it with `--staged`. It fails when a file goes over its allowance in
-`scripts/personal/footprint-budget.json`, when an upstream file changes with no entry, or when a
-forbidden path (`packages/contracts/**`, translation catalogs) is touched beyond its recorded
-exception. Today's contracts edits from work-item decision cards are those exceptions; they can
-only shrink. Translation catalogs have none: fork strings, upstream-file hooks included, render
-their English from source through `gt`.
+it with `--staged`, in about 0.1 s.
+
+Each upstream file the fork changes has an entry in `scripts/personal/footprint-budget.json`:
+
+```json
+"apps/server/src/orchestration-v2/ThreadSearch.ts": {
+  "lines": 26,
+  "feature": "messageSearch",
+  "why": "Newest-first has to be applied in the search query before its limit cuts results, which only ThreadSearch can do."
+}
+```
+
+`lines` is the allowance, `feature` names a feature above (or a list of them, for a file several
+features hook), and `why` says in one sentence why the hook sits in that file. The check fails
+when a file goes over its allowance, when an upstream file changes with no entry, when the entry's
+feature is missing from this doc or doesn't list the file, and when a file under `core` has no
+`why`.
+
+Core edits are allowed, as an engineering decision that gives its reason: every one is a merge to
+maintain on each sync. Core is `packages/contracts`, `packages/client-runtime`,
+`packages/provider-core`, `apps/server/src/orchestration-v2` and `apps/server/src/persistence`
+(the `core` list in the budget). A core entry needs a `why`, and its feature's entry here gives
+the justification under **Core edits**. Translation catalogs (`src/i18n/translations/*.json`) are
+forbidden outright: William uses only English, fork strings render their English from source
+through `gt`, and the catalogs conflict on every sync.
 
 Run `node scripts/personal/footprint.ts` for the table (largest first: lines, added, deleted,
-budget, file), `--json` for scripts, and `--tighten` after a cleanup to lower every allowance to
-today's actual so the gain locks in.
+budget, file; core files marked), `--json` for scripts, and `--tighten` after a cleanup to lower
+every allowance to today's actual so the gain locks in.
+`scripts/personal/footprint.test.ts` covers the failure cases.
 
 A fork feature, in order of preference:
 
 1. lives in fork-only routes, toolkits and mounts (`PersonalHost`, `/api/personal/*`, MCP
    toolkits), with no upstream edits;
-2. reaches an upstream file through a one- or two-line hook listed in the table above;
-3. never puts logic inside upstream core files (orchestration, contracts);
-4. when it needs a real seam in core, proposes a small, generic upstream PR that adds the seam.
-   That PR is outward-facing, so it is William's call.
+2. reaches an upstream file through a one- or two-line hook (see Hook patterns);
+3. adds a no-op seam in core when nothing else reaches, with a `why`;
+4. when a seam is worth keeping, proposes it as a small, generic upstream PR. That PR is
+   outward-facing, so it is William's call.
 
 When the check fails, move the logic into `personal/` behind a hook. If the change truly belongs
-in the upstream file, raise its allowance in the same commit and say why in the commit message.
-
-An upstream export that only upstream's replaced UI calls keeps its code and gets a one-line
-`/** @public … */` tag, so Knip passes without deleting upstream code a sync would bring back.
+in the upstream file, raise its allowance in the same commit, keep its `feature` and `why`
+current, and update the feature's entry here.
 
 Tests for these features live beside them and are the ones `sync_upstream.py` runs. Upstream's own
 sidebar and palette tests assume upstream's behavior and are not part of the sync check.
@@ -175,10 +450,14 @@ server can point every outside path at fakes: `T3_PERSONAL_SERVER_SLOTS` (slot d
 `log: <file>` and return; the job appends "restarted on", "error: ..." and "exit N" to that file)
 and `T3_PERSONAL_SWAP_CANCEL_CMD`.
 
-The dev Electron window needs no restart from the banner. Its web code comes from the live
-checkout's Vite server and its main process from `vp pack --watch` there, and `dev-electron.mjs`
-relaunches the app when that rebuild lands. Both happen when the sync moves the live checkout,
-before the swap; the reload after the swap only brings the window onto the new server.
+The sync only stages a build; it never moves the live checkout. The banner's swap (`restart`)
+moves the live checkout and the server together. The dev Electron window needs no restart of its
+own: its web code comes from the live checkout's Vite server and its main process from
+`vp pack --watch` there, and `dev-electron.mjs` relaunches the app when that rebuild lands, so the
+window follows the checkout the swap moved.
+
+Feature merges land on a branch ref and ship with `t3_personal_server.py deploy <ref>`, never by
+merging in the live checkout.
 
 ## Fork routes and William's configuration
 

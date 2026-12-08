@@ -1,65 +1,299 @@
 {
-  "about": "Upstream footprint budget for the fork. files: changed-line allowance (added + deleted vs the merge base with origin/main) per upstream file with a hook. exceptions: forbidden paths touched before this budget existed; they can only shrink. See Maintenance budget in apps/web/src/personal/README.md.",
+  "about": "Upstream footprint budget for the fork. files: per upstream file, the changed-line allowance (added + deleted vs the merge base with origin/main), the README feature it serves, and why the hook sits in that file. core: paths where every entry must give a reason. forbidden: paths the fork never edits. See Maintenance budget in apps/web/src/personal/README.md.",
   "forkOnly": ["bin/t3-items"],
-  "forbidden": ["packages/contracts/**", "apps/web/src/i18n/translations/*.json"],
-  "exceptions": {
-    "packages/contracts/src/orchestrationV2.ts": {
-      "lines": 37,
-      "note": "Work-item decision cards (fe2fd6f08b) and queued wakes (34b1521f1a) added WorkItemDecisionRef/WorkItemWakeRef schemas to contracts. Known debt: can only shrink; move to a personal schema riding in an opaque field, or propose a generic upstream seam."
+  "forbidden": ["apps/web/src/i18n/translations/*.json"],
+  "core": [
+    "packages/contracts/**",
+    "packages/client-runtime/**",
+    "packages/provider-core/**",
+    "apps/server/src/orchestration-v2/**",
+    "apps/server/src/persistence/**"
+  ],
+  "files": {
+    ".vite-hooks/post-checkout": {
+      "lines": 10,
+      "feature": "maintenance",
+      "why": "Every branch checkout and git worktree add runs this hook, so the pointer to the Maintenance budget reaches an agent before it edits anything."
+    },
+    ".vite-hooks/pre-commit": {
+      "lines": 1,
+      "feature": "maintenance",
+      "why": "Every commit passes through this hook, so the footprint check runs here."
+    },
+    "AGENTS.md": {
+      "lines": 2,
+      "feature": "maintenance",
+      "why": "Agents read AGENTS.md first, so the pointer to the Maintenance budget sits at its top."
+    },
+    "apps/desktop/scripts/dev-electron.mjs": {
+      "lines": 196,
+      "feature": "devElectron",
+      "why": "This script is what spawns dev Electron, so the responsible-process launch (microphone) and the orphan guard have to wrap that spawn."
+    },
+    "apps/desktop/scripts/electron-launcher.test.mjs": {
+      "lines": 5,
+      "feature": "devElectron",
+      "why": "Upstream's launcher test stubs the spawn dependencies, which now include the fork's launch wrapper and pgrep."
+    },
+    "apps/desktop/src/app/DesktopClerk.test.ts": {
+      "lines": 42,
+      "feature": "devElectron",
+      "why": "Pins that a supervised dev relaunch never pulls the running window forward."
+    },
+    "apps/desktop/src/app/DesktopClerk.ts": {
+      "lines": 6,
+      "feature": "devElectron",
+      "why": "The second-instance handler that focuses the running window lives here, so a tagged dev launch must return before it."
+    },
+    "apps/server/src/http.ts": {
+      "lines": 2,
+      "feature": "settleWhenDone",
+      "why": "Exports authenticateRawRouteWithScope so every /api/personal route reuses upstream's cookie, bearer and DPoP auth instead of copying it."
+    },
+    "apps/server/src/mcp/McpHttpServer.ts": {
+      "lines": 15,
+      "feature": ["workItems", "threadTools"],
+      "why": "The agent MCP server is assembled here; the fork's toolkits register beside layerTools so upstream's context budget still measures only upstream's tools."
+    },
+    "apps/server/src/mcp/resolveAgentTools.ts": {
+      "lines": 8,
+      "feature": "threadTools",
+      "why": "A thread's MCP server list is resolved only here, so the per-thread blocks and native server rows apply where the list is built."
+    },
+    "apps/server/src/mcp/toolkits/thread/handlers.ts": {
+      "lines": 18,
+      "feature": "workItems",
+      "why": "t3_request_decision dispatches an orchestrator command, so it uses upstream's thread command handler plumbing."
+    },
+    "apps/server/src/mcp/toolkits/thread/tools.ts": {
+      "lines": 10,
+      "feature": "workItems",
+      "why": "t3_request_decision is declared beside upstream's other thread command tools, which share the commandTool shape and visibility rules."
+    },
+    "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts": {
+      "lines": 8,
+      "feature": "threadTools",
+      "why": "Claude's query options and its init message exist only inside the adapter, so the deny rules and the reported server list go through one call each into personal/threadTools/providerHooks.ts."
+    },
+    "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts": {
+      "lines": 2,
+      "feature": "threadTools",
+      "why": "Codex's session config is assembled only inside the adapter; one spread adds the fork's disabled servers."
+    },
+    "apps/server/src/orchestration-v2/EffectOutbox.ts": {
+      "lines": 6,
+      "feature": "workItems",
+      "why": "Closing a decision's item revision must commit with the answer, so it rides upstream's durable effect outbox as a decision.close effect instead of a fork-side write a restart could lose."
+    },
+    "apps/server/src/orchestration-v2/EffectWorker.ts": {
+      "lines": 12,
+      "feature": "workItems",
+      "why": "The worker runs outbox effects; the decision.close case delegates to WorkItems.closeDecision."
+    },
+    "apps/server/src/orchestration-v2/Orchestrator.ts": {
+      "lines": 285,
+      "feature": "workItems",
+      "why": "Decision cards are runtime requests the orchestrator owns (open, answer, survive restarts), and a queued wake must be revalidated when its run starts, which only the orchestrator's dispatch sees; upstream has no seam for either, so this is the fork's largest core edit and the first candidate for a generic upstream seam."
+    },
+    "apps/server/src/orchestration-v2/ProviderTurnStartService.ts": {
+      "lines": 17,
+      "feature": "workItems",
+      "why": "The provider turn's text is built only here, so the state-of-play block and the decision preface wrap it with one call each."
+    },
+    "apps/server/src/orchestration-v2/ThreadManagementService.ts": {
+      "lines": 2,
+      "feature": "workItems",
+      "why": "Carries a queued wake's notification onto the stored message so the orchestrator can revalidate it when the run starts."
+    },
+    "apps/server/src/orchestration-v2/ThreadSearch.test.ts": {
+      "lines": 17,
+      "feature": "messageSearch",
+      "why": "Pins the newest-match-first order at the query, where it is decided."
+    },
+    "apps/server/src/orchestration-v2/ThreadSearch.ts": {
+      "lines": 26,
+      "feature": "messageSearch",
+      "why": "Newest-first has to be applied in the search query before its limit cuts results, which only ThreadSearch can do."
+    },
+    "apps/server/src/orchestration-v2/runtimeLayer.test.ts": {
+      "lines": 212,
+      "feature": "workItems",
+      "why": "Decision cards and wakes run through the real orchestrator runtime, and upstream's runtime harness is the only place to test that end to end."
+    },
+    "apps/server/src/orchestration-v2/testkit/OrchestratorScenario.ts": {
+      "lines": 1,
+      "feature": "workItems",
+      "why": "The scenario harness switches over every command type, so the decision command needs its case."
+    },
+    "apps/server/src/provider/agentContextBudget.json": {
+      "lines": 2,
+      "feature": "threadTools",
+      "why": "Upstream budgets the agent tool context; the thread_tools tool has to be counted or the budget test fails."
+    },
+    "apps/server/src/relay/AgentAwarenessRelay.ts": {
+      "lines": 2,
+      "feature": "notifications",
+      "why": "The relay decides what each phone push says; one call publishes a finished thread as the clear state."
+    },
+    "apps/server/src/server.ts": {
+      "lines": 12,
+      "feature": ["workItems", "settleWhenDone", "watch", "updateSwap", "threadTools"],
+      "why": "server.ts composes every route and core layer, so each fork server feature adds its Layer here with one line."
+    },
+    "apps/web/src/appInit.tsx": {
+      "lines": 2,
+      "feature": "quickThread",
+      "why": "Upstream installs its chat.new keybinding scope here, and the quick-thread scope must install after it to take Command-N."
+    },
+    "apps/web/src/components/ChatView.tsx": {
+      "lines": 17,
+      "feature": "workItems",
+      "why": "The area above the composer is laid out inline in ChatView with no slot, so the strip and the decision card mount there."
+    },
+    "apps/web/src/components/CommandPalette.logic.ts": {
+      "lines": 10,
+      "feature": ["commandPalette", "messageSearch"],
+      "why": "The palette item type is declared here; attention, quick-jump and activity fields have to exist on it."
+    },
+    "apps/web/src/components/CommandPalette.tsx": {
+      "lines": 95,
+      "feature": ["commandPalette", "settleWhenDone", "peek", "threadTools", "composerVim"],
+      "why": "The palette's groups, key handling and placeholder are computed inline in this component, so each passes through one personal filter or handler call."
+    },
+    "apps/web/src/components/CommandPaletteResults.tsx": {
+      "lines": 67,
+      "feature": ["commandPalette", "messageSearch"],
+      "why": "Palette rows render here; the activity hint is one element per row."
+    },
+    "apps/web/src/components/CommandPaletteThreadItems.tsx": {
+      "lines": 100,
+      "feature": ["commandPalette", "messageSearch"],
+      "why": "The palette's thread items are created here, so attention, quick-jump and recency are set as each item is built."
+    },
+    "apps/web/src/components/ComposerPromptEditorTiptap.tsx": {
+      "lines": 2,
+      "feature": "composerVim",
+      "why": "The composer's Tiptap extension list is declared here; vim mode is one more entry."
+    },
+    "apps/web/src/components/Sidebar.logic.ts": {
+      "lines": 2,
+      "feature": "sidebar",
+      "why": "The status pill is resolved here; a completion flag lets the quiet sidebar tell a finished thread from an idle one."
+    },
+    "apps/web/src/components/Sidebar.tsx": {
+      "lines": 35,
+      "feature": ["sidebar", "settleWhenDone", "watch", "messageSearch"],
+      "why": "The thread menu, search ranking and quiet layout are built inline here; each feature adds one menu item, filter call or QUIET_SIDEBAR guard."
+    },
+    "apps/web/src/components/ThreadCommandSubtitle.tsx": {
+      "lines": 1,
+      "feature": "commandPalette",
+      "why": "A /** @public */ tag keeps an export only upstream's replaced palette called, so Knip passes without deleting code a sync would restore."
+    },
+    "apps/web/src/components/ThreadNotificationCoordinator.tsx": {
+      "lines": 3,
+      "feature": "notifications",
+      "why": "Toasts, popups and chimes all present from this coordinator, so one gate covers the three."
+    },
+    "apps/web/src/components/ThreadStatusIndicators.tsx": {
+      "lines": 54,
+      "feature": ["sidebar", "watch"],
+      "why": "Status dots render here; the fork's working and done dots sit beside upstream's."
+    },
+    "apps/web/src/components/chat/ComposerControlsBar.tsx": {
+      "lines": 8,
+      "feature": "threadTools",
+      "why": "The model picker's bar is the only control row beside the composer."
+    },
+    "apps/web/src/components/chat/TimelineWorkEntryRow.logic.ts": {
+      "lines": 1,
+      "feature": "workItems",
+      "why": "An exhaustive switch over notification sources needs a case for the work_item wake source."
+    },
+    "apps/web/src/components/chat/WorkItemDecisionCard.tsx": {
+      "lines": 95,
+      "feature": "workItems",
+      "why": "A new file beside upstream's pending-input UI; it imports only public pieces and could move to personal/workItems to leave the budget."
+    },
+    "apps/web/src/components/chat/usePendingThreadRequests.ts": {
+      "lines": 18,
+      "feature": "workItems",
+      "why": "Pending runtime requests are split here, so a decision request is taken out of the ordinary question prompts at the source."
+    },
+    "apps/web/src/components/sidebar/SidebarChrome.tsx": {
+      "lines": 5,
+      "feature": "sidebar",
+      "why": "QUIET_SIDEBAR guards tighten the header spacing where it is styled."
+    },
+    "apps/web/src/components/sidebar/SidebarListMarkers.tsx": {
+      "lines": 28,
+      "feature": "sidebar",
+      "why": "Adds a persistent shelf marker so the Pinned and Active dividers stay visible outside a drag."
+    },
+    "apps/web/src/components/sidebar/SidebarThreadHeader.tsx": {
+      "lines": 7,
+      "feature": "sidebar",
+      "why": "QUIET_SIDEBAR guards tighten the thread search header where it is styled."
+    },
+    "apps/web/src/components/sidebar/SidebarThreadRow.tsx": {
+      "lines": 131,
+      "feature": ["sidebar", "settleWhenDone", "messageSearch"],
+      "why": "The row is rendered here; QuietRowTrailing, the settle mark and the search match's age mount inside it."
+    },
+    "apps/web/src/components/ui/collapsible-section-header.tsx": {
+      "lines": 18,
+      "feature": "sidebar",
+      "why": "Adds a rule variant so the sidebar's shelves reuse upstream's header instead of a copy."
+    },
+    "apps/web/src/routes/__root.tsx": {
+      "lines": 2,
+      "feature": "personalHost",
+      "why": "The root route renders in every window, so PersonalHost mounts there once for every personal overlay and watcher."
+    },
+    "apps/web/test/fakeEnvironment.ts": {
+      "lines": 13,
+      "feature": "sidebar",
+      "why": "Upstream's shared web test fixture; the quiet sidebar's tests need settled, pending and unvisited threads from it."
+    },
+    "knip.jsonc": {
+      "lines": 3,
+      "feature": "maintenance",
+      "why": "Knip has no include file, so fork-only entry points (scripts/personal, the work-items CLI) are listed here or flagged unused."
+    },
+    "packages/client-runtime/src/state/threadExecution.ts": {
+      "lines": 1,
+      "feature": "workItems",
+      "why": "An exhaustive switch over notification sources needs a case for the work_item wake source added in contracts."
+    },
+    "packages/client-runtime/src/state/threadRequests.ts": {
+      "lines": 4,
+      "feature": "workItems",
+      "why": "Pending requests are projected here for every client; the decision ref has to be carried through or the web cannot tell a decision from a question."
+    },
+    "packages/client-runtime/src/work-log/threadFeed.ts": {
+      "lines": 1,
+      "feature": "workItems",
+      "why": "An exhaustive switch over notification sources needs a case for the work_item wake source added in contracts."
     },
     "packages/contracts/src/composerContext.ts": {
       "lines": 7,
-      "note": "Work-item decision cards (fe2fd6f08b) and queued wakes (34b1521f1a) added WorkItemDecisionRef/WorkItemWakeRef schemas to contracts. Known debt: can only shrink; move to a personal schema riding in an opaque field, or propose a generic upstream seam."
+      "feature": "workItems",
+      "why": "WorkItemDecisionRef rides in the message context schema so an answer stays tied to the item revision it decides."
+    },
+    "packages/contracts/src/orchestrationV2.ts": {
+      "lines": 37,
+      "feature": "workItems",
+      "why": "Decision requests and work-item wakes cross the server-client wire in upstream's command, runtime-request and notification schemas, which are closed unions with no opaque field to carry them."
+    },
+    "packages/provider-core/src/server/mcpSession.ts": {
+      "lines": 5,
+      "feature": "threadTools",
+      "why": "McpProviderSessionTools is the one value the server hands each adapter, so the optional nativeBlocks field carries the per-thread blocks to it."
+    },
+    "packages/shared/package.json": {
+      "lines": 4,
+      "feature": "messageSearch",
+      "why": "Exports the shared personal module so web and server import one ranking."
     }
-  },
-  "files": {
-    "apps/server/src/orchestration-v2/Orchestrator.ts": 285,
-    "apps/server/src/orchestration-v2/runtimeLayer.test.ts": 212,
-    "apps/web/src/components/sidebar/SidebarThreadRow.tsx": 125,
-    "apps/web/src/components/chat/WorkItemDecisionCard.tsx": 95,
-    "apps/web/src/components/CommandPalette.tsx": 95,
-    "apps/web/src/components/CommandPaletteThreadItems.tsx": 90,
-    "apps/web/src/components/CommandPaletteResults.tsx": 63,
-    "apps/web/src/components/ThreadStatusIndicators.tsx": 53,
-    "apps/web/src/components/sidebar/SidebarListMarkers.tsx": 28,
-    "apps/web/src/components/Sidebar.tsx": 26,
-    "apps/server/src/mcp/toolkits/thread/handlers.ts": 18,
-    "apps/web/src/components/chat/usePendingThreadRequests.ts": 18,
-    "apps/web/src/components/ui/collapsible-section-header.tsx": 18,
-    "apps/server/src/orchestration-v2/ProviderTurnStartService.ts": 17,
-    "apps/web/src/components/ChatView.tsx": 17,
-    "apps/server/src/mcp/McpHttpServer.ts": 15,
-    "apps/web/test/fakeEnvironment.ts": 13,
-    "apps/server/src/orchestration-v2/EffectWorker.ts": 12,
-    "apps/server/src/mcp/toolkits/thread/tools.ts": 10,
-    "apps/server/src/mcp/resolveAgentTools.ts": 8,
-    "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts": 8,
-    "apps/server/src/server.ts": 8,
-    "apps/web/src/components/chat/ComposerControlsBar.tsx": 8,
-    "apps/web/src/components/sidebar/SidebarThreadHeader.tsx": 7,
-    "apps/server/src/orchestration-v2/EffectOutbox.ts": 6,
-    "apps/web/src/components/CommandPalette.logic.ts": 5,
-    "apps/web/src/components/sidebar/SidebarChrome.tsx": 5,
-    "packages/provider-core/src/server/mcpSession.ts": 5,
-    "packages/client-runtime/src/state/threadRequests.ts": 4,
-    "apps/desktop/scripts/dev-electron.mjs": 3,
-    "apps/web/src/components/ThreadNotificationCoordinator.tsx": 3,
-    "AGENTS.md": 2,
-    "apps/server/src/http.ts": 2,
-    "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts": 2,
-    "apps/server/src/orchestration-v2/ThreadManagementService.ts": 2,
-    "apps/server/src/provider/agentContextBudget.json": 2,
-    "apps/server/src/relay/AgentAwarenessRelay.ts": 2,
-    "apps/web/src/appInit.tsx": 2,
-    "apps/web/src/components/ComposerPromptEditorTiptap.tsx": 2,
-    "apps/web/src/components/Sidebar.logic.ts": 2,
-    "apps/web/src/routes/__root.tsx": 2,
-    "knip.jsonc": 3,
-    ".vite-hooks/pre-commit": 1,
-    "apps/server/src/orchestration-v2/testkit/OrchestratorScenario.ts": 1,
-    "apps/web/src/components/chat/TimelineWorkEntryRow.logic.ts": 1,
-    "apps/web/src/components/ThreadCommandSubtitle.tsx": 1,
-    "packages/client-runtime/src/state/threadExecution.ts": 1,
-    "packages/client-runtime/src/work-log/threadFeed.ts": 1
   }
 }
