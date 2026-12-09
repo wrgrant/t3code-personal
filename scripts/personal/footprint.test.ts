@@ -122,4 +122,20 @@ describe("footprint", () => {
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("forbidden");
   });
+
+  it("measures a pending upstream merge from the merged base", () => {
+    const repo = makeRepo();
+    const commit = (message: string) =>
+      run(repo, "git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", message]);
+    run(repo, "git", ["checkout", "-qb", "upstream"]);
+    write(repo, "packages/contracts/src/a.ts", "export const a = 3;\n");
+    commit("upstream change");
+    run(repo, "git", ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    run(repo, "git", ["checkout", "-q", "main"]);
+    run(repo, "git", ["commit", "-q", "--allow-empty", "-m", "fork"]);
+    expect(run(repo, "git", ["merge", "--no-commit", "--no-ff", "origin/main"]).status).toBe(0);
+    const result = check(repo, {}, { other: ["scripts/personal/footprint.ts"] });
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+  });
 });

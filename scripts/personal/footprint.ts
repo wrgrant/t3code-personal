@@ -69,7 +69,15 @@ if (!mergeBase.ok) {
   console.error(`footprint: no merge base with ${baseRef} (${mergeBase.err.trim()})`);
   process.exit(baseIndex >= 0 ? 2 : 0);
 }
-const base = mergeBase.out.trim();
+// While a merge is being committed, HEAD is still the pre-merge commit. The commit's real base is
+// the newer of the two sides' merge bases, so an upstream sync isn't counted as fork changes.
+const pendingMerge = git(["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]);
+const mergingBase = pendingMerge.ok ? git(["merge-base", "MERGE_HEAD", baseRef!]) : undefined;
+const base =
+  mergingBase?.ok &&
+  git(["merge-base", "--is-ancestor", mergeBase.out.trim(), mergingBase.out.trim()]).ok
+    ? mergingBase.out.trim()
+    : mergeBase.out.trim();
 
 const budget = JSON.parse(NodeFS.readFileSync(budgetPath, "utf8")) as Budget;
 const matches = (path: string, globs: ReadonlyArray<string>) =>
