@@ -19,6 +19,10 @@ import * as WorkItems from "./WorkItems.ts";
 import { WorkItemStore } from "./WorkItemStore.ts";
 import { wakeBurst } from "./wakeBurst.test-fixture.ts";
 
+// The live server sets this for its agents' shells; a test run from one must not read William's
+// real state of play. The turn-context tests set it themselves.
+delete process.env.T3_PERSONAL_TURN_CONTEXT_CMD;
+
 interface Sent {
   readonly threadId: string;
   readonly text: string;
