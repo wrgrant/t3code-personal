@@ -385,6 +385,40 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
 
 Files: `apps/server/src/personal/workItems/`, `apps/web/src/personal/workItems/`, `bin/t3-items`, `apps/server/src/server.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/mcp/toolkits/thread/handlers.ts`, `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`, `apps/server/src/orchestration-v2/Orchestrator.ts`, `apps/server/src/orchestration-v2/ThreadManagementService.ts`, `apps/server/src/orchestration-v2/EffectOutbox.ts`, `apps/server/src/orchestration-v2/EffectWorker.ts`, `packages/contracts/src/orchestrationV2.ts`, `apps/web/src/components/ChatView.tsx`, `apps/web/src/components/chat/usePendingThreadRequests.ts`
 
+### `workPage`
+
+Look up any work item across every thread and jump to it: a Work page, Cmd+K results, and a
+filter field in a long strip. A lookup, not a board: no count in the sidebar, no notifications.
+
+- **The page** (`/work`, `personal/work/WorkPage.tsx`) searches title, note and ref, filters by
+  status (Open by default; Waiting on you, Worker on it, Blocked, Closed), owner and requester,
+  and keeps them in the URL. Rows list waiting on William first, then most recently updated:
+  ref, title, status, owner thread, requester, worker thread and age; under 48rem the columns fold
+  into one line under the title. Clicking a row opens the owner thread with that item's details
+  (note, requester, last update) open in the strip.
+- **Cmd+K** lists up to six open items matching the query as "Work items", under the threads, and
+  "Work" opens the page. A word shaped like a ref (`w12`) matches only that ref.
+- **The strip** shows a filter field once it holds more than six items, and a row's title opens
+  its details in place.
+- **Server:** `GET /api/personal/work-items/all` (`closed=1` adds the 100 most recently updated
+  closed items) returns every thread's items and the titles of the threads they name, read from
+  the projection in one statement (`workIndex.ts`, `WorkItems.workIndex`). The web asks every
+  connected environment and merges the answers (`workIndexStore.ts`), polling every 15 s while the
+  page or the palette is open.
+- **Hooks:** `SidebarChrome.tsx` renders `<WorkNavItem Item={SidebarUtilityItem} />` in the
+  utility row; `mainAppLocation.ts` counts `/work` as a utility page; `routes/_chat.work.tsx`
+  mounts the page and `routeTree.gen.ts` lists it (generated: regenerate on a conflict). The
+  palette needs no upstream edit: the rows ride in through `usePersonalPaletteItems`, and
+  `filterPersonalPaletteGroups` takes them out of the commands and adds the "Work items" group.
+- **Why there:** upstream's utility pages are file routes reached from inline JSX with no
+  registry, so the page costs a route file and one entry in each list.
+- **Tests:** `workSearch.test.ts` (search, filters, ordering, palette matches, strip filter, URL),
+  `workIndex.test.ts` (the server's index and its batched title lookup),
+  `paletteGroups.test.ts`, `WorkPage.browser.test.tsx`, and the palette's
+  `CommandPalette.browser.test.tsx` (an item found by ref).
+
+Files: `apps/web/src/personal/work/`, `apps/server/src/personal/workItems/workIndex.ts`, `apps/web/src/routes/_chat.work.tsx`, `apps/web/src/routeTree.gen.ts`, `apps/web/src/components/sidebar/SidebarChrome.tsx`, `apps/web/src/components/sidebar/mainAppLocation.ts`
+
 ### `threadTools`
 
 Per-thread switches for the MCP servers a thread's agent gets, with per-server defaults, what each

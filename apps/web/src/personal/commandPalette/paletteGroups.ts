@@ -8,6 +8,7 @@ import {
   getCommandPaletteInputPlaceholder,
 } from "~/components/CommandPalette.logic";
 import { m, type MessageResolver } from "~/i18n/messages";
+import { withoutWorkRows, workItemGroup, workRowsOf } from "../work/workPaletteItems";
 
 /** Digits the open palette assigns to recent threads, in order. */
 export const QUICK_JUMP_KEYS = "1234567890";
@@ -27,6 +28,38 @@ function attentionFor(query: string): CommandPaletteItem["threadAttention"] | nu
 export function filterPersonalPaletteGroups(
   input: Parameters<typeof filterCommandPaletteGroups>[0],
   resolve: MessageResolver = m,
+): CommandPaletteGroup[] {
+  // Work items arrive as action rows; they are searched here, never listed as commands.
+  const workRows = workRowsOf(input.activeGroups);
+  const groups = threadFirstGroups(
+    {
+      ...input,
+      activeGroups: withoutWorkRows(input.activeGroups),
+      ...(input.allOptions
+        ? {
+            allOptions: {
+              ...input.allOptions,
+              rootGroups: withoutWorkRows(input.allOptions.rootGroups),
+            },
+          }
+        : {}),
+    },
+    resolve,
+  );
+  const query = input.query.trim();
+  if (input.isInSubmenu || query === "" || query.startsWith(">")) return groups;
+  if (attentionFor(foldSearchQuery(query))) return groups;
+  const work = workItemGroup(workRows, query, resolve);
+  if (work === null) return groups;
+  // Under the threads, above commands: a ref like "W12" is what Cmd+K is asked for most here.
+  const firstOther = groups.findIndex((group) => !group.value.startsWith("threads"));
+  const at = firstOther === -1 ? groups.length : firstOther;
+  return [...groups.slice(0, at), work, ...groups.slice(at)];
+}
+
+function threadFirstGroups(
+  input: Parameters<typeof filterCommandPaletteGroups>[0],
+  resolve: MessageResolver,
 ): CommandPaletteGroup[] {
   const isActionsFilter = input.query.startsWith(">");
   if (!input.isInSubmenu && !isActionsFilter) {

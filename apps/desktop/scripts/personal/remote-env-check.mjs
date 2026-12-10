@@ -245,6 +245,59 @@ child.on("exit", (code) => process.exit(code ?? 0));
     { env: baseEnv },
   );
 
+  // workPage: a third thread with more items than the strip shows unfiltered, one asked for by
+  // the first thread and handed to a worker, for the Work page, Cmd+K and the strip's filter.
+  const workThread = JSON.parse(
+    runServerCli([
+      "thread",
+      "start",
+      projectId,
+      "Hold the items",
+      "--title",
+      "Work check",
+      "--provider",
+      "devReplay",
+      "--model",
+      "showcase",
+      "--json",
+    ])
+      .trim()
+      .split("\n")
+      .at(-1),
+  ).threadId;
+  const workTitles = [
+    "Book the venue",
+    "Renew the domain",
+    "Reply to the school",
+    "Order the gift",
+    "File the receipts",
+    "Fix the gutter",
+  ];
+  const lookupTitle = "Compress the screen recording";
+  for (const [title, extra] of [
+    ...workTitles.map((title) => [title, []]),
+    [
+      lookupTitle,
+      ["--requester", threadId, "--worker", threadId, "--note", "Combine the call audio first"],
+    ],
+  ]) {
+    NodeChildProcess.execFileSync(
+      NodePath.join(repoRoot, "bin/t3-items"),
+      [
+        "add",
+        "--db",
+        NodePath.join(serverHome, "userdata/personal-work-items.sqlite"),
+        "--thread",
+        workThread,
+        "--title",
+        title,
+        "--no-wake",
+        ...extra,
+      ],
+      { env: baseEnv },
+    );
+  }
+
   // A second thread whose agent raises a decision card carrying verbatim text, through the MCP
   // endpoint and credential the server gave that agent.
   const cardText = "Exact words for the post,\n  kept as written.";
@@ -428,6 +481,65 @@ child.on("exit", (code) => process.exit(code ?? 0));
   await page.getByText("Vim mode", { exact: true }).waitFor({ timeout: 10_000 });
   await page.screenshot({ path: NodePath.join(outDir, "remote-env-check-personal-settings.png") });
 
+  // workPage: the sidebar's Work entry lists every thread's items from the paired server; search
+  // finds one, a row opens its owner thread with the item's details, and Cmd+K finds it by words.
+  await page.goto("t3code-dev://app/#/");
+  await page.getByRole("button", { name: "Work", exact: true }).click({ timeout: 30_000 });
+  const workSearch = page.getByRole("searchbox", { name: "Search work items" });
+  await workSearch.waitFor({ timeout: 10_000 });
+  const workRows = page.getByTestId("work-row");
+  await workRows.filter({ hasText: itemTitle }).waitFor({ timeout: 30_000 });
+  const workRowCount = await workRows.count();
+  if (workRowCount !== workTitles.length + 3)
+    throw new Error(`Work page: ${workRowCount} rows, expected ${workTitles.length + 3}`);
+  const workShots = [];
+  for (const scheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await sleep(500);
+    const shot = NodePath.join(outDir, `work-page-${scheme}.png`);
+    await page.screenshot({ path: shot });
+    workShots.push(shot);
+  }
+  await workSearch.fill("call audio");
+  await waitFor(
+    async () => ((await workRows.count()) === 1 ? true : undefined),
+    "the Work page search",
+    10_000,
+  );
+  for (const scheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await sleep(500);
+    await page.screenshot({ path: NodePath.join(outDir, `work-page-search-${scheme}.png`) });
+  }
+  await page.emulateMedia({ colorScheme: null });
+  await workRows.first().click();
+  const workDetails = page.getByTestId("work-item-details");
+  await workDetails.waitFor({ timeout: 30_000 });
+  if (!(await workDetails.innerText()).includes("Combine the call audio first"))
+    throw new Error(`Item details: ${await workDetails.innerText()}`);
+  const stripFilter = page.getByRole("searchbox", { name: "Filter work items" });
+  await stripFilter.fill("gutter");
+  await page.getByText("Book the venue").waitFor({ state: "hidden", timeout: 10_000 });
+  await page.getByText("Fix the gutter").waitFor({ timeout: 10_000 });
+  for (const scheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await sleep(500);
+    await page.screenshot({ path: NodePath.join(outDir, `work-strip-filter-${scheme}.png`) });
+  }
+  await stripFilter.fill("");
+  await page.emulateMedia({ colorScheme: null });
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Meta+K");
+  await page.getByPlaceholder("Search threads · Tab or > for commands").fill("screen recording");
+  await page.getByRole("option", { name: new RegExp(lookupTitle) }).waitFor({ timeout: 30_000 });
+  for (const scheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await sleep(500);
+    await page.screenshot({ path: NodePath.join(outDir, `work-palette-${scheme}.png`) });
+  }
+  await page.emulateMedia({ colorScheme: null });
+  await page.keyboard.press("Escape");
+
   // agentSoul: make the thread an agent, point it at the soul, run a turn, and read the dialog.
   await page.goto("t3code-dev://app/#/");
   await page.getByText("Remote env check").first().click({ timeout: 30_000 });
@@ -571,6 +683,9 @@ child.on("exit", (code) => process.exit(code ?? 0));
   console.log(`Work items strip: ${itemTitle}`);
   console.log("Decision card: its text attachment and Open button show");
   console.log("Watch: kept by the server across a reload");
+  console.log(
+    `Work page: ${workRowCount} items across threads; search, row details, strip filter and Cmd+K found "${lookupTitle}" (${workShots.join(", ")})`,
+  );
   console.log(`Settings › Personal: ${defaultTools} default tools listed`);
   console.log(
     `Agent soul: applied after a turn; the ACP agent was sent it (${soulShots.join(", ")})`,
