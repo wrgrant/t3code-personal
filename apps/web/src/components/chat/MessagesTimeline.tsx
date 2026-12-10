@@ -362,6 +362,8 @@ interface MessagesTimelineProps {
   emptyPlaceholderInset: number;
   topFadeEnabled?: boolean;
   historyControls?: MessagesTimelineHistoryControls | undefined;
+  /** Rows shorter than the pane sit at its bottom, above the composer (a windowed history). */
+  alignItemsAtEnd?: boolean;
   findExpanded?: boolean;
   findQuery?: string;
   activeFindMatch?: ThreadFindMatch | null;
@@ -471,6 +473,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   emptyPlaceholderInset,
   topFadeEnabled = false,
   historyControls,
+  alignItemsAtEnd = false,
 }: MessagesTimelineProps) {
   const windowsHost =
     useAtomValue(serverEnvironment.configValueAtom(activeThreadEnvironmentId))?.environment.platform
@@ -1734,6 +1737,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
               getItemType={getItemType}
               renderItem={renderItem}
               estimatedItemSize={90}
+              alignItemsAtEnd={alignItemsAtEnd}
               initialScrollAtEnd={
                 !findActive && citationRequest === null && rememberedPosition?.atEnd !== false
               }

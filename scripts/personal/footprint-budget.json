@@ -234,6 +234,11 @@
       "feature": "agentsShelf",
       "why": "ThreadTimeline holds both the built timeline entries and the history controls just before MessagesTimeline, so one hook call windows an agent thread to its latest reply without forking ChatView or MessagesTimeline."
     },
+    "apps/web/src/components/chat/MessagesTimeline.tsx": {
+      "lines": 4,
+      "feature": "agentsShelf",
+      "why": "LegendList is created here with no prop pass-through, so a windowed check-in can only ask it to align a short reply above the composer through one optional prop (a generic seam upstream could take)."
+    },
     "apps/web/src/components/chat/usePendingThreadRequests.ts": {
       "lines": 3,
       "feature": "workItems",
