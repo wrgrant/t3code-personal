@@ -9,6 +9,7 @@ import {
   useAgentWakeTimesPaletteItem,
 } from "~/personal/agents/agentRoleActions";
 import { useDefaultToolsPaletteItem } from "~/personal/threadTools/defaultToolsPaletteItem";
+import { useWorkPaletteItems } from "~/personal/work/workPaletteItems";
 
 /** Every personal palette action; `CommandPalette.tsx` appends them after the thread actions. */
 export function usePersonalPaletteItems(
@@ -21,6 +22,7 @@ export function usePersonalPaletteItems(
   const defaultTools = useDefaultToolsPaletteItem();
   const agentRoles = useAgentRolePaletteItems(threadRef);
   const agentWakeTimes = useAgentWakeTimesPaletteItem();
+  const work = useWorkPaletteItems();
   return [
     settleWhenDone,
     watch,
@@ -29,5 +31,6 @@ export function usePersonalPaletteItems(
     agentWakeTimes,
     composerVim,
     defaultTools,
+    ...work,
   ].filter((item) => item !== null);
 }

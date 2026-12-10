@@ -1,0 +1,70 @@
+import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+
+import * as WorkIndex from "./workIndex.ts";
+import * as WorkItems from "./WorkItems.ts";
+import { WorkItemStore } from "./WorkItemStore.ts";
+
+describe("workIndex", () => {
+  it.effect("lists every thread's open items with their threads' titles in one lookup", () =>
+    Effect.gen(function* () {
+      const store = new WorkItemStore(":memory:");
+      WorkItems.setStoreForTests(store);
+      const lookups: Array<ReadonlyArray<string>> = [];
+      WorkItems.setTitleFinderForTests((ids) =>
+        Effect.sync(() => {
+          lookups.push(ids);
+          return new Map([
+            ["owner-a", { title: "Ship the fork", archived: false }],
+            ["owner-b", { title: "Research", archived: true }],
+            ["worker-1", { title: "Worker", archived: false }],
+          ]);
+        }),
+      );
+      store.add({ ownerThreadId: "owner-a", requester: "william", title: "PR one" }, 1);
+      store.add(
+        {
+          ownerThreadId: "owner-b",
+          requester: "owner-a",
+          title: "Look into it",
+          links: { workerThreadId: "worker-1" },
+        },
+        2,
+      );
+      const closed = store.add({ ownerThreadId: "owner-a", requester: "ea-jobs", title: "Old" }, 3);
+      store.update(closed.id, { status: "done" }, 4);
+
+      const open = yield* WorkItems.workIndex(false);
+      assert.deepStrictEqual(
+        open.items.map((item) => `${item.ownerThreadId} ${item.ref} ${item.title}`),
+        ["owner-a W1 PR one", "owner-b W1 Look into it"],
+      );
+      assert.deepStrictEqual(lookups, [["owner-a", "owner-b", "worker-1"]]);
+      assert.deepStrictEqual(open.threads["owner-b"], { title: "Research", archived: true });
+
+      const all = yield* WorkItems.workIndex(true);
+      assert.deepStrictEqual(
+        all.items.map((item) => item.title),
+        ["PR one", "Look into it", "Old"],
+      );
+      // An outside job's name is looked up too; it simply has no title.
+      assert.deepStrictEqual(lookups[1], ["owner-a", "owner-b", "worker-1", "ea-jobs"]);
+
+      WorkItems.setTitleFinderForTests(undefined);
+      WorkItems.setStoreForTests(undefined);
+    }),
+  );
+
+  it("keeps only the most recently updated closed items", () => {
+    const store = new WorkItemStore(":memory:");
+    for (let i = 0; i < WorkIndex.CLOSED_LIMIT + 5; i++) {
+      const item = store.add({ ownerThreadId: "t", requester: "william", title: `#${i}` }, i);
+      store.update(item.id, { status: "dropped" }, 1000 + i);
+    }
+    store.add({ ownerThreadId: "t", requester: "william", title: "open" }, 0);
+    const selected = WorkIndex.selectIndexItems(store.listAll({ includeClosed: true }), true);
+    assert.strictEqual(selected.length, WorkIndex.CLOSED_LIMIT + 1);
+    assert.strictEqual(selected[0]?.title, "open");
+    assert.strictEqual(selected[1]?.title, `#${WorkIndex.CLOSED_LIMIT + 4}`);
+  });
+});

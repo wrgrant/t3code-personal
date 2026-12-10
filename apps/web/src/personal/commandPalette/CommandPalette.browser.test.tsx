@@ -13,6 +13,7 @@ import { removeLocalStorageItem } from "~/hooks/useLocalStorage";
 import { makeThreadFixture } from "~/test-fixtures";
 import { usePeekStore } from "~/personal/peek/peekStore";
 import { useSettleWhenDoneStore } from "~/personal/settleWhenDone/settleWhenDoneStore";
+import { useWorkIndexStore } from "~/personal/work/workIndexStore";
 import type { Project, Thread } from "~/types";
 import { CommandPalette } from "~/components/CommandPalette";
 
@@ -109,6 +110,57 @@ function makeProject(title: string): Project {
 }
 
 describe("personal command palette", () => {
+  it("finds an open work item by its ref, under the threads, and offers the Work page", async () => {
+    setup();
+    useWorkIndexStore.setState({
+      loaded: true,
+      indexes: [
+        {
+          environmentId: EnvironmentId.make("local"),
+          items: [
+            {
+              id: "item-1",
+              ref: "W10",
+              ownerThreadId: "thread-a",
+              requester: "william",
+              title: "Gift budget",
+              status: "waiting on William",
+              links: {},
+              updatedAt: "2026-12-10T10:00:00.000Z",
+            },
+            {
+              id: "item-2",
+              ref: "W1",
+              ownerThreadId: "thread-a",
+              requester: "william",
+              title: "Ship the login fix",
+              status: "worker on it",
+              links: {},
+              updatedAt: "2026-12-10T10:00:00.000Z",
+            },
+          ],
+          threads: { "thread-a": { title: "Family", archived: false } },
+        },
+      ],
+    });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+    openCommandPalette();
+
+    // Work items never sit among the commands of the open palette.
+    await expect.element(page.getByRole("combobox")).toBeVisible();
+    expect(page.getByRole("option", { name: /Gift budget/ }).all()).toHaveLength(0);
+
+    await page.getByRole("combobox").fill("w10");
+    const found = page.getByRole("option", { name: /W10 Gift budget/ });
+    await expect.element(found).toBeVisible();
+    expect(found.element().textContent).toContain("Family · waiting on you");
+    expect(page.getByRole("option", { name: /Ship the login fix/ }).all()).toHaveLength(0);
+
+    await page.getByRole("combobox").fill("work");
+    await expect.element(page.getByRole("option", { name: /^Work/ }).first()).toBeVisible();
+    useWorkIndexStore.setState({ indexes: [], loaded: false });
+  });
+
   it("highlights the search action that Enter will run", async () => {
     const settleAction = vi.fn(async () => {});
     setup({ settleAction });

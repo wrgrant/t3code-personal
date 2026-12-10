@@ -17,6 +17,8 @@ import * as WorkItems from "./WorkItems.ts";
 /** The strip above the composer reads and closes items here; agents use the MCP tools. */
 const WORK_ITEMS_ROUTE = "/api/personal/work-items";
 const DECISION_ATTACHMENT_ROUTE = `${WORK_ITEMS_ROUTE}/decision-attachment`;
+/** The Work page and Cmd+K read every thread's items here. */
+const WORK_INDEX_ROUTE = `${WORK_ITEMS_ROUTE}/all`;
 
 const NO_STORE = { "cache-control": "no-store" };
 const refusal = (status: number, error: string) =>
@@ -65,6 +67,19 @@ const listRoute = HttpRouter.add(
       { items: items.value.map(Rules.presentItem), ...wakes },
       { headers: NO_STORE },
     );
+  }),
+);
+
+/** Every thread's open items, `closed=1` adds recent closed ones, with the threads' titles. */
+const indexRoute = HttpRouter.add(
+  "GET",
+  WORK_INDEX_ROUTE,
+  Effect.gen(function* () {
+    const admitted = yield* admit(AuthOrchestrationReadScope);
+    const params = new URLSearchParams(admitted.url.split("?", 2)[1] ?? "");
+    const index = yield* WorkItems.workIndex(params.get("closed") === "1").pipe(Effect.option);
+    if (index._tag === "None") return refusal(503, "unavailable");
+    return HttpServerResponse.jsonUnsafe(index.value, { headers: NO_STORE });
   }),
 );
 
@@ -118,4 +133,10 @@ const updateRoute = HttpRouter.add(
 );
 
 /** The routes, and the event watcher that keeps items current (`events.ts`). */
-export const layer = Layer.mergeAll(listRoute, updateRoute, attachmentRoute, WorkItemEvents.layer);
+export const layer = Layer.mergeAll(
+  listRoute,
+  indexRoute,
+  updateRoute,
+  attachmentRoute,
+  WorkItemEvents.layer,
+);

@@ -1,0 +1,62 @@
+/**
+ * The Work page's index: every thread's items, with the titles of the threads they name, so the
+ * web can search and filter them without asking per thread. Owner, requester and worker titles come
+ * from T3's thread projection in one batched lookup (`threadTitlesSql`).
+ */
+import { isOpenStatus, type WorkItem } from "./WorkItemStore.ts";
+import { presentItem } from "./rules.ts";
+
+/** Closed items are for looking back, so only the most recently updated are sent. */
+export const CLOSED_LIMIT = 100;
+
+export interface ThreadTitle {
+  readonly title: string;
+  readonly archived: boolean;
+}
+
+/** One statement for every thread an index names; deleted threads drop out. */
+export const threadTitlesSql = (count: number) =>
+  `SELECT thread_id AS threadId, title, archived_at AS archivedAt
+   FROM orchestration_v2_projection_threads
+   WHERE deleted_at IS NULL AND thread_id IN (${Array.from({ length: count }, () => "?").join(", ")})`;
+
+/**
+ * A requester is `william`, an outside job's name (`ea-jobs`) or a thread id. Any but William is
+ * looked up; one the projection doesn't know is shown as its name.
+ */
+const mayBeThread = (requester: string) => requester !== "william";
+
+/** Every thread id the items name as owner, requester or worker, once each. */
+export function threadIdsOf(items: ReadonlyArray<WorkItem>): string[] {
+  const ids = new Set<string>();
+  for (const item of items) {
+    ids.add(item.ownerThreadId);
+    if (mayBeThread(item.requester)) ids.add(item.requester);
+    if (item.links.workerThreadId) ids.add(item.links.workerThreadId);
+  }
+  return [...ids];
+}
+
+/** Open items, then the `CLOSED_LIMIT` most recently updated closed ones when asked for. */
+export function selectIndexItems(
+  all: ReadonlyArray<WorkItem>,
+  includeClosed: boolean,
+): ReadonlyArray<WorkItem> {
+  const open = all.filter((item) => isOpenStatus(item.status));
+  if (!includeClosed) return open;
+  const closed = all
+    .filter((item) => !isOpenStatus(item.status))
+    .toSorted((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, CLOSED_LIMIT);
+  return [...open, ...closed];
+}
+
+export function presentWorkIndex(
+  items: ReadonlyArray<WorkItem>,
+  titles: ReadonlyMap<string, ThreadTitle>,
+) {
+  return {
+    items: items.map(presentItem),
+    threads: Object.fromEntries(titles),
+  };
+}

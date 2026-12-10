@@ -25,6 +25,7 @@ import * as NextWake from "./nextWake.ts";
 import * as ItemMatch from "./itemMatch.ts";
 import * as Rules from "./rules.ts";
 import * as ThreadIds from "./threadIds.ts";
+import * as WorkIndex from "./workIndex.ts";
 import {
   decisionClosePayload,
   WAKE_MESSAGE_PREFIX,
@@ -333,6 +334,29 @@ export const listItems = (ownerThreadId: string, includeClosed: boolean) =>
 export const searchOpenItems = (query: string) =>
   Effect.map(requireStore, (store) => ItemMatch.searchItems(store.listAll(), query));
 
+type TitleFinder = (
+  threadIds: ReadonlyArray<string>,
+) => Effect.Effect<ReadonlyMap<string, WorkIndex.ThreadTitle>>;
+
+/** Reads thread titles from T3's projection in one statement; `layer` sets it. */
+let findTitles: TitleFinder | undefined;
+
+export const setTitleFinderForTests = (finder: TitleFinder | undefined): void => {
+  findTitles = finder;
+};
+
+/**
+ * The Work page's index: every thread's open items (and recent closed ones when asked), with the
+ * titles of the threads they name, looked up in one batch.
+ */
+export const workIndex = Effect.fn("WorkItems.workIndex")(function* (includeClosed: boolean) {
+  const store = yield* requireStore;
+  const items = WorkIndex.selectIndexItems(store.listAll({ includeClosed }), includeClosed);
+  const ids = WorkIndex.threadIdsOf(items);
+  const titles = findTitles === undefined || ids.length === 0 ? new Map() : yield* findTitles(ids);
+  return WorkIndex.presentWorkIndex(items, titles);
+});
+
 /** Other threads' open items a message is about, for first-message recall; none without a store. */
 export const openItemsAbout = (message: string, excludeThreadId: string, limit: number) =>
   current === undefined
@@ -612,12 +636,33 @@ export const layer = Layer.effectDiscard(
               Effect.map((rows) => rows.map((row) => row.threadId)),
               Effect.orDie,
             );
+        findTitles = (threadIds) =>
+          sql
+            .unsafe<{
+              readonly threadId: string;
+              readonly title: string;
+              readonly archivedAt: string | null;
+            }>(WorkIndex.threadTitlesSql(threadIds.length), [...threadIds])
+            .pipe(
+              Effect.map(
+                (rows) =>
+                  new Map(
+                    rows.map((row) => [
+                      row.threadId,
+                      { title: row.title, archived: row.archivedAt !== null },
+                    ]),
+                  ),
+              ),
+              // Titles are decoration: a failed read shows ids rather than failing the page.
+              Effect.orElseSucceed(() => new Map()),
+            );
       }),
       () =>
         Effect.sync(() => {
           current?.close();
           current = undefined;
           findThreads = undefined;
+          findTitles = undefined;
         }),
     );
     yield* forkParked(

@@ -47,3 +47,23 @@ export function removeThreadWorkItem(threadId: string, itemId: string): void {
     },
   }));
 }
+
+interface WorkItemDetailsState {
+  /** The item whose details are open in its thread's strip, at most one at a time. */
+  open: { readonly threadId: string; readonly itemId: string } | null;
+}
+
+/** Which strip row shows its details; the Work page sets it before opening the thread. */
+export const useWorkItemDetailsStore = create<WorkItemDetailsState>()(() => ({ open: null }));
+
+export function openWorkItemDetails(threadId: string, itemId: string): void {
+  useWorkItemDetailsStore.setState({ open: { threadId, itemId } });
+}
+
+export function toggleWorkItemDetails(threadId: string, itemId: string): void {
+  useWorkItemDetailsStore.setState((state) =>
+    state.open?.threadId === threadId && state.open.itemId === itemId
+      ? { open: null }
+      : { open: { threadId, itemId } },
+  );
+}
