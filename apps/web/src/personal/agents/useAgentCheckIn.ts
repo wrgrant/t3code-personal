@@ -8,6 +8,8 @@ import { windowCheckIn } from "./agentShelf.logic";
 interface CheckIn {
   readonly timelineEntries: ReadonlyArray<TimelineEntry>;
   readonly historyControls: MessagesTimelineHistoryControls | undefined;
+  /** A windowed reply is often shorter than the pane; it sits above the composer, not under the divider. */
+  readonly alignItemsAtEnd?: boolean;
 }
 
 /**
@@ -41,6 +43,7 @@ export function useAgentCheckIn(
   }
   return {
     timelineEntries: window.entries,
+    alignItemsAtEnd: true,
     historyControls: {
       hasMoreHistory: true,
       loading: false,

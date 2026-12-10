@@ -183,7 +183,8 @@ Standing agents (inner circle and area-of-focus agents) leave the thread list fo
   `ThreadTimeline.tsx` spreads `useAgentCheckIn`, which windows an agent thread's entries to start at
   the latest assistant message when it was opened and hands upstream's "Load earlier turns" control
   (and its scroll-to-top auto-load) a handler that shows the rest; then upstream's paging takes
-  over. `WorkItemsStrip` starts expanded for agents.
+  over. While windowed it sets `MessagesTimeline`'s `alignItemsAtEnd`, so a reply shorter than the
+  pane sits just above the composer instead of leaving the pane empty beneath it. `WorkItemsStrip` starts expanded for agents.
 - **Why there:** the partition, menu and timeline are built inline in those files, and filtering
   the partition's input moves agent threads out of every section without touching the sections.
 - **The row** is quiet: the name, the sidebar's input or working dot when one applies (an open
@@ -203,7 +204,7 @@ Standing agents (inner circle and area-of-focus agents) leave the thread list fo
   schedulers report with `bin/t3-items next-wake` (Work items below). The route also returns the
   latest reported wake that has passed, unless over 24 hours ago, for the missed-wake mark.
 
-Files: `apps/server/src/personal/agentRoles.ts`, `apps/web/src/personal/agents/`, `apps/server/src/server.ts`, `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/chat/ThreadTimeline.tsx`
+Files: `apps/server/src/personal/agentRoles.ts`, `apps/web/src/personal/agents/`, `apps/server/src/server.ts`, `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/chat/ThreadTimeline.tsx`, `apps/web/src/components/chat/MessagesTimeline.tsx`
 
 ### `agentSoul`
 
