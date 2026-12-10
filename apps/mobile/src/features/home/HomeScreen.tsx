@@ -9,6 +9,7 @@ import type { ThreadMoveDestination } from "../threads/threadOrder";
 import type { LegendListRef, LegendListState } from "@legendapp/list/react-native";
 import { AnimatedLegendList } from "@legendapp/list/reanimated";
 import { THREAD_LIST_ROW_LAYOUT } from "../threads/threadListAnimations";
+import { AgentsSection, useAgentSplit } from "../../personal/agents";
 import {
   type EnvironmentProject,
   type EnvironmentThreadShell,
@@ -520,13 +521,14 @@ export function HomeScreen(props: HomeScreenProps) {
     useThreadListV2SnoozePresets(snoozePresetsByEnvironmentId, now);
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
+  const agentSplit = useAgentSplit(props.threads, props.searchQuery);
   const {
     layout: threadListV2Layout,
     items: threadListV2Items,
     contentOnlyThreadKeys,
     olderSettledShelf,
   } = useThreadListV2({
-    threads: props.threads,
+    threads: agentSplit.threads,
     pendingTasks: props.pendingTasks,
     environmentId: props.selectedEnvironmentId,
     projectRefs: v2ScopedProjectGroup === null ? null : v2ScopedProjectGroup.projectRefs,
@@ -967,6 +969,12 @@ export function HomeScreen(props: HomeScreenProps) {
           }
         />
       ) : null}
+      <AgentsSection
+        agents={agentSplit.agents}
+        selectedThreadKey={selectedThreadKey}
+        pane={sidebarSurface ? "sidebar" : "screen"}
+        onSelect={selectThread}
+      />
     </>
   );
 
