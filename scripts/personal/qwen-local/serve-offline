@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+runtime_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+export OLLAMA_HOST=127.0.0.1:11435
+export OLLAMA_MODELS="${QWEN_MODEL_STORE:-$HOME/.local/share/ollama-qwen4}"
+export OLLAMA_NO_CLOUD=1
+export OLLAMA_CONTEXT_LENGTH=49152
+export OLLAMA_LOAD_TIMEOUT=10m
+export OLLAMA_NUM_PARALLEL=1
+export OLLAMA_MAX_LOADED_MODELS=1
+[ -d "$OLLAMA_MODELS" ] || { printf "Qwen model store not found: %s\n" "$OLLAMA_MODELS" >&2; exit 1; }
+exec "$runtime_dir/ollama" serve

@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+pi_root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+export PI_CODING_AGENT_DIR="$pi_root/profile"
+export PATH="/Users/williamgrant/.nvm/versions/node/v26.10.0/bin:$PATH"
+# The T3 bridge otherwise declares every MCP tool to OpenAI-compatible models.
+if [ -n "${T3_MCP_URL:-}" ]; then
+    t3_tools='mcp__t3-code__orchestrator_capabilities,mcp__t3-code__delegate_task,mcp__t3-code__task_status,mcp__t3-code__vault_search'
+    set -- --tools "read,bash,edit,write,$t3_tools" "$@"
+fi
+exec "$pi_root/node_modules/.bin/pi" --offline --provider ollama-local --model qwen4:35b-a3b "$@"

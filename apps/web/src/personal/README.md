@@ -592,7 +592,8 @@ mid-thread with the `vault_search` tool, and find other threads' open items with
   (`alwaysLoad`), on Codex's direct registration (`CODEX_DIRECT_ONLY_T3_TOOLS`), in a deferring
   ACP session's core list (`McpToolExposure`), and eagerly for Pi's OpenAI-compatible models. Qwen
   Local's slim set is the `--tools` allowlist in its local launcher (`pi-qwen`), which lists
-  `mcp__t3-code__vault_search`.
+  `mcp__t3-code__vault_search`. That launcher and the rest of the Qwen Local profile (effort
+  levels, output budgets, context window) live in `scripts/personal/qwen-local/`.
 - **Hooks:** server: `server.ts` adds `PersonalMemoryRecall.layer` (store
   `<stateDir>/personal/memory-recall.sqlite`: the switch, the lifts, and what each first message
   got; routes GET/POST `/api/personal/memory-recall` and GET `…/thread`; drops a thread's rows on
