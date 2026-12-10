@@ -10,7 +10,13 @@ import {
 import type { ContextMenuSource, ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { useGT } from "gt-react";
-import { AlarmClockIcon, AlarmClockOffIcon, FileWarningIcon, MoonIcon } from "lucide-react";
+import {
+  AlarmClockIcon,
+  AlarmClockOffIcon,
+  FileWarningIcon,
+  MessageCircleQuestionIcon,
+  MoonIcon,
+} from "lucide-react";
 import * as Schema from "effect/Schema";
 import { type MouseEvent as ReactMouseEvent, useEffect } from "react";
 
@@ -31,17 +37,21 @@ import { fetchWorkItemsWithWakes, type WorkItem } from "../workItems/workItemsCl
 import { setThreadWorkItems, useWorkItemsDataStore } from "../workItems/workItemsStore";
 import { useAgentRolesStore, useAgentSoul } from "./agentRolesStore";
 import {
+  type AgentAttention,
   type AgentRole,
   type AgentRowInput,
   type AgentRowNote,
   agentRowDetail,
   agentRowNote,
-  sortAgents,
+  sectionAttention,
+  splitAgentSections,
   waitingOnWilliamCount,
 } from "./agentShelf.logic";
 import { setAgentWakes, useAgentWakesStore, useShowAgentWakeTimes } from "./agentWakesStore";
 
 const EXPANDED_KEY = "t3-personal:agents-shelf-expanded";
+// Area agents run on their own; William opens one now and then, so the section starts collapsed.
+const AREA_EXPANDED_KEY = "t3-personal:area-agents-expanded";
 // Wakes are minutes apart and the detail is on hover, so the shelf reads items slowly.
 const ITEMS_POLL_MS = 30_000;
 const NO_ITEMS: ReadonlyArray<WorkItem> = [];
@@ -59,6 +69,23 @@ interface Agent {
   readonly title: string;
 }
 
+/** The row's and the collapsed header's view of an agent thread: working, asking, or finished unseen. */
+function agentAttention(
+  thread: EnvironmentThreadShell,
+  localLastVisitedAt: string | undefined,
+): AgentAttention {
+  const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt);
+  const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt });
+  return {
+    working: status === "working" || status === "preparing",
+    needsInput:
+      thread.hasPendingUserInput ||
+      thread.pendingSubagentRequest === "user_input" ||
+      status === "input",
+    unread: hasUnseenCompletion({ ...thread, lastVisitedAt }),
+  };
+}
+
 function useAgents(): ReadonlyArray<Agent> {
   const threads = useQuietThreadShells();
   const roles = useAgentRolesStore((state) => state.roles);
@@ -68,7 +95,7 @@ function useAgents(): ReadonlyArray<Agent> {
     const role = roles[key];
     if (role !== undefined) agents.push({ thread, key, role, title: thread.title });
   }
-  return sortAgents(agents);
+  return agents;
 }
 
 /** Threads with an agent role leave the regular list; the shelf lists them. */
@@ -163,15 +190,8 @@ function AgentRow(props: {
   const nowMinute = useNowMinute();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[key]);
-  const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt);
   const items = useWorkItemsDataStore((state) => state.byThread[thread.id] ?? NO_ITEMS);
-  const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt });
-  const unread = hasUnseenCompletion({ ...thread, lastVisitedAt });
-  const working = status === "working" || status === "preparing";
-  const needsInput =
-    thread.hasPendingUserInput ||
-    thread.pendingSubagentRequest === "user_input" ||
-    status === "input";
+  const { working, needsInput, unread } = agentAttention(thread, localLastVisitedAt);
   const asleep = !working && !unread && !needsInput && !props.active;
   const wakes = useAgentWakesStore((state) => state.byThread[thread.id]);
   const showWakeTimes = useShowAgentWakeTimes((state) => state.showAgentWakeTimes);
@@ -273,15 +293,95 @@ function AgentRow(props: {
   );
 }
 
+/** What a collapsed header shows for its agents: the input glyph, the unread dot, or the working dot. */
+function SectionAttentionMark(props: { agents: ReadonlyArray<Agent> }) {
+  const gt = useGT();
+  const lastVisited = useUiStateStore((state) => state.threadLastVisitedAtById);
+  const attention = sectionAttention(
+    props.agents.map((agent) => agentAttention(agent.thread, lastVisited[agent.key])),
+  );
+  if (attention === "input") {
+    return (
+      <MessageCircleQuestionIcon
+        data-agent-section-attention="input"
+        role="img"
+        aria-label={gt({ context: "thread status: needs user input" })`Input`}
+        className="size-3 shrink-0 text-info-foreground"
+      />
+    );
+  }
+  if (attention === "unread") {
+    return (
+      <span
+        data-agent-section-attention="unread"
+        role="img"
+        aria-label={gt`Unread`}
+        className="inline-block size-1.5 shrink-0 rounded-full bg-muted-foreground/65"
+      />
+    );
+  }
+  if (attention === "working") {
+    return (
+      <span data-agent-section-attention="working" className="inline-flex">
+        <ThreadWorkingDot />
+      </span>
+    );
+  }
+  return null;
+}
+
+/** One collapsible section of the shelf; hidden when it has no agents. */
+function AgentSection(props: {
+  label: string;
+  agents: ReadonlyArray<Agent>;
+  expandedKey: string;
+  defaultExpanded: boolean;
+  testId: string;
+  activeKey: string | null;
+  onContextMenu: ThreadContextMenuHandler;
+}) {
+  const [expanded, setExpanded] = useLocalStorage(
+    props.expandedKey,
+    props.defaultExpanded,
+    Schema.Boolean,
+  );
+  if (props.agents.length === 0) return null;
+  return (
+    <section data-agents-shelf={props.testId} className="mx-0.5 mb-1.5 flex flex-col gap-px">
+      <CollapsibleSectionHeader
+        data-testid={`sidebar-${props.testId}-shelf-toggle`}
+        expanded={expanded}
+        variant="rule"
+        onClick={() => setExpanded((value) => !value)}
+        accessory={expanded ? undefined : <SectionAttentionMark agents={props.agents} />}
+      >
+        {props.label}
+      </CollapsibleSectionHeader>
+      {expanded ? (
+        <ul role="list" aria-label={props.label} className="flex flex-col gap-px">
+          {props.agents.map((agent) => (
+            <AgentRow
+              key={agent.key}
+              agent={agent}
+              active={agent.key === props.activeKey}
+              onContextMenu={props.onContextMenu}
+            />
+          ))}
+        </ul>
+      ) : null}
+    </section>
+  );
+}
+
 /**
- * The standing agents, above Pinned: inner circle first, then area agents. Each row is one line:
- * the name, a dim note only when it carries news (asleep a while, or a missed wake), then the
- * row's status dot (working, input). The rest is on hover.
+ * The standing agents, above Pinned, in two sections: Agents (the inner circle) and Area agents
+ * (collapsed until William opens it). Each row is one line: the name, a dim note only when it
+ * carries news (asleep a while, or a missed wake), then the row's status dot (working, input). The
+ * rest is on hover. A collapsed header shows its agents' most urgent status.
  */
 export function AgentsShelf(props: { onContextMenu: ThreadContextMenuHandler }) {
   const gt = useGT();
   const agents = useAgents();
-  const [expanded, setExpanded] = useLocalStorage(EXPANDED_KEY, true, Schema.Boolean);
   const params = useParams({ strict: false }) as {
     environmentId?: string;
     threadId?: string;
@@ -294,34 +394,27 @@ export function AgentsShelf(props: { onContextMenu: ThreadContextMenuHandler }) 
         } as ScopedThreadRef)
       : null;
   useAgentItemsPoll(agents);
-  if (agents.length === 0) return null;
-  const anyWorking = agents.some((agent) => {
-    const status = resolveThreadListRowStatus(agent.thread);
-    return status === "working" || status === "preparing";
-  });
+  const { inner, area } = splitAgentSections(agents);
   return (
-    <section data-agents-shelf className="mx-0.5 mb-1.5 flex flex-col gap-px">
-      <CollapsibleSectionHeader
-        data-testid="sidebar-agents-shelf-toggle"
-        expanded={expanded}
-        variant="rule"
-        onClick={() => setExpanded((value) => !value)}
-        accessory={!expanded && anyWorking ? <ThreadWorkingDot /> : undefined}
-      >
-        {gt({ context: "sidebar section" })`Agents`}
-      </CollapsibleSectionHeader>
-      {expanded ? (
-        <ul role="list" aria-label={gt`Agents`} className="flex flex-col gap-px">
-          {agents.map((agent) => (
-            <AgentRow
-              key={agent.key}
-              agent={agent}
-              active={agent.key === activeKey}
-              onContextMenu={props.onContextMenu}
-            />
-          ))}
-        </ul>
-      ) : null}
-    </section>
+    <>
+      <AgentSection
+        label={gt({ context: "sidebar section" })`Agents`}
+        agents={inner}
+        expandedKey={EXPANDED_KEY}
+        defaultExpanded
+        testId="agents"
+        activeKey={activeKey}
+        onContextMenu={props.onContextMenu}
+      />
+      <AgentSection
+        label={gt({ context: "sidebar section" })`Area agents`}
+        agents={area}
+        expandedKey={AREA_EXPANDED_KEY}
+        defaultExpanded={false}
+        testId="area-agents"
+        activeKey={activeKey}
+        onContextMenu={props.onContextMenu}
+      />
+    </>
   );
 }

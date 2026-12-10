@@ -7,7 +7,9 @@ import {
   formatAgo,
   formatWake,
   formatWakeDay,
+  sectionAttention,
   sortAgents,
+  splitAgentSections,
   waitingOnWilliamCount,
   windowCheckIn,
 } from "./agentShelf.logic";
@@ -34,6 +36,55 @@ describe("agent shelf order", () => {
       "Studio",
       "T3 Personalization",
     ]);
+  });
+});
+
+describe("agent shelf sections", () => {
+  it("puts the inner circle in Agents and area agents in their own section, each alphabetical", () => {
+    const { inner, area } = splitAgentSections([
+      { role: "area", title: "Studio" },
+      { role: "inner", title: "Walt" },
+      { role: "area", title: "EPSA webmaster" },
+      { role: "inner", title: "david" },
+      { role: "area", title: "T3 Personalization" },
+    ]);
+    expect(inner.map((a) => a.title)).toEqual(["david", "Walt"]);
+    expect(area.map((a) => a.title)).toEqual(["EPSA webmaster", "Studio", "T3 Personalization"]);
+  });
+
+  it("leaves a section empty when no agent has its role", () => {
+    expect(splitAgentSections([{ role: "inner", title: "Walt" }]).area).toEqual([]);
+    expect(splitAgentSections([{ role: "area", title: "Studio" }]).inner).toEqual([]);
+  });
+});
+
+describe("collapsed section attention", () => {
+  const quiet = { working: false, needsInput: false, unread: false };
+
+  it("is null when every agent is quiet, or there are none", () => {
+    expect(sectionAttention([])).toBeNull();
+    expect(sectionAttention([quiet, quiet])).toBeNull();
+  });
+
+  it("shows a pending input over a finished run to review, and both over work in progress", () => {
+    expect(sectionAttention([quiet, { ...quiet, working: true }])).toBe("working");
+    expect(
+      sectionAttention([
+        { ...quiet, working: true },
+        { ...quiet, unread: true },
+      ]),
+    ).toBe("unread");
+    expect(
+      sectionAttention([
+        { ...quiet, unread: true },
+        { ...quiet, needsInput: true },
+        { ...quiet, working: true },
+      ]),
+    ).toBe("input");
+  });
+
+  it("counts an agent that asks for input while still running as input", () => {
+    expect(sectionAttention([{ working: true, needsInput: true, unread: false }])).toBe("input");
   });
 });
 

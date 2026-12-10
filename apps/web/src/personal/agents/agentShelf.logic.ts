@@ -17,6 +17,37 @@ export function sortAgents<T extends { readonly role: AgentRole; readonly title:
   );
 }
 
+/** The shelf's two sections: Agents (inner circle) and Area agents, each in shelf order. */
+export function splitAgentSections<T extends { readonly role: AgentRole; readonly title: string }>(
+  agents: ReadonlyArray<T>,
+): { readonly inner: T[]; readonly area: T[] } {
+  const sorted = sortAgents(agents);
+  return {
+    inner: sorted.filter((agent) => agent.role === "inner"),
+    area: sorted.filter((agent) => agent.role === "area"),
+  };
+}
+
+export interface AgentAttention {
+  readonly working: boolean;
+  readonly needsInput: boolean;
+  /** A finished run William hasn't seen: something to review. */
+  readonly unread: boolean;
+}
+
+/**
+ * What a collapsed section's header shows so nothing hides behind it: a pending input first, then
+ * a finished run to review, then work in progress; null when every agent is quiet.
+ */
+export function sectionAttention(
+  agents: ReadonlyArray<AgentAttention>,
+): "input" | "unread" | "working" | null {
+  if (agents.some((agent) => agent.needsInput)) return "input";
+  if (agents.some((agent) => agent.unread && !agent.working)) return "unread";
+  if (agents.some((agent) => agent.working)) return "working";
+  return null;
+}
+
 /** How many of the agent's open items wait on William, queued for his decision window. */
 export function waitingOnWilliamCount(items: ReadonlyArray<Pick<WorkItem, "status">>): number {
   return items.filter((item) => item.status === "waiting on William").length;

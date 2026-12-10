@@ -167,8 +167,12 @@ Files: `apps/server/src/personal/watch.ts`, `apps/web/src/personal/watch/`, `app
 
 ### `agentsShelf`
 
-Standing agents (inner circle and area-of-focus agents) leave the thread list for a one-line-per-agent
-"Agents" shelf above Pinned, and open as a check-in: the latest reply, its open items, the composer.
+Standing agents leave the thread list for a one-line-per-agent shelf above Pinned, and open as a
+check-in: the latest reply, its open items, the composer. The inner circle (role `inner`) lists
+under "Agents"; area-of-focus agents (role `area`) list under "Area agents", which starts
+collapsed. Each section remembers its own collapsed state, hides when empty, and while collapsed
+its header shows its agents' most urgent status: a pending input, then a finished run to review,
+then the working dot (`sectionAttention` in `agentShelf.logic.ts`).
 
 - **Hooks:** server: `apps/server/src/personal/agentRoles.ts` adds one Layer in `server.ts`, keeps
   `<stateDir>/personal/agent-roles.json` (`{ roles: { <threadId>: "inner" | "area" } }`), serves
