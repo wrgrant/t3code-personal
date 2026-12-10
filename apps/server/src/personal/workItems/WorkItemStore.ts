@@ -1,6 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off -- a synchronous side store, kept apart from T3's database.
 import * as NodeSqlite from "node:sqlite";
 
+import { WORK_ITEM_NEEDS, type WorkItemNeeds } from "./needs.ts";
+
+export { WORK_ITEM_NEEDS, type WorkItemNeeds };
+
 /**
  * Work items live in their own SQLite file beside T3's state, never in `statev2.sqlite`, so
  * upstream migrations and a rollback to Nightly never see them.
@@ -14,6 +18,8 @@ export const WORK_ITEM_STATUSES = [
   "dropped",
 ] as const;
 export type WorkItemStatus = (typeof WORK_ITEM_STATUSES)[number];
+
+export const WAITING: WorkItemStatus = "waiting on William";
 
 const CLOSED: ReadonlySet<WorkItemStatus> = new Set(["done", "dropped"]);
 export const isOpenStatus = (status: WorkItemStatus): boolean => !CLOSED.has(status);
@@ -33,6 +39,10 @@ export interface WorkItem {
   readonly requester: string;
   readonly title: string;
   readonly status: WorkItemStatus;
+  /** Set only while the status is `waiting on William`, by the card that asks him. */
+  readonly needs: WorkItemNeeds | null;
+  /** When William's answer is due, as the asker gave it (an ISO date); only while waiting. */
+  readonly due: string | null;
   readonly links: WorkItemLinks;
   readonly note: string | null;
   /** Epoch ms. */
@@ -48,6 +58,8 @@ export interface WorkItemInput {
   readonly requester: string;
   readonly title: string;
   readonly status?: WorkItemStatus | undefined;
+  readonly needs?: WorkItemNeeds | undefined;
+  readonly due?: string | undefined;
   readonly links?: WorkItemLinks | undefined;
   readonly note?: string | undefined;
   readonly wakeAt?: number | undefined;
@@ -56,6 +68,10 @@ export interface WorkItemInput {
 export interface WorkItemPatch {
   readonly title?: string | undefined;
   readonly status?: WorkItemStatus | undefined;
+  /** Kept while the item stays waiting on William; leaving that status clears it. */
+  readonly needs?: WorkItemNeeds | undefined;
+  /** Kept while the item stays waiting on William; `null` clears it, as leaving that status does. */
+  readonly due?: string | null | undefined;
   /** Merged into the existing links. */
   readonly links?: WorkItemLinks | undefined;
   /** `null` clears it. */
@@ -201,6 +217,8 @@ interface Row {
   readonly requester: string;
   readonly title: string;
   readonly status: string;
+  readonly needs: string | null;
+  readonly due: string | null;
   readonly links: string;
   readonly note: string | null;
   readonly wake_at: number | null;
@@ -218,6 +236,8 @@ CREATE TABLE IF NOT EXISTS work_items (
   requester TEXT NOT NULL,
   title TEXT NOT NULL,
   status TEXT NOT NULL,
+  needs TEXT,
+  due TEXT,
   links TEXT NOT NULL DEFAULT '{}',
   note TEXT,
   wake_at INTEGER,
@@ -295,15 +315,24 @@ const compactLinks = (links: WorkItemLinks): WorkItemLinks => ({
   ...(links.urls && links.urls.length > 0 ? { urls: [...new Set(links.urls)] } : {}),
 });
 
+const toStatus = (raw: string): WorkItemStatus =>
+  (WORK_ITEM_STATUSES as ReadonlyArray<string>).includes(raw)
+    ? (raw as WorkItemStatus)
+    : "worker on it";
+
 const toItem = (row: Row): WorkItem => ({
   id: row.id,
   ref: `W${row.seq}`,
   ownerThreadId: row.owner_thread_id,
   requester: row.requester,
   title: row.title,
-  status: (WORK_ITEM_STATUSES as ReadonlyArray<string>).includes(row.status)
-    ? (row.status as WorkItemStatus)
-    : "worker on it",
+  status: toStatus(row.status),
+  needs:
+    toStatus(row.status) === WAITING &&
+    (WORK_ITEM_NEEDS as ReadonlyArray<string | null>).includes(row.needs)
+      ? (row.needs as WorkItemNeeds)
+      : null,
+  due: toStatus(row.status) === WAITING ? row.due : null,
   links: toLinks(row.links),
   note: row.note,
   wakeAt: row.wake_at,
@@ -349,6 +378,18 @@ export class WorkItemStore {
       ) {
         this.#db.exec("ALTER TABLE decision_cards ADD COLUMN attachment TEXT");
       }
+      if (
+        !this.#db
+          .prepare("SELECT 1 FROM pragma_table_info('work_items') WHERE name = 'needs'")
+          .get()
+      ) {
+        this.#db.exec("ALTER TABLE work_items ADD COLUMN needs TEXT");
+      }
+      if (
+        !this.#db.prepare("SELECT 1 FROM pragma_table_info('work_items') WHERE name = 'due'").get()
+      ) {
+        this.#db.exec("ALTER TABLE work_items ADD COLUMN due TEXT");
+      }
     });
   }
 
@@ -377,8 +418,8 @@ export class WorkItemStore {
     this.#db
       .prepare(
         `INSERT INTO work_items
-          (id, owner_thread_id, seq, requester, title, status, links, note, wake_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, owner_thread_id, seq, requester, title, status, needs, due, links, note, wake_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -387,6 +428,8 @@ export class WorkItemStore {
         input.requester,
         input.title.trim(),
         input.status ?? "worker on it",
+        input.status === WAITING ? (input.needs ?? null) : null,
+        input.status === WAITING ? (input.due ?? null) : null,
         JSON.stringify(compactLinks(input.links ?? {})),
         input.note ?? null,
         input.wakeAt ?? null,
@@ -427,15 +470,18 @@ export class WorkItemStore {
             ...patch.links,
             urls: [...(current.links.urls ?? []), ...(patch.links.urls ?? [])],
           });
+    const status = patch.status ?? current.status;
     this.#db
       .prepare(
-        `UPDATE work_items SET title = ?, status = ?, links = ?, note = ?, wake_at = ?,
+        `UPDATE work_items SET title = ?, status = ?, needs = ?, due = ?, links = ?, note = ?, wake_at = ?,
            wake_version = wake_version + ?, revision = revision + 1, updated_at = ?
          WHERE id = ?`,
       )
       .run(
         patch.title?.trim() || current.title,
-        patch.status ?? current.status,
+        status,
+        status === WAITING ? (patch.needs ?? current.needs) : null,
+        status === WAITING ? (patch.due === undefined ? current.due : patch.due) : null,
         JSON.stringify(links),
         patch.note === undefined ? current.note : patch.note,
         patch.wakeAt === undefined ? current.wakeAt : patch.wakeAt,
@@ -443,7 +489,6 @@ export class WorkItemStore {
         now,
         id,
       );
-    const status = patch.status ?? current.status;
     if (isOpenStatus(current.status) && !isOpenStatus(status)) {
       // Closing an item withdraws its open card, whoever closed it.
       for (const card of this.openCards({ itemId: id })) {

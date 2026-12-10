@@ -34,6 +34,8 @@ const isWebUrl = (target: string) => /^https?:\/\//iu.test(target);
 export function useCardAttachment(
   attachment: CardAttachment | null | undefined,
   threadRef: ScopedThreadRef,
+  /** Where a file link opens; by default the thread's side panel. */
+  onOpenFile?: (path: string) => void,
 ) {
   const urls = useAssetUrls(threadRef.environmentId, attachmentResources(attachment));
   const openLink = useOpenLink(threadRef);
@@ -49,6 +51,7 @@ export function useCardAttachment(
         links={attachment.open ?? []}
         onOpen={(target) => {
           if (isWebUrl(target)) void openLink(target).catch(() => undefined);
+          else if (onOpenFile !== undefined) onOpenFile(target);
           else useRightPanelStore.getState().openFile(threadRef, target);
         }}
       />

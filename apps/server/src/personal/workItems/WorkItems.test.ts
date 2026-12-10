@@ -127,7 +127,11 @@ describe("WorkItems", () => {
           actions.push({
             at: updatedAt,
             run: () => {
-              const updated = Rules.updateItem(store, undefined, itemId, { status }, updatedAt);
+              // Waiting on William is set by the card that asks him.
+              const updated =
+                status === "waiting on William"
+                  ? Rules.askOnItem(store, thread, itemId, { needs: "input" }, updatedAt)
+                  : Rules.updateItem(store, undefined, itemId, { status }, updatedAt);
               if (!updated.ok) throw new Error(updated.message);
             },
           });
@@ -294,7 +298,8 @@ describe("WorkItems", () => {
       withStore(() =>
         Effect.gen(function* () {
           assert.strictEqual(yield* WorkItems.withTurnContext("david", false, "hi"), "hi");
-          yield* WorkItems.addItem("david", { title: "PR 12", status: "waiting on William" });
+          yield* WorkItems.addItem("david", { title: "PR 12" });
+          yield* WorkItems.askOnItem("david", "W1", { needs: "go" });
           const text = yield* WorkItems.withTurnContext("david", false, "hi");
           assert.match(text, /^hi\n\n<state-of-play>\n/u);
           assert.include(text, "- W1 [waiting on William] PR 12");

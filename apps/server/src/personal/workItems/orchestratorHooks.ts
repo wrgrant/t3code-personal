@@ -237,9 +237,10 @@ const openCard = Effect.fn("WorkItems.openCard")(function* <E>(
   if (thread.archivedAt !== null || thread.deletedAt !== null) {
     return yield* Effect.fail("Open decisions in an active thread.");
   }
-  const item = yield* WorkItems.getDecisionItem(threadId, input.item).pipe(
-    Effect.mapError((failure) => failure.message),
-  );
+  const item = yield* WorkItems.askOnItem(threadId, input.item, {
+    needs: input.needs,
+    due: input.due,
+  }).pipe(Effect.mapError((failure) => failure.message));
   const expiresAt = Rules.parseWakeAt(input.expiresAt);
   if (!expiresAt.ok) return yield* Effect.fail(expiresAt.message.replace("wakeAt", "expiresAt"));
   const requestId = RuntimeRequestId.make(

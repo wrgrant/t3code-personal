@@ -4,7 +4,12 @@
  */
 import type { EnvironmentId } from "@t3tools/contracts";
 
-import type { WorkItem, WorkItemStatus } from "../workItems/workItemsClient";
+import {
+  WORK_ITEM_NEEDS,
+  type WorkItem,
+  type WorkItemNeeds,
+  type WorkItemStatus,
+} from "../workItems/workItemsClient";
 
 /** A work item with the environment (server) that holds it, so its threads can be opened. */
 export interface IndexedWorkItem extends WorkItem {
@@ -40,6 +45,8 @@ export interface WorkFilters {
   readonly owner?: string | undefined;
   /** `william`, a thread id or an outside job's name. */
   readonly requester?: string | undefined;
+  /** Under Waiting: one kind of ask (`workInbox.ts`); absent for all of them. */
+  readonly needs?: WorkItemNeeds | undefined;
 }
 
 export const WILLIAM = "william";
@@ -192,12 +199,20 @@ export function requesterChoices(
 
 /** Reads the page's URL search, dropping anything unknown. */
 export function workSearchFromUrl(raw: Record<string, unknown>): Partial<WorkFilters> {
-  const search: { q?: string; status?: StatusFilter; owner?: string; requester?: string } = {};
+  const search: {
+    q?: string;
+    status?: StatusFilter;
+    owner?: string;
+    requester?: string;
+    needs?: WorkItemNeeds;
+  } = {};
   for (const key of ["q", "owner", "requester"] as const) {
     const value = raw[key];
     if (typeof value === "string" && value.trim() !== "") search[key] = value;
   }
   const status = STATUS_FILTERS.find((filter) => filter === raw.status);
   if (status !== undefined && status !== "open") search.status = status;
+  const needs = WORK_ITEM_NEEDS.find((kind) => kind === raw.needs);
+  if (needs !== undefined) search.needs = needs;
   return search;
 }

@@ -18,6 +18,22 @@ export interface WorkItem {
   readonly note?: string;
   readonly wakeAt?: string;
   readonly updatedAt: string;
+  /** While waiting on William: what his card asks of him, and by when (an ISO date). */
+  readonly needs?: WorkItemNeeds;
+  readonly due?: string;
+  /** The item's open decision card, in the Work index only. */
+  readonly card?: WorkItemCardSummary;
+}
+
+export const WORK_ITEM_NEEDS = ["input", "review", "go", "do"] as const;
+export type WorkItemNeeds = (typeof WORK_ITEM_NEEDS)[number];
+
+/** An open card as the Work index lists it: its question is William's next action. */
+export interface WorkItemCardSummary {
+  readonly requestId: string;
+  readonly question: string;
+  /** The card carries a page, image, text or open links. */
+  readonly attached: boolean;
 }
 
 export type WorkItemStatus = "worker on it" | "waiting on William" | "blocked" | "done" | "dropped";

@@ -32,7 +32,7 @@ const setup = (
       ownerThreadId: overrides.owner ?? "owner",
       requester: "william",
       title: "Ship the login fix",
-      status: overrides.status ?? "worker on it",
+      status: overrides.status === "waiting on William" ? undefined : overrides.status,
       links: {
         workerThreadId: overrides.workerThreadId ?? "worker",
         ...(overrides.prUrl === undefined ? {} : { prUrl: overrides.prUrl }),
@@ -43,7 +43,17 @@ const setup = (
     0,
   );
   if (!added.ok) throw new Error(added.message);
-  return { store, item: added.value };
+  if (overrides.status !== "waiting on William") return { store, item: added.value };
+  // Waiting on William is set by the card that asks him.
+  const asked = Rules.askOnItem(
+    store,
+    added.value.ownerThreadId,
+    added.value.id,
+    { needs: "input" },
+    0,
+  );
+  if (!asked.ok) throw new Error(asked.message);
+  return { store, item: asked.value };
 };
 
 const wakes = (store: WorkItemStore) =>

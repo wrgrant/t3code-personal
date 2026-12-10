@@ -24,6 +24,7 @@ const decodeCardInput = Schema.decodeUnknownSync(WorkItemDecisionInput);
 it("takes an attachment on the tool and on the card", () => {
   const input = decodeToolInput({
     item: "W3",
+    needs: "input",
     question: "Post this?",
     recommendation: "Yes.",
     attachment: {
@@ -44,7 +45,13 @@ it("takes an attachment on the tool and on the card", () => {
   });
   assert.equal(card.attachment?.page, "thread-1-0f2c4d4e-8c1b-4b55-9d6c-35a1a2a1c0de-html");
   assert.throws(() =>
-    decodeToolInput({ item: "W3", question: "Q", recommendation: "R", attachment: { open: [{}] } }),
+    decodeToolInput({
+      item: "W3",
+      needs: "review",
+      question: "Q",
+      recommendation: "R",
+      attachment: { open: [{}] },
+    }),
   );
 });
 

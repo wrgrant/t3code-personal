@@ -1,0 +1,126 @@
+import { afterEach, describe, expect, it } from "vite-plus/test";
+
+import * as Rules from "./rules.ts";
+import { WorkItemStore } from "./WorkItemStore.ts";
+
+const stores: WorkItemStore[] = [];
+const open = () => {
+  const store = new WorkItemStore(":memory:");
+  stores.push(store);
+  return store;
+};
+afterEach(() => {
+  for (const store of stores.splice(0)) store.close();
+});
+
+const add = (store: WorkItemStore, extra: Partial<Rules.AddRequest> = {}) => {
+  const added = Rules.addItem(
+    store,
+    {
+      ownerThreadId: "thread-a",
+      requester: "william",
+      title: "Panel finish",
+      wakeOwner: false,
+      ...extra,
+    },
+    1,
+  );
+  if (!added.ok) throw new Error(added.message);
+  return added.value;
+};
+
+const failure = (result: Rules.RuleResult<unknown>) => (result.ok ? undefined : result.message);
+
+describe("waiting on William only through a card", () => {
+  it("refuses the status on item_add and item_update, pointing to the card", () => {
+    const store = open();
+    const message = failure(
+      Rules.addItem(
+        store,
+        {
+          ownerThreadId: "thread-a",
+          requester: "william",
+          title: "Gate",
+          status: "waiting on William",
+          wakeOwner: false,
+        },
+        1,
+      ),
+    );
+    expect(message).toContain("t3_request_decision");
+    expect(message).toContain("needs");
+    expect(store.listAll()).toHaveLength(0);
+
+    const item = add(store);
+    expect(
+      failure(Rules.updateItem(store, "thread-a", item.ref, { status: "waiting on William" }, 2)),
+    ).toContain("t3_request_decision");
+    expect(store.get(item.id)?.status).toBe("worker on it");
+  });
+
+  it("asking sets the status, needs and due in one step, and shows them", () => {
+    const store = open();
+    add(store);
+    const asked = Rules.askOnItem(store, "thread-a", "W1", { needs: "go", due: "2026-12-11" }, 2);
+    if (!asked.ok) throw new Error(asked.message);
+    expect(Rules.presentItem(asked.value)).toMatchObject({
+      status: "waiting on William",
+      needs: "go",
+      due: "2026-12-11",
+    });
+    // The same ask again keeps the revision, so the open card is amended in place.
+    const again = Rules.askOnItem(store, "thread-a", "W1", { needs: "go", due: "2026-12-11" }, 3);
+    expect(again.ok && again.value.revision).toBe(asked.value.revision);
+    // A different need is a new ask.
+    const changed = Rules.askOnItem(store, "thread-a", "W1", { needs: "review" }, 4);
+    expect(changed.ok && [changed.value.needs, changed.value.due]).toEqual(["review", null]);
+  });
+
+  it("keeps needs while the item waits, and clears it when the status moves on", () => {
+    const store = open();
+    add(store);
+    Rules.askOnItem(store, "thread-a", "W1", { needs: "do", due: "2026-12-12" }, 2);
+    const noted = Rules.updateItem(store, "thread-a", "W1", { note: "Still waiting" }, 3);
+    expect(noted.ok && [noted.value.needs, noted.value.due]).toEqual(["do", "2026-12-12"]);
+    const left = Rules.updateItem(store, "thread-a", "W1", { status: "worker on it" }, 4);
+    expect(left.ok && [left.value.needs, left.value.due]).toEqual([null, null]);
+    expect(left.ok && Rules.presentItem(left.value)).not.toHaveProperty("needs");
+  });
+
+  it("lets an older waiting item without needs keep changing its other fields", () => {
+    const store = open();
+    // An item from before cards set the status: written straight to the store.
+    const legacy = store.add(
+      {
+        ownerThreadId: "thread-a",
+        requester: "william",
+        title: "Old",
+        status: "waiting on William",
+      },
+      1,
+    );
+    const result = Rules.updateItem(store, "thread-a", legacy.ref, { note: "Context" }, 2);
+    expect(result.ok && [result.value.status, result.value.needs]).toEqual([
+      "waiting on William",
+      null,
+    ]);
+  });
+});
+
+describe("what a card must carry", () => {
+  it("refuses a review or do card without an attachment; input and go may be text", () => {
+    expect(Rules.checkAsk("review", undefined)).toMatch(/review card needs `attachment`/);
+    expect(Rules.checkAsk("do", undefined)).toMatch(/do card needs `attachment`/);
+    expect(Rules.checkAsk("do", { open: [] })).toMatch(/attachment/);
+    expect(Rules.checkAsk("review", { text: "The post" })).toBeUndefined();
+    expect(Rules.checkAsk("do", { open: [{ target: "/notes/steps/index.md" }] })).toBeUndefined();
+    expect(Rules.checkAsk("input", undefined)).toBeUndefined();
+    expect(Rules.checkAsk("go", undefined)).toBeUndefined();
+  });
+
+  it("takes due as an ISO date", () => {
+    expect(Rules.parseDue("2026-12-11")).toEqual({ ok: true, value: "2026-12-11" });
+    expect(Rules.parseDue("Friday").ok).toBe(false);
+    expect(Rules.parseDue("")).toEqual({ ok: true, value: null });
+  });
+});

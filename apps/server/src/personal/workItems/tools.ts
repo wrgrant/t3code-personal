@@ -13,7 +13,7 @@ import { WORK_ITEM_STATUSES } from "./WorkItemStore.ts";
 
 const Status = Schema.Literals(WORK_ITEM_STATUSES).annotate({
   description:
-    "`worker on it` (someone is working), `waiting on William` (needs his decision or review), `blocked`, `done`, `dropped`.",
+    "`worker on it` (someone is working), `blocked`, `done`, `dropped`. `waiting on William` is set by t3_request_decision.",
 });
 
 const Links = Schema.Struct({
@@ -65,7 +65,7 @@ const ItemAddTool = thread(
   Tool.make("item_add", {
     ...shared,
     description:
-      "Add a work item (a PR, deliverable, research or decision in flight) to this thread's list, which William sees above the composer and you get back every turn as W1, W2. With `ownerThreadId`, assign it to that thread's agent instead: it wakes with the item, and you wake when it is done.",
+      "Add a work item (a PR, deliverable, research or decision in flight) to this thread's list, which William sees above the composer and you get back every turn as W1, W2. With `ownerThreadId`, assign it to that thread's agent instead: it wakes with the item, and you wake when it is done. To ask William for something on an item, raise a t3_request_decision card on it.",
     parameters: Schema.Struct({
       title: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
       status: Schema.optionalKey(Status),
@@ -84,7 +84,7 @@ const ItemUpdateTool = thread(
   Tool.make("item_update", {
     ...shared,
     description:
-      "Update a work item by ref (W2, in this thread) or id: status, title, links (merged), note, or wakeAt. Mark it `done` or `dropped` to close it. Pass an empty `note` or `wakeAt` to clear it.",
+      "Update a work item by ref (W2, in this thread) or id: status, title, links (merged), note, or wakeAt. Mark it `done` or `dropped` to close it. Pass an empty `note` or `wakeAt` to clear it. To ask William for something, raise a t3_request_decision card on the item.",
     parameters: Schema.Struct({
       item: Schema.String.annotate({ description: "Ref such as W2, or the item id." }),
       status: Schema.optionalKey(Status),
@@ -122,7 +122,7 @@ const RequestDecisionTool = Tool.make("t3_request_decision", {
     HtmlRender.HtmlRender,
   ],
   description:
-    "Ask the user to decide a work item in this thread. The card stays open while turns continue. An item has one card: asking again at the same item revision amends the open card in place (new text, no second notification); asking after the item changed replaces it with a new card. Give the question, your recommendation, up to 6 optional choices, and an optional `expiresAt` when the question stops mattering (the card then withdraws itself and you wake to re-ask or decide without it). The card fits longer text rather than failing: the question to 1000 characters, the recommendation to 2000, a choice's label to 80 (a cut label's full text moves into its description) and its description to 400, each ending in \"…\" when cut; choices past the sixth are listed in the recommendation. The user's answer returns as a queued follow-up and closes that revision of the item. If the item changed after the card was raised, the answer still arrives, says so, and leaves the item's status to you. Use t3_withdraw_decision when the question no longer needs asking. Put the thing being decided in the card with `attachment`, never only earlier in the thread, which the user may not find: the post text verbatim as `text`, a chart or mockup as `page` (an html_render attachmentId or an .html path), a screenshot or graph as `image`, and pages the user needs to act on or check as `open` links.",
+    "Ask the user to decide or do something on a work item in this thread; asking sets the item to `waiting on William` with `needs`: a step in another system is `do`, looking at an artifact is `review`, finished work that needs only a yes to ship, send or merge is `go`, otherwise `input`. Write the question as their next action, standing on its own: what to do, where, and with what values. The card stays open while turns continue. An item has one card: asking again at the same item revision amends the open card in place (new text, no second notification); asking after the item changed replaces it with a new card. Give the question, your recommendation, up to 6 optional choices, and an optional `expiresAt` when the question stops mattering (the card then withdraws itself and you wake to re-ask or decide without it). The card fits longer text rather than failing: the question to 1000 characters, the recommendation to 2000, a choice's label to 80 (a cut label's full text moves into its description) and its description to 400, each ending in \"…\" when cut; choices past the sixth are listed in the recommendation. The user's answer returns as a queued follow-up and closes that revision of the item. If the item changed after the card was raised, the answer still arrives, says so, and leaves the item's status to you. Use t3_withdraw_decision when the question no longer needs asking. Put the thing being decided in the card with `attachment`, never only earlier in the thread, which the user may not find: the post text verbatim as `text`, a chart or mockup as `page` (an html_render attachmentId or an .html path), a screenshot or graph as `image`, and pages the user needs to act on or check as `open` links.",
   parameters: WorkItemDecisionToolInput,
   success: Schema.Struct({ sequence: NonNegativeInt }),
 }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);

@@ -1,0 +1,72 @@
+/**
+ * The Waiting inbox on the Work page: what each waiting item asks of William, in the order he
+ * should answer. Pure, so the rules are unit-tested; `WorkPage` renders what these return.
+ */
+import { WORK_ITEM_NEEDS, type WorkItemNeeds } from "../workItems/workItemsClient";
+import type { IndexedWorkItem } from "./workSearch";
+
+/** The Waiting tab's sub-filters: every waiting item, or one kind of ask. */
+export type NeedsFilter = "all" | WorkItemNeeds;
+export const NEEDS_FILTERS: ReadonlyArray<NeedsFilter> = ["all", ...WORK_ITEM_NEEDS];
+
+const isWaiting = (item: IndexedWorkItem) => item.status === "waiting on William";
+
+export function inboxCounts(items: ReadonlyArray<IndexedWorkItem>): Record<NeedsFilter, number> {
+  const counts: Record<NeedsFilter, number> = { all: 0, input: 0, review: 0, go: 0, do: 0 };
+  for (const item of items) {
+    if (!isWaiting(item)) continue;
+    counts.all += 1;
+    if (item.needs !== undefined) counts[item.needs] += 1;
+  }
+  return counts;
+}
+
+/** Due soonest first (an ask with no due date after every dated one), then oldest first. */
+const byDueThenAge = (a: IndexedWorkItem, b: IndexedWorkItem) =>
+  (a.due ?? "￿").localeCompare(b.due ?? "￿") || a.updatedAt.localeCompare(b.updatedAt);
+
+/**
+ * The waiting items a sub-filter shows: those with an open card (the ask), and, under All, those
+ * still waiting from before cards set the status, which have no ask to answer yet.
+ */
+export function inboxGroups(items: ReadonlyArray<IndexedWorkItem>, filter: NeedsFilter) {
+  const waiting = items.filter(isWaiting);
+  const asked = waiting
+    .filter((item) => item.card !== undefined && (filter === "all" || item.needs === filter))
+    .toSorted(byDueThenAge);
+  const noAsk =
+    filter === "all"
+      ? waiting.filter((item) => item.card === undefined).toSorted(byDueThenAge)
+      : [];
+  return { asked, noAsk };
+}
+
+const localDay = (date: Date) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+
+/** How close a due date (`YYYY-MM-DD…`) is in William's own day: worth a highlight, or null. */
+export function dueUrgency(
+  due: string | undefined,
+  now: Date,
+): "overdue" | "today" | "tomorrow" | null {
+  if (due === undefined) return null;
+  const day = due.slice(0, 10);
+  const today = localDay(now);
+  const tomorrow = localDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
+  if (day < today) return "overdue";
+  if (day === today) return "today";
+  if (day === tomorrow) return "tomorrow";
+  return null;
+}
+
+/** The key `step` rows from `current` (the first row when nothing is current), held at the ends. */
+export function moveSelection(
+  keys: ReadonlyArray<string>,
+  current: string | undefined,
+  step: 1 | -1,
+): string | undefined {
+  if (keys.length === 0) return undefined;
+  const at = current === undefined ? -1 : keys.indexOf(current);
+  if (at === -1) return keys[0];
+  return keys[Math.min(keys.length - 1, Math.max(0, at + step))];
+}

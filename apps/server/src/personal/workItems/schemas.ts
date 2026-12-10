@@ -5,6 +5,8 @@
 import { NonNegativeInt, TrimmedNonEmptyString } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
+import { WORK_ITEM_NEEDS } from "./needs.ts";
+
 export const WorkItemDecisionRef = Schema.Struct({
   itemId: TrimmedNonEmptyString,
   revision: NonNegativeInt,
@@ -96,8 +98,13 @@ export const CardAttachment = Schema.Struct({
 });
 export type CardAttachment = typeof CardAttachment.Type;
 
+/** Absent only on a card opened before cards said what they need. */
+const NeedsLiteral = Schema.Literals(WORK_ITEM_NEEDS);
+
 export const WorkItemDecisionInput = Schema.Struct({
   item: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+  needs: Schema.optional(NeedsLiteral),
+  due: Schema.optional(Schema.String),
   question: TrimmedNonEmptyString.check(Schema.isMaxLength(DECISION_LIMITS.question)),
   recommendation: TrimmedNonEmptyString.check(Schema.isMaxLength(DECISION_LIMITS.recommendation)),
   options: Schema.optional(
@@ -116,6 +123,13 @@ export type WorkItemDecisionInput = typeof WorkItemDecisionInput.Type;
 /** What `t3_request_decision` accepts: the card's fields with no length limits. */
 export const WorkItemDecisionToolInput = Schema.Struct({
   item: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+  needs: NeedsLiteral.annotate({
+    description:
+      "What the user must do (see the description). `review` and `do` need `attachment`.",
+  }),
+  due: Schema.optional(
+    Schema.String.annotate({ description: "ISO 8601 date the answer is needed by." }),
+  ),
   question: TrimmedNonEmptyString,
   recommendation: TrimmedNonEmptyString,
   options: Schema.optional(
@@ -149,7 +163,11 @@ export const fitText = (text: string, max: number) => {
  * label keeps its full text at the head of its description, and options past the sixth move into
  * the recommendation.
  */
-export const fitDecisionInput = (input: WorkItemDecisionToolInput): WorkItemDecisionInput => {
+export const fitDecisionInput = (
+  input: Omit<WorkItemDecisionToolInput, "needs"> & {
+    readonly needs?: WorkItemDecisionInput["needs"];
+  },
+): WorkItemDecisionInput => {
   const options = input.options ?? [];
   const kept = options.slice(0, DECISION_LIMITS.options);
   const extra = options.slice(DECISION_LIMITS.options);
@@ -159,6 +177,8 @@ export const fitDecisionInput = (input: WorkItemDecisionToolInput): WorkItemDeci
       : `${input.recommendation}\n\nMore options: ${extra.map((option) => option.label).join("; ")}.`;
   return {
     item: input.item,
+    ...(input.needs === undefined ? {} : { needs: input.needs }),
+    ...(input.due === undefined ? {} : { due: input.due }),
     ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
     question: fitText(input.question, DECISION_LIMITS.question),
     recommendation: fitText(recommendation, DECISION_LIMITS.recommendation),

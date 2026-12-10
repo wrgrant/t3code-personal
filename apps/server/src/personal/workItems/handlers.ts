@@ -91,6 +91,17 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
             });
           }
         }
+        const askProblem = Rules.checkAsk(input.needs, input.attachment);
+        if (askProblem !== undefined) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: askProblem,
+          });
+        }
+        const due = Rules.parseDue(input.due);
+        if (!due.ok) {
+          return yield* new OrchestratorMcpFailure({ code: due.code, message: due.message });
+        }
         const { threads, projection } = yield* readThread();
         const attachment =
           input.attachment === undefined

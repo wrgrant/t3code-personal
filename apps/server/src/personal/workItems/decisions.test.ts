@@ -65,6 +65,9 @@ import {
 import * as WorkItems from "./WorkItems.ts";
 import { WorkItemStore } from "./WorkItemStore.ts";
 
+// Cards here ask about items already waiting on William; asking on another item files it (below).
+const WAITING = "waiting on William" as const;
+
 // The smallest real orchestration runtime: one Codex instance that never opens a session.
 const layerPlatformTest = Layer.mergeAll(
   Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
@@ -222,7 +225,12 @@ it.effect(
             worktreePath: process.cwd(),
           });
           const item = store.add(
-            { ownerThreadId: threadId, requester: "william", title: "Panel finish" },
+            {
+              ownerThreadId: threadId,
+              requester: "william",
+              status: WAITING,
+              title: "Panel finish",
+            },
             1,
           );
           const other = store.add(
@@ -380,6 +388,7 @@ const openCard = (
   key: string,
   question = "Which finish?",
   expiresAt?: string,
+  ask?: { readonly needs: "input" | "review" | "go" | "do"; readonly due?: string },
 ) =>
   ({
     type: "extension.dispatch",
@@ -387,6 +396,7 @@ const openCard = (
     threadId,
     payload: decisionOpenPayload({
       item,
+      ...ask,
       ...(expiresAt === undefined ? {} : { expiresAt }),
       question,
       recommendation: "Matte matches the trim.",
@@ -420,7 +430,7 @@ it.effect(
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const item = store.add(
-          { ownerThreadId: threadId, requester: "william", title: "Panel finish" },
+          { ownerThreadId: threadId, requester: "william", status: WAITING, title: "Panel finish" },
           1,
         );
         yield* orchestrator.dispatch(openCard(threadId, item.ref, "changed"));
@@ -454,7 +464,10 @@ it.effect("refuses an answer whose item is gone, with a reason, and keeps the ca
   return withThread(threadId, (store, itemsPath) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const item = store.add({ ownerThreadId: threadId, requester: "william", title: "Shelf" }, 1);
+      const item = store.add(
+        { ownerThreadId: threadId, requester: "william", status: WAITING, title: "Shelf" },
+        1,
+      );
       yield* orchestrator.dispatch(openCard(threadId, item.ref, "gone"));
       const requestId = `decision:${item.id}:${item.revision}`;
       const raw = new NodeSqlite.DatabaseSync(itemsPath);
@@ -481,7 +494,10 @@ it.effect("keeps one open card per item: a new request replaces the old one", ()
   return withThread(threadId, (store) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const item = store.add({ ownerThreadId: threadId, requester: "william", title: "Finish" }, 1);
+      const item = store.add(
+        { ownerThreadId: threadId, requester: "william", status: WAITING, title: "Finish" },
+        1,
+      );
       const first = `decision:${item.id}:${item.revision}`;
       yield* orchestrator.dispatch(openCard(threadId, item.ref, "one"));
 
@@ -529,12 +545,48 @@ it.effect("keeps one open card per item: a new request replaces the old one", ()
   );
 });
 
+it.effect("a card on an item files it as waiting on William, in one call", () => {
+  const threadId = ThreadId.make("cedar-ask");
+  return withThread(threadId, (store) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const item = store.add({ ownerThreadId: threadId, requester: "william", title: "Gate" }, 1);
+      assert.equal(item.status, "worker on it");
+      const ask = { needs: "go", due: "2026-12-11" } as const;
+      yield* orchestrator.dispatch(
+        openCard(threadId, item.ref, "ask-one", undefined, undefined, ask),
+      );
+      const asked = store.get(item.id)!;
+      assert.deepEqual([asked.status, asked.needs, asked.due], [WAITING, "go", "2026-12-11"]);
+      // The card asks about the item as it now stands, so its answer closes that revision.
+      const requestId = `decision:${item.id}:${asked.revision}`;
+      assert.deepEqual(
+        (yield* pendingCards(threadId)).map((request) => request.id),
+        [requestId],
+      );
+      // Asking again leaves the waiting item alone, so the same card is amended in place.
+      yield* orchestrator.dispatch(
+        openCard(threadId, item.ref, "ask-two", "Which gate, really?", undefined, ask),
+      );
+      assert.equal(store.get(item.id)!.revision, asked.revision);
+      assert.equal(store.card(requestId)?.question, "Which gate, really?");
+
+      yield* orchestrator.dispatch(answerCard(threadId, requestId, "ask"));
+      yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+      assert.equal(store.get(item.id)?.status, "done");
+    }),
+  );
+});
+
 it.effect("keeps one open card when a request races an item change", () => {
   const threadId = ThreadId.make("cedar-race");
   return withThread(threadId, (store) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const item = store.add({ ownerThreadId: threadId, requester: "william", title: "Finish" }, 1);
+      const item = store.add(
+        { ownerThreadId: threadId, requester: "william", status: WAITING, title: "Finish" },
+        1,
+      );
       yield* Effect.all(
         [
           orchestrator.dispatch(openCard(threadId, item.ref, "race-a")),
@@ -562,6 +614,7 @@ it("fits long card text instead of refusing the card", () => {
     "Ship the smaller fix today and schedule the larger rework for next week's release window";
   const input = decodeToolInput({
     item: "W3",
+    needs: "input",
     question: "q".repeat(1_200),
     recommendation: "Ship it.",
     options: [
@@ -622,7 +675,7 @@ it.effect(
             ownerThreadId: threadId,
             requester: "william",
             title: "Finish",
-            status: "waiting on William",
+            status: WAITING,
           },
           1,
         );
@@ -703,8 +756,14 @@ it.effect("closing an item done or dropped withdraws its card, from any writer",
   return withThread(threadId, (store) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const done = store.add({ ownerThreadId: threadId, requester: "william", title: "Ship" }, 1);
-      const dropped = store.add({ ownerThreadId: threadId, requester: "william", title: "Pad" }, 2);
+      const done = store.add(
+        { ownerThreadId: threadId, requester: "william", status: WAITING, title: "Ship" },
+        1,
+      );
+      const dropped = store.add(
+        { ownerThreadId: threadId, requester: "william", status: WAITING, title: "Pad" },
+        2,
+      );
       yield* orchestrator.dispatch(openCard(threadId, done.ref, "done"));
       yield* orchestrator.dispatch(openCard(threadId, dropped.ref, "dropped"));
       assert.lengthOf(yield* pendingCards(threadId), 2);
@@ -735,7 +794,10 @@ it.effect("an expired card withdraws itself and wakes its thread with one quiet 
   return withThread(threadId, (store) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const item = store.add({ ownerThreadId: threadId, requester: "william", title: "Venue" }, 1);
+      const item = store.add(
+        { ownerThreadId: threadId, requester: "william", status: WAITING, title: "Venue" },
+        1,
+      );
       yield* orchestrator.dispatch(
         openCard(threadId, item.ref, "expiring", "Which venue?", "1970-01-01T00:10:00Z"),
       );
@@ -754,7 +816,7 @@ it.effect("an expired card withdraws itself and wakes its thread with one quiet 
       assert.equal(wakes[0]?.notification?.summary, "Decision expired W1 Venue");
       assert.include(wakes[0]!.text, "Re-ask with t3_request_decision");
       // The item is still open, and a late answer is told the card expired.
-      assert.equal(store.get(item.id)?.status, "worker on it");
+      assert.equal(store.get(item.id)?.status, WAITING);
       const late = yield* Effect.flip(
         orchestrator.dispatch(answerCard(threadId, requestId, "expired")),
       );
@@ -771,7 +833,10 @@ it.effect("records each card's lifecycle: amended, superseded, answered", () => 
   return withThread(threadId, (store) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const item = store.add({ ownerThreadId: threadId, requester: "william", title: "Trim" }, 1);
+      const item = store.add(
+        { ownerThreadId: threadId, requester: "william", status: WAITING, title: "Trim" },
+        1,
+      );
       const first = `decision:${item.id}:${item.revision}`;
       yield* orchestrator.dispatch(openCard(threadId, item.ref, "life-1"));
       const raised = (yield* pendingCards(threadId))[0]!;
@@ -820,7 +885,10 @@ it.effect("carries a card's attachment in its record and, as markdown, in its qu
   return withThread(threadId, (store) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const item = store.add({ ownerThreadId: threadId, requester: "william", title: "Post" }, 1);
+      const item = store.add(
+        { ownerThreadId: threadId, requester: "william", status: WAITING, title: "Post" },
+        1,
+      );
       const requestId = `decision:${item.id}:${item.revision}`;
       const attachment = {
         title: "Draft",

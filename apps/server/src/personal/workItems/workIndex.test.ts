@@ -67,4 +67,44 @@ describe("workIndex", () => {
     assert.strictEqual(selected[0]?.title, "open");
     assert.strictEqual(selected[1]?.title, `#${WorkIndex.CLOSED_LIMIT + 4}`);
   });
+
+  it.effect(
+    "gives each waiting item its open card: the next action, and whether it has an attachment",
+    () =>
+      Effect.gen(function* () {
+        const store = new WorkItemStore(":memory:");
+        WorkItems.setStoreForTests(store);
+        WorkItems.setTitleFinderForTests(() => Effect.succeed(new Map()));
+        const asked = store.add(
+          { ownerThreadId: "owner-a", requester: "william", title: "DNS" },
+          1,
+        );
+        store.add({ ownerThreadId: "owner-a", requester: "william", title: "No card" }, 2);
+        store.raiseCard(
+          {
+            requestId: `decision:${asked.id}:0`,
+            itemId: asked.id,
+            threadId: "owner-a",
+            revision: 0,
+            question: "Add the A record @ 192.0.2.10 in Namecheap",
+            attachment: { open: [{ target: "/steps/index.md", label: "Steps" }] },
+          },
+          3,
+        );
+        const index = yield* WorkItems.workIndex(false);
+        assert.deepEqual(
+          index.items.map((item) => ("card" in item ? item.card : undefined)),
+          [
+            {
+              requestId: `decision:${asked.id}:0`,
+              question: "Add the A record @ 192.0.2.10 in Namecheap",
+              attached: true,
+            },
+            undefined,
+          ],
+        );
+        WorkItems.setStoreForTests(undefined);
+        WorkItems.setTitleFinderForTests(undefined);
+      }),
+  );
 });

@@ -1,8 +1,8 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
-import { ChevronDownIcon, MessageSquareIcon } from "lucide-react";
-import type { KeyboardEvent, MouseEvent } from "react";
+import { ChevronDownIcon, MessageSquareIcon, PaperclipIcon } from "lucide-react";
+import { type KeyboardEvent, type MouseEvent, useEffect, useState } from "react";
 
 import { PullRequestSearchInput } from "~/components/pullRequest/PullRequestListFilters";
 import { Badge } from "~/components/ui/badge";
@@ -17,9 +17,13 @@ import { WorkspacePageHeader } from "~/components/WorkspacePageHeader";
 import { isElectron } from "~/env";
 import { workspaceAreaProps } from "~/lib/workspaceFocus";
 import { formatRelativeTimeLabel } from "~/timestampFormat";
+import { NextActionLabel } from "../workItems/WorkItemDecisionCard";
+import type { WorkItemNeeds } from "../workItems/workItemsClient";
 import { openWorkItemDetails } from "../workItems/workItemsStore";
+import { WorkDetailPane } from "./WorkDetailPane";
+import { dueUrgency, inboxCounts, inboxGroups, moveSelection, NEEDS_FILTERS } from "./workInbox";
 import { useWorkIndexPoll, useWorkIndexStore } from "./workIndexStore";
-import { STATUS_BADGE_VARIANT, useStatusLabels } from "./workPresentation";
+import { STATUS_BADGE_VARIANT, useNeedsLabels, useStatusLabels } from "./workPresentation";
 import {
   type FilterChoice,
   filterWorkItems,
@@ -97,31 +101,67 @@ function ThreadLink(props: { label: string; onOpen: () => void; className?: stri
   );
 }
 
-function WorkRow(props: { item: IndexedWorkItem; indexes: ReadonlyArray<WorkIndex> }) {
+const rowKey = (item: IndexedWorkItem) => `${item.environmentId}:${item.id}`;
+
+/** A due date as William reads it, such as "Dec 11"; highlighted when today, tomorrow or past. */
+function DueChip({ due, now }: { due: string; now: Date }) {
+  const gt = useGT();
+  const urgency = dueUrgency(due, now);
+  const day = new Date(`${due.slice(0, 10)}T12:00:00`);
+  const label =
+    urgency === "today"
+      ? gt`Due today`
+      : urgency === "tomorrow"
+        ? gt`Due tomorrow`
+        : gt`Due ${{ date: day.toLocaleDateString(undefined, { month: "short", day: "numeric" }) }}`;
+  return (
+    <Badge
+      size="sm"
+      variant={urgency === null ? "outline" : urgency === "overdue" ? "error" : "warning"}
+      data-urgent={urgency !== null}
+    >
+      {label}
+    </Badge>
+  );
+}
+
+function WorkRow(props: {
+  item: IndexedWorkItem;
+  indexes: ReadonlyArray<WorkIndex>;
+  selected: boolean;
+  onSelect: () => void;
+  now: Date;
+}) {
   const { item, indexes } = props;
   const gt = useGT();
   const statusLabels = useStatusLabels();
+  const needsLabels = useNeedsLabels();
   const openThread = useOpenThread();
   const ownerTitle = threadTitle(indexes, item.ownerThreadId) ?? gt`Untitled thread`;
   const requesterTitle = item.requester === WILLIAM ? null : threadTitle(indexes, item.requester);
   const workerThreadId = item.links.workerThreadId;
   const workerTitle = workerThreadId ? threadTitle(indexes, workerThreadId) : null;
   const open = () => openThread(item.environmentId, item.ownerThreadId, item.id);
+  const asking = item.status === "waiting on William" && item.card !== undefined;
   return (
     <li
-      role="link"
-      tabIndex={0}
+      role="option"
+      aria-selected={props.selected}
+      tabIndex={-1}
       data-testid="work-row"
+      data-key={rowKey(item)}
       aria-label={`${item.ref} ${item.title}`}
-      onClick={open}
-      onKeyDown={(event: KeyboardEvent) => {
-        if (event.key === "Enter" && event.target === event.currentTarget) open();
-      }}
-      className="group/work-row grid cursor-pointer grid-cols-[2.5rem_minmax(0,1fr)_auto] items-center gap-x-3 rounded-md px-2 py-1.5 text-sm outline-none hover:bg-accent/50 focus-visible:bg-accent/60 @5xl/work:grid-cols-[2.5rem_minmax(0,1fr)_auto_9rem_7rem_1.25rem_3.5rem]"
+      onClick={props.onSelect}
+      className={`group/work-row grid cursor-pointer grid-cols-[2.5rem_minmax(0,1fr)_auto] items-start gap-x-3 rounded-md px-2 py-1.5 text-sm outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset aria-selected:bg-accent @5xl/work:grid-cols-[2.5rem_minmax(0,1fr)_auto_9rem_7rem_1.25rem_3.5rem]`}
     >
-      <span className="font-mono text-xs text-muted-foreground">{item.ref}</span>
-      <span className="flex min-w-0 flex-col">
+      <span className="pt-0.5 font-mono text-xs text-muted-foreground">{item.ref}</span>
+      <span className="flex min-w-0 flex-col gap-0.5">
         <span className="truncate text-foreground">{item.title}</span>
+        {asking ? (
+          <span className="line-clamp-2 text-xs text-muted-foreground" data-testid="next-action">
+            <NextActionLabel>{gt`Next action`}</NextActionLabel> {item.card!.question}
+          </span>
+        ) : null}
         {/* Narrow: the columns fold into one quiet line under the title. */}
         <span className="truncate text-xs text-muted-foreground @5xl/work:hidden">
           {ownerTitle}
@@ -132,13 +172,28 @@ function WorkRow(props: { item: IndexedWorkItem; indexes: ReadonlyArray<WorkInde
           {formatRelativeTimeLabel(item.updatedAt)}
         </span>
       </span>
-      <Badge size="sm" variant={STATUS_BADGE_VARIANT[item.status]} className="justify-self-start">
-        {statusLabels[item.status]}
-      </Badge>
-      <span className="hidden min-w-0 text-xs text-muted-foreground @5xl/work:flex">
+      <span className="flex flex-wrap items-center justify-end gap-1 justify-self-end pt-0.5 @5xl/work:justify-self-start">
+        {asking && item.card!.attached ? (
+          <PaperclipIcon
+            aria-label={gt`Has an attachment`}
+            className="size-3.5 text-muted-foreground"
+          />
+        ) : null}
+        {item.due !== undefined && asking ? <DueChip due={item.due} now={props.now} /> : null}
+        {asking && item.needs !== undefined ? (
+          <Badge size="sm" variant="info">
+            {needsLabels[item.needs]}
+          </Badge>
+        ) : (
+          <Badge size="sm" variant={STATUS_BADGE_VARIANT[item.status]}>
+            {statusLabels[item.status]}
+          </Badge>
+        )}
+      </span>
+      <span className="hidden min-w-0 pt-0.5 text-xs text-muted-foreground @5xl/work:flex">
         <ThreadLink label={ownerTitle} onOpen={open} />
       </span>
-      <span className="hidden min-w-0 text-xs text-muted-foreground @5xl/work:flex">
+      <span className="hidden min-w-0 pt-0.5 text-xs text-muted-foreground @5xl/work:flex">
         {item.requester === WILLIAM ? (
           <span>
             <T>You</T>
@@ -152,7 +207,7 @@ function WorkRow(props: { item: IndexedWorkItem; indexes: ReadonlyArray<WorkInde
           />
         )}
       </span>
-      <span className="hidden text-muted-foreground @5xl/work:flex">
+      <span className="hidden pt-0.5 text-muted-foreground @5xl/work:flex">
         {workerThreadId ? (
           <SharedTooltipTrigger
             label={workerTitle ?? gt`Worker thread`}
@@ -172,20 +227,32 @@ function WorkRow(props: { item: IndexedWorkItem; indexes: ReadonlyArray<WorkInde
           />
         ) : null}
       </span>
-      <span className="hidden text-end text-xs text-muted-foreground tabular-nums @5xl/work:block">
+      <span className="hidden pt-0.5 text-end text-xs text-muted-foreground tabular-nums @5xl/work:block">
         {formatRelativeTimeLabel(item.updatedAt)}
       </span>
     </li>
   );
 }
 
+const focusRow = (key: string | undefined) => {
+  if (key === undefined) return;
+  document.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)?.focus();
+};
+
+const isTyping = (target: EventTarget | null) =>
+  target instanceof HTMLElement &&
+  (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+
 /**
- * The Work page: look up any work item across every thread and jump to it. A lookup, not a board:
- * no counts, no grouping, nothing that asks to be checked.
+ * The Work page: every work item across every thread, and William's inbox. Waiting on you splits
+ * by what each ask needs; selecting a row shows its card beside the list, answered there as in
+ * its thread. j/k or the arrows move, Enter selects, Esc clears.
  */
 export function WorkPage() {
   const gt = useGT();
   const navigate = useNavigate();
+  const openThread = useOpenThread();
+  const needsLabels = useNeedsLabels();
   useWorkIndexPoll();
   const search = useSearch({ strict: false }) as WorkSearch;
   const { indexes, loaded } = useWorkIndexStore();
@@ -196,7 +263,17 @@ export function WorkPage() {
     owner: search.owner,
     requester: search.requester,
   };
-  const rows = filterWorkItems(all, filters);
+  const matching = filterWorkItems(all, filters);
+  const inbox = filters.status === "waiting";
+  const needsFilter = search.needs ?? "all";
+  const groups = inbox ? inboxGroups(matching, needsFilter) : undefined;
+  const rows = groups === undefined ? matching : [...groups.asked, ...groups.noAsk];
+  const counts = inbox ? inboxCounts(matching) : undefined;
+  const [selectedKey, setSelectedKey] = useState<string | undefined>(undefined);
+  // Due dates are read against the day the page opened; the index poll doesn't need a clock.
+  const [now] = useState(() => new Date());
+  const selected = rows.find((item) => rowKey(item) === selectedKey);
+
   const update = (patch: WorkSearch) =>
     void navigate({
       to: WORK_PATH,
@@ -206,10 +283,41 @@ export function WorkPage() {
           if (typeof value === "string" && value !== "" && !(key === "status" && value === "open"))
             next[key] = value;
         }
+        if (next.status !== "waiting") delete next.needs;
         return next;
       },
       replace: true,
     } as never);
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (isTyping(event.target)) return;
+    const keys = rows.map(rowKey);
+    const current = (event.target as HTMLElement).closest<HTMLElement>("[data-key]")?.dataset.key;
+    if (event.key === "j" || event.key === "ArrowDown") {
+      event.preventDefault();
+      focusRow(moveSelection(keys, current ?? selectedKey, 1));
+    } else if (event.key === "k" || event.key === "ArrowUp") {
+      event.preventDefault();
+      focusRow(moveSelection(keys, current ?? selectedKey, -1));
+    } else if (event.key === "Enter" && current !== undefined) {
+      event.preventDefault();
+      setSelectedKey(current);
+    }
+  };
+  // Esc clears the selection from anywhere but a field, including when focus left with the row
+  // (a narrow window shows the pane in place of the list).
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a document keydown listener held while a row is selected
+  useEffect(() => {
+    if (selectedKey === undefined) return;
+    const onEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || isTyping(event.target)) return;
+      event.preventDefault();
+      setSelectedKey(undefined);
+      requestAnimationFrame(() => focusRow(selectedKey));
+    };
+    document.addEventListener("keydown", onEscape);
+    return () => document.removeEventListener("keydown", onEscape);
+  }, [selectedKey]);
 
   const statusOptions: ReadonlyArray<{ value: StatusFilter; label: string }> = [
     { value: "open", label: gt`Open` },
@@ -220,13 +328,27 @@ export function WorkPage() {
   ];
   const filtered =
     filters.q !== "" || filters.owner !== undefined || filters.requester !== undefined;
+  const renderRows = (items: ReadonlyArray<IndexedWorkItem>) =>
+    items.map((item) => (
+      <WorkRow
+        key={rowKey(item)}
+        item={item}
+        indexes={indexes}
+        selected={rowKey(item) === selectedKey}
+        onSelect={() => setSelectedKey(rowKey(item))}
+        now={now}
+      />
+    ));
 
   return (
     <SidebarInset
       {...workspaceAreaProps("work", 1)}
       className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
     >
-      <div className="@container/work flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background">
+      <div
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background"
+        onKeyDown={onKeyDown}
+      >
         <WorkspacePageHeader electron={isElectron} className="relative bg-background">
           <WorkspaceBreadcrumb ariaLabel={gt`Work breadcrumb`}>
             <WorkspaceBreadcrumbItem current>
@@ -236,61 +358,121 @@ export function WorkPage() {
             </WorkspaceBreadcrumbItem>
           </WorkspaceBreadcrumb>
         </WorkspacePageHeader>
-        <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto">
-          <WorkspacePageContainer width="expanded" className="min-h-full gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="min-w-0 basis-full @lg/work:min-w-48 @lg/work:basis-0 @lg/work:flex-1">
-                <PullRequestSearchInput
-                  value={filters.q}
-                  label={gt`Search work items`}
-                  placeholder={gt`Search by title, note or ref`}
-                  busy={!loaded}
-                  onChange={(q) => update({ q })}
-                  onSubmit={(q) => update({ q })}
+        <div className="flex min-h-0 flex-1">
+          <div
+            className={`@container/work topbar-scroll-fade scrollbar-gutter-both min-h-0 min-w-0 flex-1 overflow-y-auto ${selected ? "hidden md:block md:max-w-[min(44rem,50%)]" : ""}`}
+          >
+            <WorkspacePageContainer width="expanded" className="min-h-full gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="min-w-0 basis-full @lg/work:min-w-48 @lg/work:basis-0 @lg/work:flex-1">
+                  <PullRequestSearchInput
+                    value={filters.q}
+                    label={gt`Search work items`}
+                    placeholder={gt`Search by title, note or ref`}
+                    busy={!loaded}
+                    onChange={(q) => update({ q })}
+                    onSubmit={(q) => update({ q })}
+                  />
+                </div>
+                <ChoiceMenu
+                  label={gt`Owner`}
+                  anyLabel={gt`Any owner`}
+                  value={filters.owner}
+                  choices={ownerChoices(all, indexes)}
+                  onChange={(owner) => update({ owner: owner ?? "" })}
+                />
+                <ChoiceMenu
+                  label={gt`Requester`}
+                  anyLabel={gt`Anyone`}
+                  value={filters.requester}
+                  choices={requesterChoices(all, indexes, gt`You`)}
+                  onChange={(requester) => update({ requester: requester ?? "" })}
                 />
               </div>
-              <ChoiceMenu
-                label={gt`Owner`}
-                anyLabel={gt`Any owner`}
-                value={filters.owner}
-                choices={ownerChoices(all, indexes)}
-                onChange={(owner) => update({ owner: owner ?? "" })}
-              />
-              <ChoiceMenu
-                label={gt`Requester`}
-                anyLabel={gt`Anyone`}
-                value={filters.requester}
-                choices={requesterChoices(all, indexes, gt`You`)}
-                onChange={(requester) => update({ requester: requester ?? "" })}
+              <ToggleGroup
+                aria-label={gt`Status`}
+                className="max-w-full overflow-x-auto"
+                value={[filters.status]}
+                onValueChange={(next) => {
+                  const value = next[0];
+                  if (value !== undefined) update({ status: value as StatusFilter });
+                }}
+              >
+                {statusOptions.map((option) => (
+                  <Toggle key={option.value} value={option.value}>
+                    {option.label}
+                  </Toggle>
+                ))}
+              </ToggleGroup>
+              {counts !== undefined ? (
+                <ToggleGroup
+                  aria-label={gt`Kind of ask`}
+                  size="sm"
+                  className="max-w-full overflow-x-auto"
+                  value={[needsFilter]}
+                  onValueChange={(next) => {
+                    const value = next[0];
+                    if (value !== undefined)
+                      update({ needs: value === "all" ? undefined : (value as WorkItemNeeds) });
+                  }}
+                >
+                  {NEEDS_FILTERS.map((kind) => (
+                    <Toggle key={kind} value={kind}>
+                      {kind === "all" ? gt`All waiting` : needsLabels[kind]}
+                      <span className="ms-1 text-muted-foreground tabular-nums">
+                        {counts[kind]}
+                      </span>
+                    </Toggle>
+                  ))}
+                </ToggleGroup>
+              ) : null}
+              {rows.length > 0 ? (
+                <div className="-mx-2 flex flex-col gap-3">
+                  <ul
+                    role="listbox"
+                    className="flex flex-col"
+                    aria-label={gt`Work items`}
+                    tabIndex={0}
+                    onFocus={(event) => {
+                      if (event.target === event.currentTarget)
+                        focusRow(selectedKey ?? rows.map(rowKey)[0]);
+                    }}
+                  >
+                    {renderRows(groups === undefined ? rows : groups.asked)}
+                  </ul>
+                  {groups !== undefined && groups.noAsk.length > 0 ? (
+                    <section aria-label={gt`No ask yet`} className="flex flex-col gap-1">
+                      <h2 className="px-2 text-xs font-medium text-muted-foreground">
+                        <T>No ask yet</T>
+                      </h2>
+                      <ul role="listbox" className="flex flex-col" aria-label={gt`No ask yet`}>
+                        {renderRows(groups.noAsk)}
+                      </ul>
+                    </section>
+                  ) : null}
+                </div>
+              ) : loaded ? (
+                <p role="status" className="py-10 text-center text-sm text-muted-foreground">
+                  {filtered ? <T>No items match</T> : <T>Nothing here</T>}
+                </p>
+              ) : null}
+            </WorkspacePageContainer>
+          </div>
+          {selected !== undefined ? (
+            <div className="scrollbar-gutter-both min-h-0 min-w-0 flex-1 overflow-y-auto border-border border-s px-5 pt-6 pb-12">
+              <WorkDetailPane
+                key={rowKey(selected)}
+                item={selected}
+                onOpenThread={() =>
+                  openThread(selected.environmentId, selected.ownerThreadId, selected.id)
+                }
+                onClose={() => {
+                  setSelectedKey(undefined);
+                  focusRow(rowKey(selected));
+                }}
               />
             </div>
-            <ToggleGroup
-              aria-label={gt`Status`}
-              className="max-w-full overflow-x-auto"
-              value={[filters.status]}
-              onValueChange={(next) => {
-                const value = next[0];
-                if (value !== undefined) update({ status: value as StatusFilter });
-              }}
-            >
-              {statusOptions.map((option) => (
-                <Toggle key={option.value} value={option.value}>
-                  {option.label}
-                </Toggle>
-              ))}
-            </ToggleGroup>
-            {rows.length > 0 ? (
-              <ul className="-mx-2 flex flex-col" aria-label={gt`Work items`}>
-                {rows.map((item) => (
-                  <WorkRow key={`${item.environmentId}:${item.id}`} item={item} indexes={indexes} />
-                ))}
-              </ul>
-            ) : loaded ? (
-              <p role="status" className="py-10 text-center text-sm text-muted-foreground">
-                {filtered ? <T>No items match</T> : <T>Nothing here</T>}
-              </p>
-            ) : null}
-          </WorkspacePageContainer>
+          ) : null}
         </div>
       </div>
     </SidebarInset>

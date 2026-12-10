@@ -46,9 +46,14 @@ describe("work items CLI", () => {
       wakeAt: "2030-01-01T09:00:00.000Z",
     });
 
-    const updated = cli(db, "update", "W1", "--thread", "david", "--status", "waiting on William");
-    assert.strictEqual(updated.json.status, "waiting on William");
-    assert.strictEqual(cli(db, "get", added.json.id).json.status, "waiting on William");
+    // Waiting on William is set only by a card that asks him.
+    assert.notStrictEqual(
+      cli(db, "update", "W1", "--thread", "david", "--status", "waiting on William").status,
+      0,
+    );
+    const updated = cli(db, "update", "W1", "--thread", "david", "--status", "blocked");
+    assert.strictEqual(updated.json.status, "blocked");
+    assert.strictEqual(cli(db, "get", added.json.id).json.status, "blocked");
     assert.deepStrictEqual(
       cli(db, "list", "--wakes").json.items.map((item: { ref: string }) => item.ref),
       ["W1"],
