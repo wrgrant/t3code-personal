@@ -34,6 +34,8 @@ Commands:
   next-wake --thread <id> --source <name> --clear
           Withdraws the report.
 
+Statuses: worker on it, blocked, done, dropped. "waiting on William" comes only from a decision card.
+
 --owner, --wake-at and --url are accepted for --thread, --wake and --link.
 
 Options:

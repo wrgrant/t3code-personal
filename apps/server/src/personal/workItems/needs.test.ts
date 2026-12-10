@@ -124,3 +124,23 @@ describe("what a card must carry", () => {
     expect(Rules.parseDue("")).toEqual({ ok: true, value: null });
   });
 });
+
+describe("a Later answer", () => {
+  it("is told apart from an answer that settles the ask", () => {
+    for (const text of [
+      "Later",
+      "later — after the trip",
+      " Not now",
+      "Snooze",
+      "Ask me again later",
+    ])
+      expect(Rules.isLaterAnswer(text)).toBe(true);
+    for (const text of ["Done", "Approve", "Laterally, yes", "Ship it later today? No, now"])
+      expect(Rules.isLaterAnswer(text)).toBe(false);
+  });
+
+  it("comes back at 9:00 the next morning", () => {
+    const at = new Date(Rules.laterRevisitAt(new Date(2026, 11, 10, 22, 15).getTime()));
+    expect([at.getDate(), at.getHours(), at.getMinutes()]).toEqual([11, 9, 0]);
+  });
+});

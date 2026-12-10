@@ -197,9 +197,8 @@ then the working dot (`sectionAttention` in `agentShelf.logic.ts`).
   asleep longer shows a moon and when it wakes, shortest ("3pm", "Mon", "Dec 21"). A reported wake
   more than 30 minutes past with no run since shows a muted alarm and its time in the warning
   color: the one case worth William's eye. Hovering shows the detail: the next wake and its
-  source, a missed wake, the last run (the latest run's start), and "N items queued for your
-  decision window" (items waiting on William). No source knowing a wake shows nothing rather than a
-  guess. "Agent wake times" on Settings › Personal, or the palette's "Toggle agent wake times"
+  source, a missed wake, and the last run (the latest run's start). No source knowing a wake shows
+  nothing rather than a guess. "Agent wake times" on Settings › Personal, or the palette's "Toggle agent wake times"
   (`showAgentWakeTimes`, per browser, off by default), is the experimental always-show variant:
   the next wake with an alarm, else "ran 12m ago".
 - **The next wake** (`apps/server/src/personal/workItems/nextWake.ts`) is the earliest still to
@@ -326,6 +325,13 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
   | superseded | Asking after the item changed                                                                                                          | One quiet row on the old card, `Replaced by a newer card`, and the new card                                                         |
   | expired    | `expiresAt` passed                                                                                                                     | The quiet row `Withdrawn: expired`, and one wake row for the asking thread (`Decision expired W3 …`) to re-ask or decide without it |
 
+- **Asking files the item:** an item becomes `waiting on William` only through a card.
+  `t3_request_decision` takes `needs` (`input`, `review`, `go`, `do`; `rules.ts` `askOnItem`) and an
+  optional `due` date, and sets them with the status in the same write; `review` and `do` cards
+  must carry an attachment (`checkAsk`). `item_add`, `item_update` and the CLI refuse that status
+  directly. An answer like "Later" or "Not now" (`isLaterAnswer`) keeps the item open and waiting
+  and sets a wake for 9am the next day, so the owner asks again; any other answer closes it.
+
 - **Card attachments:** a card can carry the thing being decided (`attachment`): one page (an
   html_render attachment id, or an `.html` path prepared as html_render prepares one), image or
   verbatim text, plus up to six Open links. `resolveCardAttachment.ts` copies a local page or image
@@ -400,15 +406,26 @@ Files: `apps/server/src/personal/workItems/`, `apps/web/src/personal/workItems/`
 
 ### `workPage`
 
-Look up any work item across every thread and jump to it: a Work page, Cmd+K results, and a
-filter field in a long strip. A lookup, not a board: no count in the sidebar, no notifications.
+Look up any work item across every thread and answer what waits on William: a Work page with a
+pull-only inbox, Cmd+K results, and a filter field in a long strip. No count in the sidebar, no
+notifications: William walks the pile when he chooses.
 
 - **The page** (`/work`, `personal/work/WorkPage.tsx`) searches title, note and ref, filters by
   status (Open by default; Waiting on you, Worker on it, Blocked, Closed), owner and requester,
   and keeps them in the URL. Rows list waiting on William first, then most recently updated:
   ref, title, status, owner thread, requester, worker thread and age; under 48rem the columns fold
-  into one line under the title. Clicking a row opens the owner thread with that item's details
-  (note, requester, last update) open in the strip.
+  into one line under the title.
+- **The inbox** is Waiting on you. An item waits only through a card, which says what it `needs`
+  (`input`, `review`, `go`, `do`) and may carry a `due` date. "Kind of ask" filters by need, with
+  counts (`needs` in the URL). Asks sort by due, then oldest first; each row shows its need, a due
+  chip (highlighted today, tomorrow or overdue), 📎 when the card has an attachment, and the
+  card's question under "Next action". Waiting items with no open card list under "No ask yet".
+- **Master-detail:** clicking a row, or j/k (arrows) then Enter, selects it; the list stays on the
+  left and the pane on the right (`WorkDetailPane.tsx`) shows the card (`WorkItemDecisionCard`,
+  the same card as above the composer) with its attachment, the card's first linked file in T3's
+  file viewer (`FilePreviewPanel`: markdown, images, video, PDF), and the note. Answering there
+  shows "Answered: …" and refreshes the list; Esc clears the selection; "Open thread" opens the
+  owner thread with the item's details in the strip. Under `md` the pane replaces the list.
 - **Cmd+K** lists up to six open items matching the query as "Work items", under the threads, and
   "Work" opens the page. A word shaped like a ref (`w12`) matches only that ref.
 - **The strip** shows a filter field once it holds more than six items, and a row's title opens
@@ -426,6 +443,7 @@ filter field in a long strip. A lookup, not a board: no count in the sidebar, no
 - **Why there:** upstream's utility pages are file routes reached from inline JSX with no
   registry, so the page costs a route file and one entry in each list.
 - **Tests:** `workSearch.test.ts` (search, filters, ordering, palette matches, strip filter, URL),
+  `workInbox.test.ts` (counts, grouping, due order and urgency, keyboard moves),
   `workIndex.test.ts` (the server's index and its batched title lookup),
   `paletteGroups.test.ts`, `WorkPage.browser.test.tsx`, and the palette's
   `CommandPalette.browser.test.tsx` (an item found by ref).
@@ -830,7 +848,7 @@ Errors go to stderr as `{"error":{"code","message"}}`, with exit code 1, or 2 fo
 
 ```sh
 bin/t3-items add --thread <ownerThreadId> --title "Call Sam back" --requester ea-jobs \
-  --status "waiting on William" --note "From the 9am say" --wake 2026-12-06T09:00:00-08:00 --link https://example.com
+  --note "From the 9am say" --wake 2026-12-06T09:00:00-08:00 --link https://example.com
 bin/t3-items update W2 --thread <ownerThreadId> --status done        # --wake "" clears a wake
 bin/t3-items get W2 --thread <ownerThreadId>
 bin/t3-items list --thread <ownerThreadId> --all

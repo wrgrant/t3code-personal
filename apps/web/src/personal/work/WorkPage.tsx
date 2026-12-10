@@ -15,6 +15,7 @@ import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "~/components/Works
 import { WorkspacePageContainer } from "~/components/WorkspacePageContainer";
 import { WorkspacePageHeader } from "~/components/WorkspacePageHeader";
 import { isElectron } from "~/env";
+import { useConnectedEnvironmentIds } from "~/state/environments";
 import { workspaceAreaProps } from "~/lib/workspaceFocus";
 import { formatRelativeTimeLabel } from "~/timestampFormat";
 import { NextActionLabel } from "../workItems/WorkItemDecisionCard";
@@ -22,7 +23,7 @@ import type { WorkItemNeeds } from "../workItems/workItemsClient";
 import { openWorkItemDetails } from "../workItems/workItemsStore";
 import { WorkDetailPane } from "./WorkDetailPane";
 import { dueUrgency, inboxCounts, inboxGroups, moveSelection, NEEDS_FILTERS } from "./workInbox";
-import { useWorkIndexPoll, useWorkIndexStore } from "./workIndexStore";
+import { refreshWorkIndex, useWorkIndexPoll, useWorkIndexStore } from "./workIndexStore";
 import { STATUS_BADGE_VARIANT, useNeedsLabels, useStatusLabels } from "./workPresentation";
 import {
   type FilterChoice,
@@ -272,7 +273,9 @@ export function WorkPage() {
   const [selectedKey, setSelectedKey] = useState<string | undefined>(undefined);
   // Due dates are read against the day the page opened; the index poll doesn't need a clock.
   const [now] = useState(() => new Date());
-  const selected = rows.find((item) => rowKey(item) === selectedKey);
+  // From every item, not just the rows, so the pane stays on an item its answer just closed.
+  const selected = all.find((item) => rowKey(item) === selectedKey);
+  const connected = useConnectedEnvironmentIds();
 
   const update = (patch: WorkSearch) =>
     void navigate({
@@ -391,7 +394,7 @@ export function WorkPage() {
               </div>
               <ToggleGroup
                 aria-label={gt`Status`}
-                className="max-w-full overflow-x-auto"
+                className="max-w-full flex-wrap"
                 value={[filters.status]}
                 onValueChange={(next) => {
                   const value = next[0];
@@ -408,7 +411,7 @@ export function WorkPage() {
                 <ToggleGroup
                   aria-label={gt`Kind of ask`}
                   size="sm"
-                  className="max-w-full overflow-x-auto"
+                  className="max-w-full flex-wrap"
                   value={[needsFilter]}
                   onValueChange={(next) => {
                     const value = next[0];
@@ -466,6 +469,9 @@ export function WorkPage() {
                 onOpenThread={() =>
                   openThread(selected.environmentId, selected.ownerThreadId, selected.id)
                 }
+                onAnswered={() => {
+                  if (connected.length > 0) void refreshWorkIndex([...connected]);
+                }}
                 onClose={() => {
                   setSelectedKey(undefined);
                   focusRow(rowKey(selected));

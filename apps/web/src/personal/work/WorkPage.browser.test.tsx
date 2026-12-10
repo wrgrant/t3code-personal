@@ -226,8 +226,7 @@ describe("Work page", () => {
       environmentId,
       input: { threadId: "thread-a", requestId: DNS_REQUEST, answers: { decision: "Done" } },
     });
-    await expect
-      .element(cardRegion.getByRole("button", { name: "Done" }))
-      .toHaveAttribute("aria-pressed", "true");
+    // The pane keeps the answer after the card leaves the projection.
+    await expect.element(page.getByTestId("work-detail").getByText("Answered: Done")).toBeVisible();
   });
 });

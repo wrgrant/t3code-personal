@@ -2,7 +2,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { ThreadId } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { T, useGT } from "gt-react";
-import { MessageSquareIcon, XIcon } from "lucide-react";
+import { CheckIcon, MessageSquareIcon, XIcon } from "lucide-react";
 import { lazy, Suspense, useState } from "react";
 
 import { Button } from "~/components/ui/button";
@@ -28,16 +28,22 @@ const isFilePath = (target: string) => target.startsWith("/");
 export function WorkDetailPane(props: {
   item: IndexedWorkItem;
   onOpenThread: () => void;
+  /** After an answer is sent; the item closes on the server soon after. */
+  onAnswered: () => void;
   onClose: () => void;
 }) {
   const { item } = props;
   const gt = useGT();
   const threadRef = scopeThreadRef(item.environmentId, ThreadId.make(item.ownerThreadId));
+  // The card as selected: answering closes the item and drops it from the index, but the pane
+  // keeps the answer and the file it was about.
+  const [card] = useState(item.card);
   // The card's first linked file opens with it; William can open another or close it.
-  const loaded = useDecisionAttachment(threadRef, item.card?.requestId ?? "", item.card?.question);
+  const loaded = useDecisionAttachment(threadRef, card?.requestId ?? "", card?.question);
   const firstFile = loaded?.attachment?.open?.find((link) => isFilePath(link.target))?.target;
   const [chosen, setFile] = useState<string | null | undefined>(undefined);
   const file = chosen === undefined ? firstFile : (chosen ?? undefined);
+  const [answered, setAnswered] = useState<string | undefined>(undefined);
   return (
     <section
       aria-label={gt`Selected item`}
@@ -57,16 +63,30 @@ export function WorkDetailPane(props: {
           <XIcon />
         </Button>
       </div>
-      {item.card !== undefined && (
+      {answered !== undefined ? (
+        <p role="status" className="flex items-center gap-1.5 text-sm text-muted-foreground">
+          <CheckIcon className="size-3.5 text-success-foreground" />
+          {gt`Answered: ${{ answer: answered }}`}
+        </p>
+      ) : card !== undefined ? (
         <WorkItemDecisionCard
-          key={item.card.requestId}
+          key={card.requestId}
           threadRef={threadRef}
           cwd={undefined}
-          requestId={item.card.requestId}
+          requestId={card.requestId}
           label={gt`Next action`}
           onOpenFile={setFile}
+          onAnswered={(text) => {
+            setAnswered(text);
+            props.onAnswered();
+          }}
+          closed={
+            <p role="status" className="text-sm text-muted-foreground">
+              <T>No open card</T>
+            </p>
+          }
         />
-      )}
+      ) : null}
       {file !== undefined && (
         <AttachedFile path={file} item={item} threadRef={threadRef} onClose={() => setFile(null)} />
       )}

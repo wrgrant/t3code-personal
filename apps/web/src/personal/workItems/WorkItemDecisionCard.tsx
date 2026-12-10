@@ -46,6 +46,8 @@ export function WorkItemDecisionCard({
   requestId,
   label,
   onOpenFile,
+  closed,
+  onAnswered,
 }: {
   threadRef: ScopedThreadRef;
   cwd: string | undefined;
@@ -55,6 +57,10 @@ export function WorkItemDecisionCard({
   label?: string | undefined;
   /** Where the card's file links open; by default the thread's side panel. */
   onOpenFile?: ((path: string) => void) | undefined;
+  /** Shown once the thread has loaded and the card is no longer open (answered or withdrawn). */
+  closed?: ReactNode;
+  /** Called with the answer once the server took it. */
+  onAnswered?: ((text: string) => void) | undefined;
 }) {
   const projection = useQuietThreadProjection(threadRef)?.projection ?? null;
   const decision =
@@ -64,7 +70,7 @@ export function WorkItemDecisionCard({
           (input) =>
             isDecisionCard(input) && (requestId === undefined || input.requestId === requestId),
         );
-  if (decision === undefined) return null;
+  if (decision === undefined) return projection === null ? null : (closed ?? null);
   return (
     <DecisionCard
       key={decision.requestId}
@@ -73,6 +79,7 @@ export function WorkItemDecisionCard({
       cwd={cwd}
       label={label}
       onOpenFile={onOpenFile}
+      onAnswered={onAnswered}
     />
   );
 }
@@ -83,6 +90,7 @@ function DecisionCard({
   cwd,
   label,
   onOpenFile,
+  onAnswered,
 }: {
   prompt: {
     readonly requestId: RuntimeRequestId;
@@ -97,6 +105,7 @@ function DecisionCard({
   cwd: string | undefined;
   label?: string | undefined;
   onOpenFile?: ((path: string) => void) | undefined;
+  onAnswered?: ((text: string) => void) | undefined;
 }) {
   const canOperate = useEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope);
   const respond = useOrchestrationCommand(threadEnvironment.respondToUserInput, {
@@ -125,15 +134,17 @@ function DecisionCard({
       actions={attachment.actions}
       options={question.options}
       canOperate={canOperate}
-      onSend={async (text) =>
-        failureOf(
+      onSend={async (text) => {
+        const failure = failureOf(
           await respond({
             environmentId,
             input: { threadId, requestId, answers: { [question.id]: text } },
           }),
           m(msg("Failed to submit user input.")),
-        )
-      }
+        );
+        if (failure === undefined) onAnswered?.(text);
+        return failure;
+      }}
       onDismiss={async () =>
         failureOf(
           await dismiss({ environmentId, input: { threadId, requestId } }),

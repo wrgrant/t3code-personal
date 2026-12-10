@@ -238,8 +238,6 @@ child.on("exit", (code) => process.exit(code ?? 0));
       threadId,
       "--title",
       itemTitle,
-      "--status",
-      "waiting on William",
       "--no-wake",
     ],
     { env: baseEnv },
@@ -357,14 +355,50 @@ child.on("exit", (code) => process.exit(code ?? 0));
     if (!text.includes('"isError":false')) throw new Error(`${name}: ${text.slice(0, 500)}`);
   };
   await waitFor(async () => {
-    await callTool("item_add", { title: "Post the draft", status: "waiting on William" });
+    await callTool("item_add", { title: "Post the draft" });
     return true;
   }, "the card agent's turn");
   await callTool("t3_request_decision", {
     item: "W1",
+    needs: "review",
     question: "Post this?",
     recommendation: "Yes.",
     attachment: { title: "Draft", text: cardText, open: [{ target: "https://example.com/" }] },
+  });
+  // workInbox: two more TEST asks from this throwaway thread, one whose steps are a markdown index
+  // the Work page opens beside the card, and one whose card shows an image.
+  const steps = NodePath.join(dir, "steps");
+  NodeFS.mkdirSync(steps);
+  const stepsIndex = NodePath.join(steps, "index.md");
+  NodeFS.writeFileSync(
+    stepsIndex,
+    "# Point the test site at the new host\n\n1. Sign in to the registrar (test account).\n2. Open **Advanced DNS** for example.test.\n3. Add an `A` record: host `@`, value `192.0.2.10`, TTL Automatic.\n4. Save, and wait for the green check.\n",
+  );
+  const poster = NodePath.join(dir, "poster.png");
+  NodeFS.copyFileSync(NodePath.join(repoRoot, "apps/web/public/apple-touch-icon.png"), poster);
+  const tomorrow = new Date(Date.now() + 86_400_000);
+  const due = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, "0")}-${String(tomorrow.getDate()).padStart(2, "0")}`;
+  await callTool("item_add", { title: "Point the test site at the new host" });
+  await callTool("t3_request_decision", {
+    item: "W2",
+    needs: "do",
+    due,
+    question:
+      "Add the A record @ → 192.0.2.10 at the test registrar (Advanced DNS), TTL Automatic.",
+    recommendation: "Steps beside the card.",
+    options: [
+      { label: "Done", description: "Saved with its green check" },
+      { label: "Later", description: "Ask again tomorrow" },
+    ],
+    attachment: { open: [{ target: stepsIndex, label: "Steps" }] },
+  });
+  await callTool("item_add", { title: "Approve the test poster" });
+  await callTool("t3_request_decision", {
+    item: "W3",
+    needs: "review",
+    question: "Approve the poster, or say what to change.",
+    recommendation: "Approve.",
+    attachment: { title: "Poster", image: poster },
   });
 
   // The renderer, and Electron with the local environment off.
@@ -442,6 +476,8 @@ child.on("exit", (code) => process.exit(code ?? 0));
   await page.screenshot({ path: screenshot });
 
   // The card shows its attachment, fetched from the paired server's fork route, below the options.
+  // An item card doesn't ask for attention, so its thread sits under Working, not at the top.
+  await page.getByText("Working", { exact: true }).click();
   await page.getByText("Card check").first().click();
   const attachment = page.getByRole("region", { name: "Draft", exact: true });
   await attachment.waitFor({ timeout: 30_000 });
@@ -482,7 +518,8 @@ child.on("exit", (code) => process.exit(code ?? 0));
   await page.screenshot({ path: NodePath.join(outDir, "remote-env-check-personal-settings.png") });
 
   // workPage: the sidebar's Work entry lists every thread's items from the paired server; search
-  // finds one, a row opens its owner thread with the item's details, and Cmd+K finds it by words.
+  // finds one, a selected row's Open thread shows the owner thread with the item's details, and
+  // Cmd+K finds it by words.
   await page.goto("t3code-dev://app/#/");
   await page.getByRole("button", { name: "Work", exact: true }).click({ timeout: 30_000 });
   const workSearch = page.getByRole("searchbox", { name: "Search work items" });
@@ -490,8 +527,8 @@ child.on("exit", (code) => process.exit(code ?? 0));
   const workRows = page.getByTestId("work-row");
   await workRows.filter({ hasText: itemTitle }).waitFor({ timeout: 30_000 });
   const workRowCount = await workRows.count();
-  if (workRowCount !== workTitles.length + 3)
-    throw new Error(`Work page: ${workRowCount} rows, expected ${workTitles.length + 3}`);
+  if (workRowCount !== workTitles.length + 5)
+    throw new Error(`Work page: ${workRowCount} rows, expected ${workTitles.length + 5}`);
   const workShots = [];
   for (const scheme of ["light", "dark"]) {
     await page.emulateMedia({ colorScheme: scheme });
@@ -513,6 +550,10 @@ child.on("exit", (code) => process.exit(code ?? 0));
   }
   await page.emulateMedia({ colorScheme: null });
   await workRows.first().click();
+  await page
+    .getByTestId("work-detail")
+    .getByRole("button", { name: "Open thread" })
+    .click({ timeout: 10_000 });
   const workDetails = page.getByTestId("work-item-details");
   await workDetails.waitFor({ timeout: 30_000 });
   if (!(await workDetails.innerText()).includes("Combine the call audio first"))
@@ -539,6 +580,60 @@ child.on("exit", (code) => process.exit(code ?? 0));
   }
   await page.emulateMedia({ colorScheme: null });
   await page.keyboard.press("Escape");
+
+  // workInbox: Waiting on you splits by kind of ask; a row shows its next action; selecting it
+  // shows the card beside the list with its markdown steps open, and answering it there closes
+  // the TEST item in the throwaway thread.
+  await page.goto("t3code-dev://app/#/");
+  await page.getByRole("button", { name: "Work", exact: true }).click({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Waiting on you" }).click({ timeout: 10_000 });
+  const kinds = page.getByRole("group", { name: "Kind of ask" });
+  await kinds.getByRole("button", { name: "All waiting 3" }).waitFor({ timeout: 30_000 });
+  await kinds.getByRole("button", { name: "Review 2" }).waitFor({ timeout: 10_000 });
+  await kinds.getByRole("button", { name: "Do 1" }).waitFor({ timeout: 10_000 });
+  const inboxShots = [];
+  const shoot = async (name) => {
+    for (const scheme of ["light", "dark"]) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await sleep(600);
+      const shot = NodePath.join(outDir, `${name}-${scheme}.png`);
+      await page.screenshot({ path: shot });
+      inboxShots.push(shot);
+    }
+    await page.emulateMedia({ colorScheme: null });
+  };
+  const dnsRow = page.getByRole("option", { name: /Point the test site at the new host/ });
+  const nextAction = await dnsRow.getByTestId("next-action").innerText();
+  if (!nextAction.startsWith("Next action") || !nextAction.includes("192.0.2.10"))
+    throw new Error(`Next action line: ${nextAction}`);
+  await shoot("work-inbox-rows");
+  await dnsRow.click();
+  const detail = page.getByTestId("work-detail");
+  const dnsCard = detail.getByRole("region", { name: /Point the test site/ });
+  await dnsCard.getByRole("button", { name: "Done" }).waitFor({ timeout: 30_000 });
+  await detail.getByText("Sign in to the registrar").waitFor({ timeout: 30_000 });
+  await shoot("work-inbox-card-steps");
+  await page.keyboard.press("Escape");
+  await page.getByRole("option", { name: /Approve the test poster/ }).click();
+  await detail.getByRole("img", { name: "Poster" }).waitFor({ timeout: 30_000 });
+  await shoot("work-inbox-card-image");
+  await page.keyboard.press("Escape");
+  await dnsRow.click();
+  await dnsCard.getByRole("button", { name: "Done" }).click({ timeout: 30_000 });
+  await detail.getByText("Answered: Done").waitFor({ timeout: 30_000 });
+  await shoot("work-inbox-answered");
+  await waitFor(
+    async () =>
+      NodeChildProcess.execFileSync(
+        NodePath.join(repoRoot, "bin/t3-items"),
+        ["list", "--all", "--db", NodePath.join(serverHome, "userdata/personal-work-items.sqlite")],
+        { env: baseEnv, encoding: "utf8" },
+      ).match(/"title": "Point the test site at the new host",\s+"status": "done"/u)
+        ? true
+        : undefined,
+    "the answered TEST item to close",
+    30_000,
+  );
 
   // agentSoul: make the thread an agent, point it at the soul, run a turn, and read the dialog.
   await page.goto("t3code-dev://app/#/");
@@ -685,6 +780,9 @@ child.on("exit", (code) => process.exit(code ?? 0));
   console.log("Watch: kept by the server across a reload");
   console.log(
     `Work page: ${workRowCount} items across threads; search, row details, strip filter and Cmd+K found "${lookupTitle}" (${workShots.join(", ")})`,
+  );
+  console.log(
+    `Work inbox: kinds counted, next action shown, card answered beside the list with its markdown steps and image; the TEST item closed (${inboxShots.length} screenshots)`,
   );
   console.log(`Settings › Personal: ${defaultTools} default tools listed`);
   console.log(
