@@ -332,6 +332,10 @@
       "types": "./src/personal/messageSearchRecency.ts",
       "import": "./src/personal/messageSearchRecency.ts"
     },
+    "./personal/agentRows": {
+      "types": "./src/personal/agentRows.ts",
+      "import": "./src/personal/agentRows.ts"
+    },
     "./threadPullRequests": {
       "types": "./src/threadPullRequests.ts",
       "import": "./src/threadPullRequests.ts"

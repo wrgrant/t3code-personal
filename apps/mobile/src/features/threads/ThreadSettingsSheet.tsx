@@ -111,6 +111,7 @@ import {
 import { useSearchToolbarInset } from "../../components/ui/useBarInset";
 import type { AppBarSearch } from "../../components/ui/AppBar";
 import { ModelRow, ChoiceRow } from "./ThreadSettingsRows";
+import { QUICK_MODEL_PICKER, quickModelsScreen } from "../../personal/modelPicker";
 import {
   compatibleRuntimeModeForChoices,
   runtimeModeChoicesForBoth,
@@ -1414,6 +1415,7 @@ function ThreadSettingsChoiceContent(props: {
 }
 
 type ThreadSettingsPickerStackParams = {
+  PersonalQuickModels: undefined;
   ThreadSettingsModels: undefined;
   ThreadSettingsChoice: ThreadSettingsSubmenuPage & { readonly title: string };
 };
@@ -1568,9 +1570,10 @@ function ThreadSettingsPickerNavigator(props: ThreadSettingsPickerPresentation) 
   return (
     <ThreadSettingsPickerPresentationContext.Provider value={presentation}>
       <ThreadSettingsPickerStack.Navigator
-        initialRouteName="ThreadSettingsModels"
+        initialRouteName={QUICK_MODEL_PICKER ? "PersonalQuickModels" : "ThreadSettingsModels"}
         screenOptions={screenOptions}
       >
+        {quickModelsScreen(ThreadSettingsPickerStack, ThreadSettingsSessionContext, props.onClose)}
         <ThreadSettingsPickerStack.Screen
           name="ThreadSettingsModels"
           component={ThreadSettingsModelsScreen}
