@@ -1,5 +1,4 @@
 import type { TimelineEntry } from "~/session-logic";
-import type { WorkItem } from "../workItems/workItemsClient";
 
 /** Inner circle: the agents William talks with. Area: an area-of-focus agent that wakes on items. */
 export type AgentRole = "inner" | "area";
@@ -46,11 +45,6 @@ export function sectionAttention(
   if (agents.some((agent) => agent.unread && !agent.working)) return "unread";
   if (agents.some((agent) => agent.working)) return "working";
   return null;
-}
-
-/** How many of the agent's open items wait on William, queued for his decision window. */
-export function waitingOnWilliamCount(items: ReadonlyArray<Pick<WorkItem, "status">>): number {
-  return items.filter((item) => item.status === "waiting on William").length;
 }
 
 const DAY_MS = 86_400_000;
@@ -154,8 +148,6 @@ export interface AgentRowInput {
   readonly nextWake: AgentWake | null;
   readonly overdueWake: AgentWake | null;
   readonly lastRunAt: Date | null;
-  /** Items waiting on William that are not cards yet. */
-  readonly queued: number;
   readonly now: Date;
   /** The experimental always-show variant. */
   readonly showWakeTimes: boolean;
@@ -217,11 +209,6 @@ export function agentRowDetail(input: AgentRowInput): string[] {
   lines.push(
     input.lastRunAt === null ? "Not run yet" : `Last ran ${formatAgo(input.lastRunAt, input.now)}`,
   );
-  if (input.queued > 0) {
-    lines.push(
-      `${input.queued} ${input.queued === 1 ? "item" : "items"} queued for your decision window`,
-    );
-  }
   return lines;
 }
 

@@ -319,7 +319,7 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
 
   | State      | How it gets there                                                                                                                      | What the thread and agent see                                                                                                       |
   | ---------- | -------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-  | open       | `t3_request_decision`; asking again at the same revision amends it in place                                                            | The card above the composer, the phone's "waiting for input". An amendment changes the text and does not notify again               |
+  | open       | `t3_request_decision`; asking again at the same revision amends it in place                                                            | The card above the composer and on the Work page, with no signal anywhere else (below). An amendment changes the text               |
   | answered   | William answers                                                                                                                        | The queued follow-up `Work-item decision for <item id>, revision N.`; a changed item adds the stale-answer sentence                 |
   | dismissed  | William dismisses it                                                                                                                   | Nothing; asking again reopens it                                                                                                    |
   | withdrawn  | `t3_withdraw_decision`, `bin/t3-items withdraw`, or the item moving to done or dropped by any writer (reason `item closed (<status>)`) | One quiet row, `Withdrawn: <reason>` (or `Card withdrawn`); nothing goes to the agent; the item's status stays                      |
@@ -372,11 +372,19 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
     bare not-pending refusal (`Personal.respond`), shape a decision answer into a queued follow-up
     and queue its close effect (`Personal.answer`), revalidate a
     queued work-item wake at dispatch and when its run starts (`orStaleWake`, `orCurrentWake`,
-    `isStaleWake`, `refreshWake`), and let those commands commit no events (`allowsNoEvents`).
+    `isStaleWake`, `refreshWake`), let those commands commit no events (`allowsNoEvents`), and
+    keep work-item cards open when William settles their thread (`cancelledBySettle`), so an
+    answer from the Work page still wakes a settled owner.
   - `ProviderTurnStartService.ts` wraps the turn text in `WorkItems.withTurnContext` (the
     state-of-play block) and prefixes a decision answer with `Work-item decision for <item id>,
     revision N.`: the provider's text is built only there.
   - `ThreadManagementService.ts` carries a wake's notification onto the stored message.
+  - `ProjectionStore.ts` leaves work-item cards (`decision:` request ids) out of the thread
+    shell's pending request, in its SQL and its projection path. The shell drives the sidebar's
+    needs-input dot, desktop notifications, the Agents shelf and the phone relay's push, so one
+    filter at the source keeps the inbox silent and pull-only: William sees a card in its thread or
+    on the Work page, when he looks. Ordinary questions keep their signals. Settlement still
+    counts every pending request in its own SQL, so a thread with an open card doesn't settle.
   - `EffectOutbox.ts` and `EffectWorker.ts` add a `decision.close` effect (schema in
     `schemas.ts`, runner in `decisionEffect.ts`), so closing the item revision commits with the
     answer through upstream's durable outbox instead of a fork-side write a restart could lose.
@@ -388,7 +396,7 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
   copy's stripping, and `DecisionCardView.browser.test.tsx` the card's failure state and each
   attachment kind.
 
-Files: `apps/server/src/personal/workItems/`, `apps/web/src/personal/workItems/`, `bin/t3-items`, `apps/server/src/server.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/mcp/toolkits/thread/handlers.ts`, `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`, `apps/server/src/orchestration-v2/Orchestrator.ts`, `apps/server/src/orchestration-v2/ThreadManagementService.ts`, `apps/server/src/orchestration-v2/EffectOutbox.ts`, `apps/server/src/orchestration-v2/EffectWorker.ts`, `packages/contracts/src/orchestrationV2.ts`, `apps/web/src/components/ChatView.tsx`, `apps/web/src/components/chat/usePendingThreadRequests.ts`
+Files: `apps/server/src/personal/workItems/`, `apps/web/src/personal/workItems/`, `bin/t3-items`, `apps/server/src/server.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/mcp/toolkits/thread/handlers.ts`, `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`, `apps/server/src/orchestration-v2/Orchestrator.ts`, `apps/server/src/orchestration-v2/ThreadManagementService.ts`, `apps/server/src/orchestration-v2/EffectOutbox.ts`, `apps/server/src/orchestration-v2/EffectWorker.ts`, `apps/server/src/orchestration-v2/ProjectionStore.ts`, `packages/contracts/src/orchestrationV2.ts`, `apps/web/src/components/ChatView.tsx`, `apps/web/src/components/chat/usePendingThreadRequests.ts`
 
 ### `workPage`
 

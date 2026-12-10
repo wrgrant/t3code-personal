@@ -10,15 +10,8 @@ import {
   sectionAttention,
   sortAgents,
   splitAgentSections,
-  waitingOnWilliamCount,
   windowCheckIn,
 } from "./agentShelf.logic";
-
-const item = (status: string, wakeAt?: string) =>
-  ({ status, ...(wakeAt === undefined ? {} : { wakeAt }) }) as {
-    status: "worker on it" | "waiting on William" | "blocked" | "done" | "dropped";
-    wakeAt?: string;
-  };
 
 describe("agent shelf order", () => {
   it("lists the inner circle first, then area agents, each alphabetical", () => {
@@ -88,19 +81,6 @@ describe("collapsed section attention", () => {
   });
 });
 
-describe("waiting count", () => {
-  it("counts only open items waiting on William", () => {
-    expect(
-      waitingOnWilliamCount([
-        item("waiting on William"),
-        item("waiting on William"),
-        item("blocked"),
-        item("done"),
-      ]),
-    ).toBe(2);
-  });
-});
-
 describe("wake label", () => {
   const options = { locale: "en-US", timeZone: "America/Los_Angeles", hour12: false } as const;
   // Monday Dec 7 2026, 10:00 in Los Angeles.
@@ -142,7 +122,6 @@ describe("agent row", () => {
     nextWake: null,
     overdueWake: null,
     lastRunAt: null,
-    queued: 0,
     now,
     showWakeTimes: false,
     format,
@@ -200,25 +179,19 @@ describe("agent row", () => {
     expect(agentRowNote(row(show))).toBeNull();
   });
 
-  it("puts the next wake and its source, a missed wake, the last run and the queue on hover", () => {
+  it("puts the next wake and its source, a missed wake and the last run on hover", () => {
     expect(
       agentRowDetail(
         row({
           nextWake: wake(min(10), "ea-jobs", "heartbeat"),
           lastRunAt: min(-12),
-          queued: 9,
         }),
       ),
-    ).toEqual([
-      "Next wake 10:10am · ea-jobs: heartbeat",
-      "Last ran 12m ago",
-      "9 items queued for your decision window",
-    ]);
-    expect(agentRowDetail(row({ overdueWake: wake(min(-45)), queued: 1 }))).toEqual([
+    ).toEqual(["Next wake 10:10am · ea-jobs: heartbeat", "Last ran 12m ago"]);
+    expect(agentRowDetail(row({ overdueWake: wake(min(-45)) }))).toEqual([
       "No wake scheduled",
       "Missed ea-jobs wake at 9:15am",
       "Not run yet",
-      "1 item queued for your decision window",
     ]);
   });
 

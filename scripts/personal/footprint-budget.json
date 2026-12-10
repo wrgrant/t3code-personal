@@ -115,15 +115,20 @@
       "feature": "workItems",
       "why": "Closing a decision's item revision must commit with the answer, so the fork's decision.close request joins upstream's durable effect union (and its replay-safe list) instead of a fork-side write a restart could lose."
     },
+    "apps/server/src/orchestration-v2/ProjectionStore.ts": {
+      "lines": 5,
+      "feature": "workItems",
+      "why": "The thread shell's pending request (which drives the sidebar dot, desktop notifications and the phone relay) is chosen only here, in its SQL and its projection path, so a work-item card is left out at the source and waits silently on the Work page."
+    },
     "apps/server/src/orchestration-v2/EffectWorker.ts": {
       "lines": 3,
       "feature": "workItems",
       "why": "The worker runs outbox effects; the decision.close case is one line that delegates to the fork's decisionEffect."
     },
     "apps/server/src/orchestration-v2/Orchestrator.ts": {
-      "lines": 17,
+      "lines": 20,
       "feature": "workItems",
-      "why": "Runtime requests, queued runs and their commit under the thread lock belong to the orchestrator and have no seam, so one-line hooks plan the fork's extension.dispatch command, refuse a late answer to a withdrawn decision card with its reason before upstream's not-pending check, shape a decision answer, revalidate a queued work-item wake and allow those commands to commit no events; the logic is in personal/workItems/orchestratorHooks.ts."
+      "why": "Runtime requests, queued runs and their commit under the thread lock belong to the orchestrator and have no seam, so one-line hooks plan the fork's extension.dispatch command, refuse a late answer to a withdrawn decision card with its reason before upstream's not-pending check, shape a decision answer, revalidate a queued work-item wake, allow those commands to commit no events, and keep work-item cards open when the thread is settled; the logic is in personal/workItems/orchestratorHooks.ts."
     },
     "apps/server/src/orchestration-v2/ProviderTurnStartService.ts": {
       "lines": 14,

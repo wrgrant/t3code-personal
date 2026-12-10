@@ -46,6 +46,7 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
+import { resolveAgentAwarenessRelayActiveThreadIds } from "../../relay/AgentAwarenessRelay.ts";
 import * as ProjectSetupScriptRunner from "../../project/ProjectSetupScriptRunner.ts";
 import * as ModelManifest from "../../provider/ModelManifest.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
@@ -258,17 +259,29 @@ it.effect(
           const request = pending.runtimeRequests[0]!;
           assert.equal(request.id, `decision:${item.id}:${item.revision}`);
           assert.equal(request.status, "pending");
+          // The inbox is silent: the shell that drives the sidebar dot, desktop notifications and
+          // the phone relay's push shows no pending request, from its SQL or its projection.
           const shell = yield* orchestrator.getThreadShell(threadId);
           assert.isNotNull(shell);
-          assert.equal(shell?.pendingRuntimeRequest?.id, request.id);
-          assert.equal(shell?.pendingRuntimeRequest?.blocking, false);
-          assert.equal(
+          assert.isNull(shell?.pendingRuntimeRequest ?? null);
+          assert.isNull(ProjectionStore.threadShellFromProjection(pending).pendingRuntimeRequest);
+          assert.notEqual(
             projectThreadAwarenessV2({
               thread: shell!,
               project: { title: "Maple Workshop" },
               environmentId: EnvironmentId.make("maple"),
             })?.phase,
             "waiting_for_input",
+          );
+          // The phone relay publishes nothing for the thread, so no push reaches the phone.
+          assert.deepEqual(
+            resolveAgentAwarenessRelayActiveThreadIds({
+              environmentId: EnvironmentId.make("maple"),
+              startedAt: 0,
+              projects: [{ id: shell!.projectId, title: "Maple Workshop" }],
+              threads: [shell!],
+            }),
+            [],
           );
 
           yield* orchestrator.dispatch(heartbeatMessage("before-restart"));
@@ -578,6 +591,67 @@ it.effect("a card on an item files it as waiting on William, in one call", () =>
   );
 });
 
+it.effect("a Later answer keeps the item open and waiting, with a time to ask again", () => {
+  const threadId = ThreadId.make("cedar-later");
+  return withThread(threadId, (store) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const item = store.add({ ownerThreadId: threadId, requester: "william", title: "DNS" }, 1);
+      yield* orchestrator.dispatch(
+        openCard(threadId, item.ref, "later", "Add the A record", undefined, { needs: "input" }),
+      );
+      const asked = store.get(item.id)!;
+      const requestId = `decision:${item.id}:${asked.revision}`;
+      yield* orchestrator.dispatch(answerCard(threadId, requestId, "later", "Later"));
+      yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+      const after = store.get(item.id)!;
+      assert.equal(after.status, WAITING);
+      assert.equal(after.needs, "input");
+      assert.isNotNull(after.wakeAt);
+      assert.isAbove(after.wakeAt!, 0);
+      assert.equal(store.card(requestId)?.state, "answered");
+      // The agent hears the answer and when it will be asked to come back.
+      const reply = (yield* orchestrator.getThreadProjection(threadId)).messages.find(
+        (message) => message.id === `async-answer:${requestId}`,
+      );
+      assert.include(reply?.text ?? "", "Later");
+      assert.include(reply?.text ?? "", "stays open");
+    }),
+  );
+});
+
+it.effect("an answer wakes a settled owner thread with a durable follow-up", () => {
+  const threadId = ThreadId.make("cedar-settled");
+  return withThread(threadId, (store) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const item = store.add({ ownerThreadId: threadId, requester: "william", title: "Gate" }, 1);
+      yield* orchestrator.dispatch(
+        openCard(threadId, item.ref, "settled", "Merge it?", undefined, { needs: "go" }),
+      );
+      // William settles the owner thread; the card stays open on the Work page.
+      yield* orchestrator.dispatch({
+        type: "thread.settle",
+        commandId: CommandId.make("settle-owner"),
+        threadId,
+      });
+      assert.equal(
+        (yield* orchestrator.getThreadProjection(threadId)).thread.settledOverride,
+        "settled",
+      );
+      const requestId = `decision:${item.id}:${store.get(item.id)!.revision}`;
+      yield* orchestrator.dispatch(answerCard(threadId, requestId, "settled", "Merge"));
+      // The answer and its follow-up commit together, so a reconnect or restart can't lose the wake.
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      const reply = after.messages.find((message) => message.id === `async-answer:${requestId}`);
+      assert.isDefined(reply);
+      assert.equal(after.runs.find((run) => run.id === reply!.runId)?.status, "starting");
+      yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+      assert.equal(store.get(item.id)?.status, "done");
+    }),
+  );
+});
+
 it.effect("keeps one open card when a request races an item change", () => {
   const threadId = ThreadId.make("cedar-race");
   return withThread(threadId, (store) =>
@@ -698,7 +772,6 @@ it.effect(
         assert.lengthOf(yield* pendingCards(threadId), 0);
         const shell = yield* orchestrator.getThreadShell(threadId);
         assert.isNull(shell?.pendingRuntimeRequest ?? null);
-        // The phone's "waiting for input" clears with it.
         assert.notEqual(
           projectThreadAwarenessV2({
             thread: shell!,

@@ -33,8 +33,8 @@ import { useUiStateStore } from "~/uiStateStore";
 import { resolveHour12 } from "~/timestampFormat";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { QuietRowTrailing, ThreadWorkingDot } from "../sidebar/QuietRow";
-import { fetchWorkItemsWithWakes, type WorkItem } from "../workItems/workItemsClient";
-import { setThreadWorkItems, useWorkItemsDataStore } from "../workItems/workItemsStore";
+import { fetchWorkItemsWithWakes } from "../workItems/workItemsClient";
+import { setThreadWorkItems } from "../workItems/workItemsStore";
 import { useAgentRolesStore, useAgentSoul } from "./agentRolesStore";
 import {
   type AgentAttention,
@@ -45,7 +45,6 @@ import {
   agentRowNote,
   sectionAttention,
   splitAgentSections,
-  waitingOnWilliamCount,
 } from "./agentShelf.logic";
 import { setAgentWakes, useAgentWakesStore, useShowAgentWakeTimes } from "./agentWakesStore";
 
@@ -54,7 +53,6 @@ const EXPANDED_KEY = "t3-personal:agents-shelf-expanded";
 const AREA_EXPANDED_KEY = "t3-personal:area-agents-expanded";
 // Wakes are minutes apart and the detail is on hover, so the shelf reads items slowly.
 const ITEMS_POLL_MS = 30_000;
-const NO_ITEMS: ReadonlyArray<WorkItem> = [];
 
 type ThreadContextMenuHandler = (
   threadRef: ScopedThreadRef,
@@ -190,7 +188,6 @@ function AgentRow(props: {
   const nowMinute = useNowMinute();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[key]);
-  const items = useWorkItemsDataStore((state) => state.byThread[thread.id] ?? NO_ITEMS);
   const { working, needsInput, unread } = agentAttention(thread, localLastVisitedAt);
   const asleep = !working && !unread && !needsInput && !props.active;
   const wakes = useAgentWakesStore((state) => state.byThread[thread.id]);
@@ -200,7 +197,6 @@ function AgentRow(props: {
     nextWake: wakes?.nextWake ?? null,
     overdueWake: wakes?.overdueWake ?? null,
     lastRunAt: lastRun === null ? null : new Date(lastRun),
-    queued: waitingOnWilliamCount(items),
     now: new Date(`${nowMinute}:00.000Z`),
     showWakeTimes,
     format: { hour12: resolveHour12(timestampFormat) },

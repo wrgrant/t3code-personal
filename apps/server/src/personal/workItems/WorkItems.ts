@@ -475,6 +475,15 @@ export const findDecisionItem = Effect.fn("WorkItems.findDecisionItem")(function
   return item?.ownerThreadId === threadId ? item : undefined;
 });
 
+/** A Later answer: the item stays waiting and wakes its owner to ask again (`Rules.deferAsk`). */
+export const deferAsk = Effect.fn("WorkItems.deferAsk")(function* (
+  threadId: string,
+  itemId: string,
+) {
+  const store = yield* requireStore;
+  return Rules.deferAsk(store, threadId, itemId, yield* Clock.currentTimeMillis);
+});
+
 export const closeDecision = Effect.fn("WorkItems.closeDecision")(function* (
   threadId: string,
   decision: WorkItemDecisionRef,

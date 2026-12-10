@@ -254,6 +254,32 @@ export const askOnItem = (
     return { ok: true, value: applyPatch(store, item, { status: WAITING, needs, due }, now) };
   });
 
+/** An answer that puts the ask off ("Later", "Not now", "Snooze"…): it never closes the item. */
+export const isLaterAnswer = (text: string) =>
+  /^(?:later|snooze|not now|not yet|remind me later|ask (?:me )?(?:again )?later)\b/iu.test(
+    text.trim(),
+  );
+
+/** When a put-off ask comes back: 9:00 the next morning, the server's local time. */
+export const laterRevisitAt = (now: number) => {
+  const next = new Date(now);
+  next.setDate(next.getDate() + 1);
+  next.setHours(9, 0, 0, 0);
+  return next.getTime();
+};
+
+/**
+ * William put the ask off: the item stays open and waiting, and its owner wakes at the revisit time
+ * to ask again. Returns that time.
+ */
+export const deferAsk = (store: WorkItemStore, threadId: string, itemId: string, now: number) =>
+  store.transaction(() => {
+    const item = decisionItem(store, threadId, itemId);
+    const at = laterRevisitAt(now);
+    if (item !== undefined) applyPatch(store, item, { wakeAt: at }, now);
+    return at;
+  });
+
 export const closeDecision = (
   store: WorkItemStore,
   threadId: string,

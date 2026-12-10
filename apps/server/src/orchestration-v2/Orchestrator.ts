@@ -5104,7 +5104,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
 
-      for (const request of pendingRequests) {
+      // why: a work-item card outlives settling; William answers it from the Work page.
+      for (const request of pendingRequests.filter(Personal.cancelledBySettle)) {
         yield* dispatchRuntimeRequestRespond(
           {
             type: "runtime-request.respond",
