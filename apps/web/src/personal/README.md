@@ -246,6 +246,28 @@ runtime.
 
 Files: `apps/mobile/src/personal/modelPicker/`, `apps/mobile/src/features/threads/ThreadSettingsSheet.tsx`
 
+### `mobileDecisionCard`
+
+The phone matches desktop when an agent puts a work-item decision card on a thread: the card sits
+above the composer (question, options, a one-line answer, dismiss) and the composer stays free, so
+William can send ordinary messages and leave the decision open. The card answers and dismisses
+through the thread's own runtime-request commands. A message sent meanwhile neither answers nor
+dismisses it, since a decision card is a message-mode question that doesn't block the thread.
+An agent's own ask-user question still takes the composer over for its answer, on the phone and on
+desktop, and approvals still gate the turn.
+
+- **Hooks:** `state/use-selected-thread-requests.ts` passes the thread's pending questions through
+  `withoutDecisionCards` before it picks the one that owns the composer, as the web's
+  `usePendingThreadRequests.ts` does; `features/threads/ThreadDetailScreen.tsx` renders
+  `<DecisionCard />` beside the child-approval cards.
+- **Why there:** the phone picks the composer-owning question in that hook and nowhere else, and
+  the panels above the composer are inline JSX in the screen.
+- **Shared rule:** `packages/shared/src/personal/decisionCards.ts` (`isDecisionCard`,
+  `withoutDecisionCards`), which the web's `personal/workItems/decisionCards.ts` re-exports. The
+  phone card shows the question text whole; the desktop's attachment preview is not on the phone.
+
+Files: `apps/mobile/src/personal/decisionCard/`, `packages/shared/src/personal/`, `packages/shared/package.json`, `apps/mobile/src/state/use-selected-thread-requests.ts`, `apps/mobile/src/features/threads/ThreadDetailScreen.tsx`
+
 ### `agentSoul`
 
 Each standing agent can run on a `SOUL.md` in the vault (`agents/<slug>/SOUL.md`): its name, job,
