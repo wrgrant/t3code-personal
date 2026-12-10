@@ -10,6 +10,11 @@
     "apps/server/src/persistence/**"
   ],
   "files": {
+    "README.md": {
+      "lines": 4,
+      "feature": "maintenance",
+      "why": "Upstream's trademark policy requires a public fork to say plainly that it is unofficial, and the README is the first thing a visitor reads."
+    },
     "apps/web/src/components/settings/SettingsScopeSentence.tsx": {
       "lines": 1,
       "feature": "personalSettings",

@@ -1,3 +1,6 @@
+> [!IMPORTANT]
+> **T3 Personal** is an unofficial personal fork of [T3 Code](https://github.com/pingdotgg/t3code). It is not affiliated with or endorsed by T3 Tools, Inc. It adds a calmer sidebar, GTD-style work items, and agent workflows on top of upstream; see [the fork's engineering doc](apps/web/src/personal/README.md) for every feature. It is shared freely and non-commercially to get the ideas out, so take any you like. Everything below this note is upstream's README.
+
 <p align="center">
   <a href="https://t3.codes">
     <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />
