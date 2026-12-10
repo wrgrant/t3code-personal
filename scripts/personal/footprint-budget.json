@@ -250,7 +250,7 @@
       "why": "Adds a persistent shelf marker so the Pinned and Active dividers stay visible outside a drag."
     },
     "apps/web/src/components/sidebar/SidebarThreadHeader.tsx": {
-      "lines": 7,
+      "lines": 10,
       "feature": "sidebar",
       "why": "QUIET_SIDEBAR guards tighten the thread search header where it is styled."
     },
