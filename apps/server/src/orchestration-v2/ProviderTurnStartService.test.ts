@@ -80,6 +80,7 @@ import * as RunExecutionService from "./RunExecutionService.ts";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
+import * as MemoryRecallTestkit from "../personal/memoryRecall/MemoryRecall.testkit.ts";
 
 const isDomainEvent = Schema.is(OrchestrationV2DomainEvent);
 
@@ -2902,5 +2903,22 @@ effectIt.effect.each([
     expect(harness.tryHandlePromptCommand).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ sentByPerson: false }),
     );
+  }),
+);
+
+// Fork (personal/memoryRecall): the recall block rides in the turn text every driver gets.
+effectIt.effect("adds first-message memory recall to the turn text for Codex and ACP", () =>
+  Effect.gen(function* () {
+    for (const driver of [{}, { nativeGoals: false, goalDriver: "antigravity" as const }]) {
+      const harness = makeLocalCommandHarness({
+        text: "Combine the call audio and video",
+        sideChat: { contextRun: "delivered" },
+        ...driver,
+      });
+      yield* MemoryRecallTestkit.withRecall(harness.start);
+      const text = harness.startTurn.mock.calls[0]?.[0].message.text ?? "";
+      expect(text).toMatch(/^Combine the call audio and video\n\n<recalled_context>/);
+      expect(text).toContain(MemoryRecallTestkit.RECALLED_PATH);
+    }
   }),
 );

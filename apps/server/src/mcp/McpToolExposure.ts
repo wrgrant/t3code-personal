@@ -13,6 +13,7 @@ const DIRECT_TOOLS: ReadonlySet<string> = new Set([
   TOOL_SEARCH,
   // Fork (personal/threadTools): its listed description says which servers are off.
   "thread_tools",
+  "vault_search",
 ]);
 
 const PROXY_DIRECT_TOOLS: ReadonlySet<string> = new Set([...DIRECT_TOOLS, TOOL_CALL]);

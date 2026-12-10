@@ -126,6 +126,7 @@ import * as MessageHandlers from "./toolkits/message/handlers.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
 import * as WorkItemsHandlers from "../personal/workItems/handlers.ts";
 import { WorkItemsToolkit } from "../personal/workItems/tools.ts";
+import * as VaultSearchTool from "../personal/memoryRecall/vaultSearchTool.ts";
 import { MCP_HTTP_PATH } from "../httpCors.ts";
 import { requestUrl } from "../requestUrl.ts";
 import { routineSpan } from "@t3tools/shared/observability";
@@ -1980,5 +1981,6 @@ export const layer = layerMcpTransport(
     layerMilestoneEvents,
     // Fork-only, outside layerTools so upstream's agent-context budget still measures upstream.
     toolkitRegistration(WorkItemsToolkit, WorkItemsHandlers.layer),
+    toolkitRegistration(VaultSearchTool.VaultSearchToolkit, VaultSearchTool.handlers),
   ).pipe(Layer.provide([ToolFailures.layer, HtmlRender.layer])),
 );

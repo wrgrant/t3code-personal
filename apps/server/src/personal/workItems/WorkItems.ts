@@ -22,6 +22,7 @@ import { forkParked } from "../../serverActivation.ts";
 import { applyItemSignal, eventReason, itemEventOf, itemSignalOf } from "./eventRules.ts";
 import { formatTurnBlock, formatWakeDigest, formatWakeLine } from "./format.ts";
 import * as NextWake from "./nextWake.ts";
+import * as ItemMatch from "./itemMatch.ts";
 import * as Rules from "./rules.ts";
 import * as ThreadIds from "./threadIds.ts";
 import {
@@ -327,6 +328,20 @@ export const updateItem = Effect.fn("WorkItems.updateItem")(function* (
 
 export const listItems = (ownerThreadId: string, includeClosed: boolean) =>
   Effect.map(requireStore, (store) => store.list(ownerThreadId, { includeClosed }));
+
+/** Every thread's open items that share words with `query`, best first (`item_list` `query`). */
+export const searchOpenItems = (query: string) =>
+  Effect.map(requireStore, (store) => ItemMatch.searchItems(store.listAll(), query));
+
+/** Other threads' open items a message is about, for first-message recall; none without a store. */
+export const openItemsAbout = (message: string, excludeThreadId: string, limit: number) =>
+  current === undefined
+    ? []
+    : ItemMatch.itemsAbout(
+        current.listAll().filter((item) => item.ownerThreadId !== excludeThreadId),
+        message,
+        limit,
+      );
 
 /** `listItems` for a thread named in any id form. */
 export const listItemsFor = Effect.fn("WorkItems.listItemsFor")(function* (

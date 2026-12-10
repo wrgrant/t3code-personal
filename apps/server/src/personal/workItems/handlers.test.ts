@@ -104,3 +104,70 @@ it.effect("item_add, item_update and item_list act on the calling thread by defa
     );
   }),
 );
+
+it.effect("item_list with query searches every thread's open items and links each owner", () =>
+  Effect.gen(function* () {
+    WorkItems.setStoreForTests(new WorkItemStore(":memory:"));
+    const dependencies = Layer.mergeAll(
+      Layer.succeed(McpInvocationContext.McpInvocationContext, {
+        environmentId: EnvironmentId.make("environment:items"),
+        requestNamespace: "provider:items",
+        thread: {
+          threadId,
+          providerSessionId: "provider:items",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration" as const]),
+        issuedAt: 0,
+      }),
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        getThreadShell: (id) =>
+          Effect.succeed({
+            ...liveThreadShell(id, {}),
+            title: id === "thread:personal" ? "T3 Personalization" : "Other",
+          }),
+      }),
+    );
+    yield* Effect.gen(function* () {
+      yield* WorkItems.addItem("william", {
+        title: "MCP servers",
+        ownerThreadId: "thread:personal",
+        note: "Which servers each provider loads",
+      });
+      yield* WorkItems.addItem("william", { title: "Gift budget", ownerThreadId: "thread:home" });
+      const done = yield* WorkItems.addItem("william", {
+        title: "Old MCP cleanup",
+        ownerThreadId: "thread:personal",
+      });
+      yield* WorkItems.updateItem(undefined, done.id, { status: "done" });
+      const toolkit = yield* WorkItemsToolkit;
+      const list = (query: string) =>
+        toolkit.handle("item_list", { query }).pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map((parts) => parts.at(-1)?.result),
+        );
+      expect(yield* list("mcp servers")).toMatchObject({
+        items: [
+          {
+            ref: "W1",
+            title: "MCP servers",
+            status: "worker on it",
+            ownerThreadId: "thread:personal",
+            ownerThreadLink:
+              "[T3 Personalization](t3-thread://v2/environment:items/thread:personal)",
+          },
+        ],
+      });
+      expect(yield* list("calendar")).toEqual({ items: [] });
+    }).pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(WorkItemsHandlers.layer).pipe(
+          Layer.provideMerge(dependencies),
+        ),
+      ),
+      Effect.ensuring(Effect.sync(() => WorkItems.setStoreForTests(undefined))),
+    );
+  }),
+);

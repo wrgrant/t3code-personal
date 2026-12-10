@@ -526,11 +526,65 @@ its id. Code outside T3 uses `bin/t3-tools`: `overrides --set email --on slack` 
 
 Files: `apps/server/src/personal/threadTools/`, `apps/web/src/personal/threadTools/`, `bin/t3-tools`, `apps/web/src/components/chat/ComposerControlsBar.tsx`, `apps/web/src/components/CommandPalette.tsx`, `apps/server/src/server.ts`, `apps/server/src/mcp/resolveAgentTools.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/mcp/McpToolExposure.ts`, `apps/server/src/scheduledTasks/ScheduledTaskService.ts`, `apps/server/src/provider/agentContextBudget.json`, `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts`, `packages/provider-core/src/server/mcpSession.ts`
 
+### `memoryRecall`
+
+A new thread's first message carries what the vault's startup search would have found: the vault
+notes, T3 threads and other threads' open work items it is about, after the user's words in one
+`<recalled_context>` block marked as background data. Later turns add nothing. Agents search
+mid-thread with the `vault_search` tool, and find other threads' open items with `item_list`'s
+`query`. Off by default; Settings › Personal › Memory recall holds the switch and the two lifts.
+
+- **What qualifies:** one vault-search query per paragraph of the message (short paragraphs join
+  the next; at most four, keeping the last). A hit counts by its lift, how far its cosine beats
+  the median of the same query's matches: memory notes against the `memory/` folder's matches
+  (0.08, at most three), other notes against the whole vault's (same lift, four notes in all),
+  threads from the last 30 days against the thread search's (0.095, at most three, never the
+  thread itself or a subagent). `memory/MEMORY.md` and `memory/dreaming/**` are never recalled or
+  returned. Open items match by keywords (`workItems/itemMatch.ts`): the message uses at least two
+  of an item's title words and 60% of them; at most three, other threads only, closed ones never.
+- **Failure:** vault-search is `http://127.0.0.1:8096` (`T3_PERSONAL_VAULT_SEARCH_URL` overrides
+  it). Down, or slower than 500 ms, the turn goes out without notes or threads and never waits.
+- **What the agent sees:** each note's description (else its filename), full path and up to
+  1,200 characters of the matching chunk; each thread's title, `t3-thread://` link and last
+  update; each item as `W28 · MCP servers · waiting on William · owned by [thread](link)`.
+- **What William sees:** under the first message, one quiet line, "Recalled 2 notes, 1 thread",
+  that opens to the notes (each opens in the side panel), threads and items (each opens its
+  thread). `RecalledContextLine` reads `/api/personal/memory-recall/thread?threadId=` and asks
+  again a few times while a just-sent message's recall lands.
+- **Per provider:** the block is part of the turn text, so Claude, Codex, Grok (Cursor), Gemini
+  and Antigravity (ACP) and Pi all get it. `vault_search` (569 bytes) loads up front for Claude
+  (`alwaysLoad`), on Codex's direct registration (`CODEX_DIRECT_ONLY_T3_TOOLS`), in a deferring
+  ACP session's core list (`McpToolExposure`), and eagerly for Pi's OpenAI-compatible models. Qwen
+  Local's slim set is the `--tools` allowlist in its local launcher (`pi-qwen`), which lists
+  `mcp__t3-code__vault_search`.
+- **Hooks:** server: `server.ts` adds `PersonalMemoryRecall.layer` (store
+  `<stateDir>/personal/memory-recall.sqlite`: the switch, the lifts, and what each first message
+  got; routes GET/POST `/api/personal/memory-recall` and GET `…/thread`; drops a thread's rows on
+  `thread.deleted`). The turn hook is `WorkItems.withTurnContext` (`orchestratorHooks.ts`), which
+  now runs recall before the state-of-play block; `ProviderTurnStartService.ts` passes it the
+  provider message. `McpHttpServer.ts` registers `VaultSearchToolkit` beside `WorkItemsToolkit`.
+  Web: `TimelineUserMessageRow.tsx` mounts `RecalledContextLine`; `PersonalSettingsPanel` renders
+  `MemoryRecallSection`.
+- **Why there:** the turn hook is the one place every provider's text is built; the user row has
+  no slot under it.
+- **Core edits:** `ProviderTurnStartService.ts` passes the message to the existing hook (one line);
+  `provider-core` `mcpSession.ts` adds `vault_search` to `CODEX_DIRECT_ONLY_T3_TOOLS`, the only
+  way to list a T3 tool directly to Codex (`CodexAdapterV2.test.ts` spells the list out).
+  `ProviderTurnStartService.test.ts` adds one test with its harness, for a Codex and an
+  Antigravity driver.
+- **Tests:** `memoryRecall/recall.test.ts` (paragraph queries, lift, caps, exclusions, the block),
+  `MemoryRecall.test.ts` (a fake daemon on a real socket: first message only, retries, off, down,
+  slow), `vaultSearchTool.test.ts` (hits from the fake daemon, the listings, the 1 KB cap),
+  `workItems/itemMatch.test.ts` and `handlers.test.ts` (the cross-thread query), and
+  `apps/web/src/personal/memoryRecall/recallLine.test.ts`.
+
+Files: `apps/server/src/personal/memoryRecall/`, `apps/server/src/personal/workItems/`, `apps/web/src/personal/memoryRecall/`, `apps/web/src/personal/settings/`, `apps/server/src/server.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/mcp/McpToolExposure.ts`, `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`, `apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts`, `packages/provider-core/src/server/mcpSession.ts`, `apps/web/src/components/chat/TimelineUserMessageRow.tsx`
+
 ### `personalSettings`
 
 Settings › Personal holds the fork's own settings: Default tools (each server's default, its
 size, and the total for the servers on in every new thread), the composer's vim mode, the
-Agents shelf's wake times and watch pressure. New fork settings with a switch go here.
+Agents shelf's wake times, watch pressure and memory recall. New fork settings with a switch go here.
 
 - **Hooks:** `routes/_chat.settings.personal.tsx` mounts `PersonalSettingsPanel`
   (`personal/settings/`), and `routeTree.gen.ts` lists it (generated: regenerate on a conflict);
@@ -659,7 +713,8 @@ sidebar and palette tests assume upstream's behavior and are not part of the syn
 ## Work items
 
 Each thread has a list of work items in flight (W1, W2, and so on) for PRs, deliverables and
-decisions. Agents keep the list with the `item_add`, `item_update` and `item_list` MCP tools. William
+decisions. Agents keep the list with the `item_add`, `item_update` and `item_list` MCP tools;
+`item_list`'s `query` searches every thread's open items by title and note. William
 sees it in the strip above the composer and can mark items done or dropped there. Before an ordinary
 turn goes to the provider, the server appends a `<state-of-play>` block covering open
 items, what is waiting on William, and what closed since the last turn. If

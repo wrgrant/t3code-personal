@@ -40,6 +40,8 @@ const Item = Schema.Struct({
   note: Schema.optionalKey(Schema.String),
   wakeAt: Schema.optionalKey(Schema.String),
   updatedAt: Schema.String,
+  /** With `query`: a link to the thread that owns the item, labelled with its title. */
+  ownerThreadLink: Schema.optionalKey(Schema.String),
 });
 
 const shared = {
@@ -99,9 +101,10 @@ const ItemListTool = thread(
   Tool.make("item_list", {
     ...shared,
     description:
-      "List this thread's open work items, or another thread's with `threadId`. `includeClosed` adds done and dropped ones.",
+      "List this thread's open work items, or another thread's with `threadId`; `query` searches every thread's open items by title and note. `includeClosed` adds done and dropped ones.",
     parameters: Schema.Struct({
       threadId: Schema.optionalKey(Schema.String),
+      query: Schema.optionalKey(Schema.String),
       includeClosed: Schema.optionalKey(Schema.Boolean),
     }),
     success: Schema.Struct({ items: Schema.Array(Item) }),

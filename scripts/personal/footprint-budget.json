@@ -81,8 +81,8 @@
       "why": "Exports authenticateRawRouteWithScope so every /api/personal route reuses upstream's cookie, bearer and DPoP auth instead of copying it."
     },
     "apps/server/src/mcp/McpHttpServer.ts": {
-      "lines": 32,
-      "feature": ["workItems", "threadTools"],
+      "lines": 34,
+      "feature": ["workItems", "threadTools", "memoryRecall"],
       "why": "The agent MCP server is assembled here; the fork's toolkits register beside layerTools so upstream's context budget still measures only upstream's tools, and thread_tools' per-session listing (a tool source plus a list-only visibility on its registration) sits here because no-raw-mcp-registration allows Effect's McpServer only in this file."
     },
     "apps/server/src/mcp/resolveAgentTools.ts": {
@@ -121,9 +121,9 @@
       "why": "Runtime requests, queued runs and their commit under the thread lock belong to the orchestrator and have no seam, so one-line hooks plan the fork's extension.dispatch command, refuse a late answer to a withdrawn decision card with its reason before upstream's not-pending check, shape a decision answer, revalidate a queued work-item wake and allow those commands to commit no events; the logic is in personal/workItems/orchestratorHooks.ts."
     },
     "apps/server/src/orchestration-v2/ProviderTurnStartService.ts": {
-      "lines": 13,
-      "feature": "workItems",
-      "why": "The provider turn's text is built only here, so the state-of-play block and the decision preface (derived from the answer's message id) wrap it with one call each."
+      "lines": 14,
+      "feature": ["workItems", "memoryRecall"],
+      "why": "The provider turn's text is built only here, so the fork's turn context (first-message recall, then the state-of-play block) and the decision preface (derived from the answer's message id) wrap it with one call each; the call passes the message so recall knows the user's own words and its id."
     },
     "apps/server/src/orchestration-v2/ThreadManagementService.ts": {
       "lines": 2,
@@ -151,7 +151,7 @@
       "why": "The relay decides what each phone push says; one call publishes a finished thread as the clear state."
     },
     "apps/server/src/server.ts": {
-      "lines": 19,
+      "lines": 21,
       "feature": [
         "workItems",
         "settleWhenDone",
@@ -159,7 +159,8 @@
         "updateSwap",
         "threadTools",
         "agentsShelf",
-        "restartSafety"
+        "restartSafety",
+        "memoryRecall"
       ],
       "why": "server.ts composes every route and core layer, so each fork server feature adds its Layer here with one line, and the restart drain taps the served routes' scope."
     },
@@ -284,9 +285,9 @@
       "why": "A generic internal extension.dispatch command (opaque Json payload) is the one way fork code can have the orchestrator commit events under the thread lock with a receipt; decision cards need that because the pending runtime request drives the non-blocking card and the relay's push. Everything else rides in request and message ids or fork storage."
     },
     "packages/provider-core/src/server/mcpSession.ts": {
-      "lines": 12,
-      "feature": "threadTools",
-      "why": "McpProviderSessionTools is the one value the server hands each adapter, so the optional nativeBlocks field carries the per-thread blocks to it; CODEX_DIRECT_ONLY_T3_TOOLS is the one list that puts a T3 tool on Codex's direct registration, which is how thread_tools and its off line reach a Codex model that defers MCP tools."
+      "lines": 13,
+      "feature": ["threadTools", "memoryRecall"],
+      "why": "McpProviderSessionTools is the one value the server hands each adapter, so the optional nativeBlocks field carries the per-thread blocks to it; CODEX_DIRECT_ONLY_T3_TOOLS is the one list that puts a T3 tool on Codex's direct registration, which is how thread_tools (and its off line) and vault_search reach a Codex model that defers MCP tools."
     },
     "packages/shared/package.json": {
       "lines": 4,
@@ -300,13 +301,13 @@
     },
     "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts": {
       "lines": 4,
-      "feature": "threadTools",
-      "why": "Its session-config test spells out the direct registration's tool list, which now includes thread_tools."
+      "feature": ["threadTools", "memoryRecall"],
+      "why": "Its session-config test spells out the direct registration's tool list, which now includes thread_tools and vault_search."
     },
     "apps/server/src/mcp/McpToolExposure.ts": {
-      "lines": 2,
-      "feature": "threadTools",
-      "why": "DIRECT_TOOLS is the one list of tools an ACP session that defers T3's tools (Antigravity's proxy mode) sees before searching; thread_tools joins it so its off line reaches Gemini."
+      "lines": 3,
+      "feature": ["threadTools", "memoryRecall"],
+      "why": "DIRECT_TOOLS is the one list of tools an ACP session that defers T3's tools (Antigravity's proxy mode) sees before searching; thread_tools joins it so its off line reaches Gemini, and vault_search so its when-to-search description does."
     },
     "apps/server/src/orchestration-v2/ProviderSessionManager.ts": {
       "lines": 2,
@@ -332,6 +333,16 @@
       "lines": 1,
       "feature": "agentSoul",
       "why": "Grok Build's runtime instructions are built inside the adapter; one argument passes the thread's soul."
+    },
+    "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts": {
+      "lines": 18,
+      "feature": "memoryRecall",
+      "why": "Its harness is the only one that drives a real turn start per driver, so one test proves the recall block reaches the Codex and ACP turn text."
+    },
+    "apps/web/src/components/chat/TimelineUserMessageRow.tsx": {
+      "lines": 2,
+      "feature": "memoryRecall",
+      "why": "The user message row is inline JSX with no slot, so one element mounts the recalled-context line under it."
     }
   }
 }

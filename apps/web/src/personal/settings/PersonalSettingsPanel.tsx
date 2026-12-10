@@ -8,6 +8,7 @@ import {
 import { Switch } from "~/components/ui/switch";
 import { useShowAgentWakeTimes } from "../agents/agentWakesStore";
 import { useComposerVimStore } from "../composerVim/composerVimStore";
+import { MemoryRecallSection } from "../memoryRecall/MemoryRecallSection";
 import { DefaultToolsSection } from "../threadTools/DefaultToolsSection";
 import { WatchPressureSection } from "../watch/WatchPressureSection";
 
@@ -19,6 +20,7 @@ export function PersonalSettingsPanel() {
   return (
     <SettingsPageContainer>
       <DefaultToolsSection />
+      <MemoryRecallSection />
       <SettingsSection id="personal-composer" title={gt`Composer`}>
         <SettingsRow
           id="personal-composer-vim"

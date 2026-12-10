@@ -1,10 +1,11 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure, ThreadId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
-import { dispatchFailure, newCommandId, readThread } from "../../mcp/threadAccess.ts";
+import { threadLinkFor } from "../../mcp/McpInvocationContext.ts";
+import { dispatchFailure, loadCaller, newCommandId, readThread } from "../../mcp/threadAccess.ts";
 import { resolveCardAttachment } from "./resolveCardAttachment.ts";
 import * as Rules from "./rules.ts";
 import { decisionOpenPayload, fitDecisionInput } from "./schemas.ts";
@@ -24,6 +25,27 @@ const callerThreadId = McpInvocationContext.McpInvocationContext.pipe(
   Effect.flatMap((scope) => McpInvocationContext.requireThreadScope(scope, "Work items")),
   Effect.map((scope) => String(scope.thread.threadId)),
 );
+
+const SEARCH_LIMIT = 20;
+
+/** Open items in every thread that match `query`, each with a link to the thread that owns it. */
+const searchAcrossThreads = Effect.fn("WorkItems.searchAcrossThreads")(function* (query: string) {
+  const { scope, threads } = yield* loadCaller();
+  const items = (yield* WorkItems.searchOpenItems(query)).slice(0, SEARCH_LIMIT);
+  return yield* Effect.forEach(items, (item) =>
+    threads.getThreadShell(ThreadId.make(item.ownerThreadId)).pipe(
+      Effect.orElseSucceed(() => null),
+      Effect.map((shell) => ({
+        ...toToolItem(item),
+        ownerThreadLink: threadLinkFor(
+          scope,
+          ThreadId.make(item.ownerThreadId),
+          shell?.title ?? undefined,
+        ),
+      })),
+    ),
+  );
+});
 
 export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
   item_add: McpToolAccess.actsAsCaller((input) =>
@@ -112,6 +134,7 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
   ),
   item_list: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
+      if (input.query !== undefined) return { items: yield* searchAcrossThreads(input.query) };
       const caller = yield* callerThreadId;
       const items = yield* WorkItems.listItemsFor(
         input.threadId ?? caller,

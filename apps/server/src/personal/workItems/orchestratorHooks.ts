@@ -40,10 +40,24 @@ import {
 import { attachmentFallback } from "./cardAttachments.ts";
 import * as Rules from "./rules.ts";
 import * as WorkItems from "./WorkItems.ts";
+import * as MemoryRecall from "../memoryRecall/MemoryRecall.ts";
 import { WITHDRAWN_STATES } from "./WorkItemStore.ts";
 
 export { decisionAnswerText, isDecisionRequestId, isWakeMessageId } from "./schemas.ts";
-export { withTurnContext } from "./WorkItems.ts";
+
+/**
+ * Everything the fork adds after the user's words in a turn's text, for every provider: a
+ * thread's first message gets its memory recall, then every turn its state-of-play block.
+ */
+export const withTurnContext = (
+  threadId: string,
+  skip: boolean,
+  text: string,
+  message?: { readonly id: string; readonly text: string },
+) =>
+  MemoryRecall.withRecall(threadId, skip, message, text).pipe(
+    Effect.flatMap((recalled) => WorkItems.withTurnContext(threadId, skip, recalled)),
+  );
 
 type ExtensionDispatch = Extract<
   OrchestrationV2ServerCommand,
