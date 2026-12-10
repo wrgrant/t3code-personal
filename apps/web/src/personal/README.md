@@ -544,7 +544,8 @@ mid-thread with the `vault_search` tool, and find other threads' open items with
   of an item's title words and 60% of them; at most three, other threads only, closed ones never.
 - **Failure:** vault-search is `http://127.0.0.1:8096` (`T3_PERSONAL_VAULT_SEARCH_URL` overrides
   it). Down, or slower than 500 ms, the turn goes out without notes or threads and never waits.
-- **What the agent sees:** each note's description (else its filename), full path and up to
+- **What the agent sees:** each note's description (read from the file when the matched chunk
+  lacks it; else its filename), full path and up to
   1,200 characters of the matching chunk; each thread's title, `t3-thread://` link and last
   update; each item as `W28 · MCP servers · waiting on William · owned by [thread](link)`.
 - **What William sees:** under the first message, one quiet line, "Recalled 2 notes, 1 thread",
@@ -573,6 +574,7 @@ mid-thread with the `vault_search` tool, and find other threads' open items with
   `ProviderTurnStartService.test.ts` adds one test with its harness, for a Codex and an
   Antigravity driver.
 - **Tests:** `memoryRecall/recall.test.ts` (paragraph queries, lift, caps, exclusions, the block),
+  `noteTitles.test.ts` (a note's title from its description on disk),
   `MemoryRecall.test.ts` (a fake daemon on a real socket: first message only, retries, off, down,
   slow), `vaultSearchTool.test.ts` (hits from the fake daemon, the listings, the 1 KB cap),
   `workItems/itemMatch.test.ts` and `handlers.test.ts` (the cross-thread query), and
@@ -867,6 +869,8 @@ pill appear, that a decision card raised by an agent (a mock ACP agent whose tur
 through its own MCP credential) shows its text attachment and Open button, that a Watch set from the
 palette survives a reload, that the palette's "Default tools…" opens Settings › Personal with the
 server's defaults listed, that an agent's SOUL.md dialog reads the paired server and the ACP agent is
-sent the committed soul, saves screenshots, and stops everything. Extend its checks when a new feature calls a
+sent the committed soul, that first-message recall (switched on in Settings › Personal, against this Mac's
+vault-search) shows "Recalled 1 note" for a call-audio message and nothing for its follow-up or
+"gift ideas" notes, saves screenshots, and stops everything. Extend its checks when a new feature calls a
 fork route. It launches Electron directly: `dev-electron.mjs` would take over `t3code-dev://`
 links from the live window.

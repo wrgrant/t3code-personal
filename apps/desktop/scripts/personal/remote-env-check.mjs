@@ -463,6 +463,109 @@ child.on("exit", (code) => process.exit(code ?? 0));
   }
   await page.emulateMedia({ colorScheme: null });
 
+  // memoryRecall: the same first message with recall off (before) and on (after), a follow-up
+  // that adds nothing, and an unrelated first message. Uses the vault-search daemon on this Mac.
+  const recallAsk =
+    "Can you combine the call audio with my screen recording so I have one video of the meeting?";
+  const startThread = (title, message) =>
+    JSON.parse(
+      runServerCli([
+        "thread",
+        "start",
+        projectId,
+        message,
+        "--title",
+        title,
+        "--provider",
+        "devReplay",
+        "--model",
+        "showcase",
+        "--json",
+      ])
+        .trim()
+        .split("\n")
+        .at(-1),
+    ).threadId;
+  const recallDb = NodePath.join(serverHome, "userdata/personal/memory-recall.sqlite");
+  const recallRows = (thread) =>
+    NodeChildProcess.execFileSync(
+      "sqlite3",
+      [recallDb, `select message_id, recall_json from recalls where thread_id = '${thread}'`],
+      { encoding: "utf8" },
+    ).trim();
+  // A row click can land as a hover while the sidebar settles; try until the thread opens.
+  const openThread = async (title) => {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await page.getByText(title, { exact: true }).first().click({ timeout: 30_000 });
+      const opened = await page
+        .getByText(recallAsk)
+        .first()
+        .waitFor({ timeout: 6_000 })
+        .then(() => true)
+        .catch(() => false);
+      if (opened) return;
+    }
+    await page.screenshot({ path: NodePath.join(dir, `debug-${title}.png`) });
+    throw new Error(`Could not open ${title}`);
+  };
+  startThread("Recall off", recallAsk);
+  await page.keyboard.press("Escape");
+  await soulDialog.waitFor({ state: "hidden", timeout: 10_000 });
+  await page.goto("t3code-dev://app/#/");
+  await openThread("Recall off");
+  await sleep(3_000);
+  if ((await page.getByTestId("recalled-context-line").count()) !== 0)
+    throw new Error("Recall showed a line while it was off");
+  await page.getByText(recallAsk).first().scrollIntoViewIfNeeded();
+  await sleep(500);
+  await page.screenshot({ path: NodePath.join(outDir, "memory-recall-before.png") });
+  await runCommand("Default tools…");
+  const recallSwitch = page.getByRole("switch", { name: "First-message recall" });
+  await recallSwitch.waitFor({ timeout: 30_000 });
+  await recallSwitch.click();
+  await page.getByText("Note lift", { exact: true }).waitFor({ timeout: 10_000 });
+  await page
+    .locator("#personal-memory-recall")
+    .screenshot({ path: NodePath.join(outDir, "memory-recall-settings.png") })
+    .catch(() => page.screenshot({ path: NodePath.join(outDir, "memory-recall-settings.png") }));
+  const recallThread = startThread("Recall on", recallAsk);
+  const firstRecall = await waitFor(async () => recallRows(recallThread) || undefined, "a recall");
+  if (!firstRecall.includes("memory/meeting-notes-in-wispr-flow.md"))
+    throw new Error(`Recall missed the Wispr note: ${firstRecall}`);
+  NodeChildProcess.execFileSync(
+    process.execPath,
+    [
+      serverBin,
+      "thread",
+      "send",
+      recallThread,
+      "And trim the first ten minutes of the call audio too.",
+      "--wait",
+      "--base-dir",
+      serverHome,
+    ],
+    { env: baseEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+  );
+  const followUp = recallRows(recallThread);
+  if (followUp.split("\n").length !== 1) throw new Error(`A follow-up recalled: ${followUp}`);
+  const giftThread = startThread("Recall gift", "gift ideas");
+  await sleep(5_000);
+  const giftRecall = recallRows(giftThread);
+  const giftNotes =
+    giftRecall === "" ? [] : JSON.parse(giftRecall.split("|").slice(1).join("|")).notes;
+  if (giftNotes.length !== 0) throw new Error(`"gift ideas" recalled notes: ${giftRecall}`);
+  await page.goto("t3code-dev://app/#/");
+  await openThread("Recall on");
+  const recallLine = page.getByTestId("recalled-context-line");
+  await recallLine.waitFor({ timeout: 30_000 });
+  const recallSummary = await recallLine.innerText();
+  await recallLine.click();
+  const wispr = page.getByText("Wispr Flow", { exact: false }).first();
+  await wispr.waitFor({ timeout: 10_000 });
+  await page.getByText(recallAsk).first().scrollIntoViewIfNeeded();
+  await sleep(500);
+  await page.screenshot({ path: NodePath.join(outDir, "memory-recall-after.png") });
+
   console.log(`Connection: ${session}`);
   console.log(`Update pill: ${await banner.innerText()}`);
   console.log(`Work items strip: ${itemTitle}`);
@@ -471,6 +574,15 @@ child.on("exit", (code) => process.exit(code ?? 0));
   console.log(`Settings › Personal: ${defaultTools} default tools listed`);
   console.log(
     `Agent soul: applied after a turn; the ACP agent was sent it (${soulShots.join(", ")})`,
+  );
+  console.log(
+    `Memory recall: "${recallSummary.trim()}" on the first message (Wispr note), nothing on the follow-up; "gift ideas": ${
+      giftRecall === ""
+        ? "nothing"
+        : `no notes, ${JSON.parse(giftRecall.split("|").slice(1).join("|"))
+            .threads.map((t) => t.title)
+            .join(", ")}`
+    }`,
   );
   console.log(`PASS. Screenshot: ${screenshot}`);
 } catch (error) {

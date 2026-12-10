@@ -6,6 +6,7 @@ import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as MemoryRecall from "./MemoryRecall.ts";
+import { describedTitle } from "./noteTitles.ts";
 import { THREAD_DAYS, titleOf } from "./recall.ts";
 
 export const VAULT_SEARCH_NAME = "vault_search";
@@ -80,12 +81,15 @@ export const handlers = McpToolAccess.toLayer(VaultSearchToolkit, {
         { concurrency: "unbounded" },
       );
       return {
-        hits: notes.map((hit) => ({
-          title: titleOf(hit),
-          path: `${root.replace(/\/$/, "")}/${hit.path}`,
-          snippet: snippet(hit.text),
-          score: round(hit.cosine ?? hit.score ?? 0),
-        })),
+        hits: notes.map((hit) => {
+          const path = `${root.replace(/\/$/, "")}/${hit.path}`;
+          return {
+            title: describedTitle(path, titleOf(hit)),
+            path,
+            snippet: snippet(hit.text),
+            score: round(hit.cosine ?? hit.score ?? 0),
+          };
+        }),
       };
     }).pipe(
       Effect.catchTags({

@@ -35,6 +35,7 @@ import {
   selectThreads,
   THREAD_DAYS,
 } from "./recall.ts";
+import { describedTitle } from "./noteTitles.ts";
 import { type RecallSettings, RecallStore } from "./RecallStore.ts";
 import { makeVaultSearchClient, type VaultSearchClient } from "./vaultSearchClient.ts";
 
@@ -107,7 +108,7 @@ export const searchFor = Effect.fn("MemoryRecall.searchFor")(function* (
       memoryResults,
       vaultResults,
       threshold: input.settings.threshold,
-    }),
+    }).map((note) => ({ ...note, title: describedTitle(note.path, note.title) })),
     threads: selectThreads({
       resultsPerQuery: threadResults,
       threshold: input.settings.threadThreshold,
