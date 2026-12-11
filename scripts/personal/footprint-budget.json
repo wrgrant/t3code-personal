@@ -91,9 +91,9 @@
       "why": "The agent MCP server is assembled here; the fork's toolkits register beside layerTools so upstream's context budget still measures only upstream's tools, and thread_tools' per-session listing (a tool source plus a list-only visibility on its registration) sits here because no-raw-mcp-registration allows Effect's McpServer only in this file."
     },
     "apps/server/src/mcp/resolveAgentTools.ts": {
-      "lines": 8,
+      "lines": 11,
       "feature": "threadTools",
-      "why": "A thread's MCP server list is resolved only here, so the per-thread blocks and native server rows apply where the list is built."
+      "why": "A thread's MCP server list is resolved only here, so the per-thread blocks and native server rows apply where the list is built; upstream's own agent-server switch shares the return line, so the wrap spans it."
     },
     "apps/server/src/mcp/toolkits/thread/handlers.ts": {
       "lines": 2,
@@ -106,9 +106,9 @@
       "why": "Claude's query options, its init message and its live query exist only inside the adapter, so the deny rules, the reported server list and Claude's per-tool token counts (getContextUsage, exposed as the query session's optional contextUsage) go through one call each into personal/threadTools/providerHooks.ts. The thread's soul joins the system-prompt append where the adapter builds it at process open, and the query's reopen key, since that prompt is fixed for the life of the process."
     },
     "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts": {
-      "lines": 11,
+      "lines": 13,
       "feature": ["threadTools", "agentSoul"],
-      "why": "Codex's session config, its config/read of MCP servers and its mcpServer startup notifications exist only inside the adapter: one spread adds the fork's disabled servers, one call records every config server (HTTP too) so they can be switched, and one call on a server's ready lists its tools for a size estimate. The thread's soul joins the turn's additionalContext as numbered application entries where the params are assembled."
+      "why": "Codex's session config, its config/read of MCP servers and its mcpServer startup notifications exist only inside the adapter: one spread adds the fork's disabled servers, one call wrapping the `{ stdio, all }` names its config/read returns records every config server (HTTP too) so they can be switched, and one call on a server's ready lists its tools for a size estimate. The thread's soul joins the turn's additionalContext as numbered application entries where the params are assembled."
     },
     "apps/server/src/orchestration-v2/EffectOutbox.ts": {
       "lines": 3,
@@ -348,11 +348,6 @@
       "lines": 1,
       "feature": "agentSoul",
       "why": "Grok Build's runtime instructions are built inside the adapter; one argument passes the thread's soul."
-    },
-    "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts": {
-      "lines": 18,
-      "feature": "memoryRecall",
-      "why": "Its harness is the only one that drives a real turn start per driver, so one test proves the recall block reaches the Codex and ACP turn text."
     },
     "apps/web/src/components/chat/TimelineUserMessageRow.tsx": {
       "lines": 2,

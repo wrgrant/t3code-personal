@@ -637,8 +637,6 @@ mid-thread with the `vault_search` tool, and find other threads' open items with
 - **Core edits:** `ProviderTurnStartService.ts` passes the message to the existing hook (one line);
   `provider-core` `mcpSession.ts` adds `vault_search` to `CODEX_DIRECT_ONLY_T3_TOOLS`, the only
   way to list a T3 tool directly to Codex (`CodexAdapterV2.test.ts` spells the list out).
-  `ProviderTurnStartService.test.ts` adds one test with its harness, for a Codex and an
-  Antigravity driver.
 - **Tests:** `memoryRecall/recall.test.ts` (paragraph queries, lift, caps, exclusions, the block),
   `noteTitles.test.ts` (a note's title from its description on disk),
   `MemoryRecall.test.ts` (a fake daemon on a real socket: first message only, retries, off, down,
@@ -646,7 +644,7 @@ mid-thread with the `vault_search` tool, and find other threads' open items with
   `workItems/itemMatch.test.ts` and `handlers.test.ts` (the cross-thread query), and
   `apps/web/src/personal/memoryRecall/recallLine.test.ts`.
 
-Files: `apps/server/src/personal/memoryRecall/`, `apps/server/src/personal/workItems/`, `apps/web/src/personal/memoryRecall/`, `apps/web/src/personal/settings/`, `apps/server/src/server.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/mcp/McpToolExposure.ts`, `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`, `apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts`, `packages/provider-core/src/server/mcpSession.ts`, `apps/web/src/components/chat/TimelineUserMessageRow.tsx`
+Files: `apps/server/src/personal/memoryRecall/`, `apps/server/src/personal/workItems/`, `apps/web/src/personal/memoryRecall/`, `apps/web/src/personal/settings/`, `apps/server/src/server.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/mcp/McpToolExposure.ts`, `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts`, `packages/provider-core/src/server/mcpSession.ts`, `apps/web/src/components/chat/TimelineUserMessageRow.tsx`
 
 ### `personalSettings`
 

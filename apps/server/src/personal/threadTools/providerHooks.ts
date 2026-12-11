@@ -115,6 +115,15 @@ export function withCodexConfigServers(
   return stdioNames;
 }
 
+/** Codex: `withCodexConfigServers` for the adapter's `{ stdio, all }` names. Returns them unchanged. */
+export function withCodexConfigServerNames<Names extends { readonly stdio: ReadonlyArray<string> }>(
+  mcpServers: object,
+  names: Names,
+): Names {
+  withCodexConfigServers(mcpServers, names.stdio);
+  return names;
+}
+
 /**
  * Codex: per-thread config keys for the servers its config defines. A key for a server Codex
  * does not define fails its config ("invalid transport"), so others are left out.
