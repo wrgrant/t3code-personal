@@ -590,14 +590,26 @@ export class WorkItemStore {
     return Number(result.changes) > 0;
   }
 
+  /** The item's newest card, open or closed; undefined when it never had one. */
+  latestCard(itemId: string): DecisionCard | undefined {
+    const row = this.#db
+      .prepare(
+        "SELECT * FROM decision_cards WHERE item_id = ? ORDER BY revision DESC, updated_at DESC LIMIT 1",
+      )
+      .get(itemId) as CardRow | undefined;
+    return row === undefined ? undefined : toCard(row);
+  }
+
   /**
    * William answered or dismissed the card. A withdrawn card refuses the answer and is returned,
    * so the caller can say why; otherwise undefined (including a card this store never saw).
+   * `reason` goes on the history event, such as where an answer given in chat came from.
    */
   respondToCard(
     requestId: string,
     state: "answered" | "dismissed",
     now: number,
+    reason: string | null = null,
   ): DecisionCard | undefined {
     const card = this.card(requestId);
     if (card === undefined) return undefined;
@@ -608,7 +620,7 @@ export class WorkItemStore {
         `UPDATE decision_cards SET state = ?, closed_at = ?, updated_at = ?, ${APPEND_HISTORY}
          WHERE request_id = ?`,
       )
-      .run(state, now, now, now, state, null, requestId);
+      .run(state, now, now, now, state, reason, requestId);
     return undefined;
   }
 

@@ -1,13 +1,15 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { ExternalLinkIcon, FileIcon, Maximize2Icon, Minimize2Icon } from "lucide-react";
+import { CodeIcon, ExternalLinkIcon, FileIcon, Maximize2Icon, Minimize2Icon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 import { useAssetUrls } from "~/assets/assetUrls";
+import ChatMarkdown from "~/components/ChatMarkdown";
 import { useOpenLink } from "~/browser/useOpenLink";
 import { HtmlRenderDocument } from "~/components/files/BrowserDocumentFrame";
 import { Button } from "~/components/ui/button";
 import { useRightPanelStore } from "~/rightPanelStore";
+import { looksLikeMarkdown } from "./decisionCards";
 import type { CardAttachment } from "./workItemsClient";
 
 /** Collapsed, an attachment leaves the card compact; expanded, it grows in place, never over it. */
@@ -105,8 +107,8 @@ export function OpenButtons({
 
 /**
  * The page, image or text the card asks about, below the question and its options. Text is shown
- * whole in a scrolling block; anything taller than the collapsed box gets Expand, which grows it in
- * place so the options stay where they are.
+ * whole in a scrolling block, rendered when it is markdown (Source shows it as written); anything
+ * taller than the collapsed box gets Expand, which grows it in place so the options stay put.
  */
 export function CardAttachmentView({
   attachment,
@@ -122,7 +124,9 @@ export function CardAttachmentView({
   const kind = kindOf(attachment);
   const [expanded, setExpanded] = useState(false);
   const [contentHeight, setContentHeight] = useState<number | undefined>(undefined);
+  const [source, setSource] = useState(false);
   if (kind === undefined) return null;
+  const markdown = kind === "text" && looksLikeMarkdown(attachment.text ?? "");
   const collapsed = COLLAPSED_PX[kind];
   const overflows = contentHeight !== undefined && contentHeight > collapsed + 1;
   const maxHeight = expanded ? `min(${EXPANDED}, ${contentHeight ?? collapsed}px)` : collapsed;
@@ -141,9 +145,19 @@ export function CardAttachmentView({
           if (node !== null) setContentHeight(node.scrollHeight);
         }}
       >
-        <div className="whitespace-pre-wrap break-words text-foreground text-sm/5">
-          {attachment.text}
-        </div>
+        {markdown && !source ? (
+          <ChatMarkdown
+            text={attachment.text ?? ""}
+            cwd={undefined}
+            threadRef={threadRef}
+            lineBreaks
+            className="text-sm/5"
+          />
+        ) : (
+          <div className="whitespace-pre-wrap break-words text-foreground text-sm/5">
+            {attachment.text}
+          </div>
+        )}
       </div>
     );
   } else if (src === null) {
@@ -187,6 +201,17 @@ export function CardAttachmentView({
     >
       <div className="flex min-h-7 items-center gap-2 border-border border-b px-3">
         <span className="min-w-0 flex-1 truncate text-muted-foreground">{title}</span>
+        {markdown && (
+          <Button
+            size="xs"
+            variant="ghost"
+            aria-pressed={source}
+            onClick={() => setSource((value) => !value)}
+          >
+            <CodeIcon />
+            {gt`Source`}
+          </Button>
+        )}
         {overflows && (
           <Button
             size="xs"

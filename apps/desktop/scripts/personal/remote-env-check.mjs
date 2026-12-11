@@ -320,14 +320,15 @@ child.on("exit", (code) => process.exit(code ?? 0));
     );
     return { url: env.T3_ACP_MCP_ENDPOINT, authorization: env.T3_ACP_MCP_AUTHORIZATION };
   }, "the card agent's MCP endpoint");
-  const callTool = async (name, toolArgs) => {
+  // Calls a tool as the agent whose MCP credential `as` is, and returns the response's text.
+  const callToolAs = async (as, name, toolArgs) => {
     const headers = {
-      authorization: mcp.authorization,
+      authorization: as.authorization,
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
     };
     const post = (body, extra = {}) =>
-      fetch(mcp.url, {
+      fetch(as.url, {
         method: "POST",
         headers: { ...headers, ...extra },
         body: JSON.stringify(body),
@@ -353,7 +354,9 @@ child.on("exit", (code) => process.exit(code ?? 0));
     );
     const text = await response.text();
     if (!text.includes('"isError":false')) throw new Error(`${name}: ${text.slice(0, 500)}`);
+    return text;
   };
+  const callTool = (name, toolArgs) => callToolAs(mcp, name, toolArgs);
   await waitFor(async () => {
     await callTool("item_add", { title: "Post the draft" });
     return true;
@@ -611,6 +614,11 @@ child.on("exit", (code) => process.exit(code ?? 0));
   const detail = page.getByTestId("work-detail");
   const dnsCard = detail.getByRole("region", { name: /Point the test site/ });
   await dnsCard.getByRole("button", { name: "Done" }).waitFor({ timeout: 30_000 });
+  // The steps are a markdown file, shown rendered.
+  await detail
+    .getByTestId("rendered-markdown")
+    .getByRole("heading", { name: "Point the test site at the new host" })
+    .waitFor({ timeout: 30_000 });
   await detail.getByText("Sign in to the registrar").waitFor({ timeout: 30_000 });
   await shoot("work-inbox-card-steps");
   await page.keyboard.press("Escape");
@@ -620,7 +628,11 @@ child.on("exit", (code) => process.exit(code ?? 0));
   await page.keyboard.press("Escape");
   await dnsRow.click();
   await dnsCard.getByRole("button", { name: "Done" }).click({ timeout: 30_000 });
-  await detail.getByText("Answered: Done").waitFor({ timeout: 30_000 });
+  // The pane moves on to the next ask, noting the answer just given.
+  await detail.getByText("Answered W2: Done").waitFor({ timeout: 30_000 });
+  await detail.getByRole("region", { name: /Post the draft|Approve the test poster/ }).waitFor({
+    timeout: 30_000,
+  });
   await shoot("work-inbox-answered");
   await waitFor(
     async () =>
@@ -634,6 +646,150 @@ child.on("exit", (code) => process.exit(code ?? 0));
     "the answered TEST item to close",
     30_000,
   );
+
+  // chatAnswers: William answers an ask in a chat instead of on its card. The chat thread's own
+  // agent records his answer with t3_record_answer: the card closes as a click closes it, marked
+  // as from chat, and the owner thread gets the answer as its follow-up.
+  await callTool("item_add", { title: "Pick the newsletter layout" });
+  await callTool("t3_request_decision", {
+    item: "W4",
+    needs: "input",
+    question: "One column or two for the winter newsletter?",
+    recommendation: "Two columns: the photos sit beside the dates.",
+    options: [
+      { label: "One column", description: "Simpler on phones" },
+      { label: "Two columns", description: "Photos beside the dates" },
+    ],
+    attachment: {
+      title: "Layout notes",
+      text: "## Winter newsletter\n\n- **Two columns**: photos beside the dates\n- One column: simpler on phones",
+    },
+  });
+  await page.goto("t3code-dev://app/#/");
+  await page.getByRole("button", { name: "Work", exact: true }).click({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Waiting on you" }).click({ timeout: 10_000 });
+  await page.getByRole("option", { name: /Pick the newsletter layout/ }).click({ timeout: 30_000 });
+  const layoutNotes = detail.getByRole("region", { name: "Layout notes" });
+  await layoutNotes
+    .getByRole("heading", { name: "Winter newsletter" })
+    .waitFor({ timeout: 30_000 });
+  const chatShots = [];
+  const shootChat = async (name) => {
+    await shoot(name);
+    chatShots.push(...inboxShots.slice(-2));
+  };
+  await shootChat("chat-answer-1-card");
+  await page.keyboard.press("Escape");
+
+  const mcpLines = () =>
+    NodeFS.readFileSync(NodePath.join(dir, "acp-requests.log"), "utf8")
+      .split("\n")
+      .filter((entry) => entry.includes('"mcpServers":[{'));
+  const credentialsBefore = mcpLines().length;
+  const chatThread = JSON.parse(
+    runServerCli([
+      "thread",
+      "start",
+      projectId,
+      "Walk me through today's asks",
+      "--title",
+      "Chief of staff",
+      "--provider",
+      "cardAgent",
+      "--model",
+      "default",
+      "--json",
+    ])
+      .trim()
+      .split("\n")
+      .at(-1),
+  ).threadId;
+  const chatMcp = await waitFor(async () => {
+    const line = mcpLines().slice(credentialsBefore).at(-1);
+    if (line === undefined) return undefined;
+    const env = Object.fromEntries(
+      JSON.parse(line).params.mcpServers[0].env.map((entry) => [entry.name, entry.value]),
+    );
+    return { url: env.T3_ACP_MCP_ENDPOINT, authorization: env.T3_ACP_MCP_AUTHORIZATION };
+  }, "the chat agent's MCP endpoint");
+  // William types his answer in the chat, as he would in David's thread.
+  await page.goto(`t3code-dev://app/#/`);
+  await page.getByText("Chief of staff").first().click({ timeout: 30_000 });
+  const composer = page.locator('[contenteditable="true"]').last();
+  await composer.click({ timeout: 30_000 });
+  await page.keyboard.type("Two columns for the newsletter, the photos should sit by the dates.");
+  await page.keyboard.press("Enter");
+  await page
+    .getByText("Two columns for the newsletter, the photos should sit by the dates.")
+    .first()
+    .waitFor({ timeout: 30_000 });
+  // The window shows the message before the server commits it; an agent sees it only after.
+  await waitFor(
+    async () =>
+      NodeChildProcess.execFileSync(
+        "sqlite3",
+        [
+          NodePath.join(serverHome, "userdata/statev2.sqlite"),
+          `select count(*) from orchestration_v2_projection_messages where thread_id = '${chatThread}' and json_extract(payload_json, '$.creationSource') = 'web'`,
+        ],
+        { encoding: "utf8" },
+      ).trim() === "1"
+        ? true
+        : undefined,
+    "William's chat message on the server",
+    30_000,
+  );
+  const cards = await callToolAs(chatMcp, "t3_list_decisions", {});
+  const toolResult = (text) => {
+    const body = JSON.parse(text.slice(text.indexOf("{")).split("\n")[0]).result;
+    return body.structuredContent ?? JSON.parse(body.content[0].text);
+  };
+  const layoutItem = toolResult(cards).cards.find(
+    (card) => card.title === "Pick the newsletter layout",
+  )?.itemId;
+  if (layoutItem === undefined) throw new Error(`t3_list_decisions: ${cards.slice(0, 800)}`);
+  // A message id the chat doesn't hold is refused, and nothing is recorded.
+  const refused = await callToolAs(chatMcp, "t3_record_answer", {
+    item: layoutItem,
+    answer: "Two columns",
+    messageId: "not-a-message",
+  }).catch((error) => String(error));
+  if (!refused.includes("No message not-a-message")) throw new Error(`Refusal: ${refused}`);
+  const recorded = await callToolAs(chatMcp, "t3_record_answer", {
+    item: layoutItem,
+    answer: "Two columns",
+  });
+  if (!recorded.includes("From William in chat, via"))
+    throw new Error(`t3_record_answer: ${recorded.slice(0, 800)}`);
+  await shootChat("chat-answer-2-chat");
+  const itemsDb = NodePath.join(serverHome, "userdata/personal-work-items.sqlite");
+  await waitFor(
+    async () =>
+      NodeChildProcess.execFileSync(
+        NodePath.join(repoRoot, "bin/t3-items"),
+        ["list", "--all", "--db", itemsDb],
+        { env: baseEnv, encoding: "utf8" },
+      ).match(/"title": "Pick the newsletter layout",\s+"status": "done"/u)
+        ? true
+        : undefined,
+    "the item answered in chat to close",
+    30_000,
+  );
+  const history = NodeChildProcess.execFileSync(
+    "sqlite3",
+    [itemsDb, `select state, history from decision_cards where item_id = '${layoutItem}'`],
+    { encoding: "utf8" },
+  ).trim();
+  if (!history.startsWith("answered|") || !history.includes("From William in chat, via"))
+    throw new Error(`Card history: ${history}`);
+  // The owner thread gets the answer, with where he gave it, as a click's answer arrives.
+  await page.getByText("Card check").first().click({ timeout: 30_000 });
+  await page
+    .getByText(/From William in chat, via/)
+    .first()
+    .waitFor({ timeout: 30_000 });
+  await shootChat("chat-answer-3-owner");
+  const chatHistory = history.split("|").slice(1).join("|");
 
   // agentSoul: make the thread an agent, point it at the soul, run a turn, and read the dialog.
   await page.goto("t3code-dev://app/#/");
@@ -783,6 +939,9 @@ child.on("exit", (code) => process.exit(code ?? 0));
   );
   console.log(
     `Work inbox: kinds counted, next action shown, card answered beside the list with its markdown steps and image; the TEST item closed (${inboxShots.length} screenshots)`,
+  );
+  console.log(
+    `Chat answers: a missing message refused; William's message in ${chatThread} closed the card and item and reached the owner; card history ${chatHistory} (${chatShots.join(", ")})`,
   );
   console.log(`Settings › Personal: ${defaultTools} default tools listed`);
   console.log(

@@ -2,9 +2,12 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { ThreadId } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { T, useGT } from "gt-react";
-import { CheckIcon, MessageSquareIcon, XIcon } from "lucide-react";
+import { CheckIcon, CodeIcon, MessageSquareIcon, XIcon } from "lucide-react";
 import { lazy, Suspense, useState } from "react";
 
+import ChatMarkdown from "~/components/ChatMarkdown";
+import { isMarkdownPreviewFile } from "~/components/files/filePreviewMode";
+import { useProjectFileQuery } from "~/components/files/projectFilesQueryState";
 import { Button } from "~/components/ui/button";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import { useDecisionAttachment, WorkItemDecisionCard } from "../workItems/WorkItemDecisionCard";
@@ -27,9 +30,11 @@ const isFilePath = (target: string) => target.startsWith("/");
  */
 export function WorkDetailPane(props: {
   item: IndexedWorkItem;
+  /** The ask answered just before this one was selected, shown once above it. */
+  previous?: { readonly ref: string; readonly answer: string } | undefined;
   onOpenThread: () => void;
   /** After an answer is sent; the item closes on the server soon after. */
-  onAnswered: () => void;
+  onAnswered: (answer: string) => void;
   onClose: () => void;
 }) {
   const { item } = props;
@@ -63,6 +68,12 @@ export function WorkDetailPane(props: {
           <XIcon />
         </Button>
       </div>
+      {props.previous !== undefined && answered === undefined && (
+        <p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <CheckIcon className="size-3.5 text-success-foreground" />
+          {gt`Answered ${{ ref: props.previous.ref }}: ${{ answer: props.previous.answer }}`}
+        </p>
+      )}
       {answered !== undefined ? (
         <p role="status" className="flex items-center gap-1.5 text-sm text-muted-foreground">
           <CheckIcon className="size-3.5 text-success-foreground" />
@@ -78,7 +89,7 @@ export function WorkDetailPane(props: {
           onOpenFile={setFile}
           onAnswered={(text) => {
             setAnswered(text);
-            props.onAnswered();
+            props.onAnswered(text);
           }}
           closed={
             <p role="status" className="text-sm text-muted-foreground">
@@ -139,40 +150,90 @@ function AttachedFile(props: {
   const gt = useGT();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const noop = () => undefined;
+  const markdown = isMarkdownPreviewFile(props.path);
+  const [source, setSource] = useState(false);
   return (
     <div className="flex min-h-[28rem] flex-col overflow-hidden rounded-lg border border-border">
       <div className="flex min-h-7 items-center gap-2 border-border border-b px-3 text-xs">
         <span className="min-w-0 flex-1 truncate text-muted-foreground">
           {props.path.slice(props.path.lastIndexOf("/") + 1)}
         </span>
+        {markdown && (
+          <Button
+            size="xs"
+            variant="ghost"
+            aria-pressed={source}
+            onClick={() => setSource((value) => !value)}
+          >
+            <CodeIcon />
+            {gt`Source`}
+          </Button>
+        )}
         <Button size="icon-xs" variant="ghost" aria-label={gt`Close file`} onClick={props.onClose}>
           <XIcon />
         </Button>
       </div>
       <div className="flex min-h-0 flex-1 flex-col">
-        <Suspense fallback={null}>
-          <FilePreviewPanel
-            key={props.path}
-            environmentId={props.item.environmentId}
-            cwd={parentOf(props.path)}
-            projectName=""
-            relativePath={props.path}
-            threadRef={props.threadRef}
-            composerDraftTarget={props.threadRef}
-            keybindings={keybindings}
-            availableEditors={[]}
-            openInShortcutEnabled={false}
-            revealLine={null}
-            revealRequestId={0}
-            onOpenFile={noop}
-            onNavigateFolder={noop}
-            folderTrail={undefined}
-            onPendingChange={noop}
-            selectedFilePending={false}
-            workspaceMutationId={null}
-          />
-        </Suspense>
+        {markdown && !source ? (
+          <RenderedMarkdownFile path={props.path} item={props.item} threadRef={props.threadRef} />
+        ) : (
+          <Suspense fallback={null}>
+            <FilePreviewPanel
+              key={props.path}
+              environmentId={props.item.environmentId}
+              cwd={parentOf(props.path)}
+              projectName=""
+              relativePath={props.path}
+              threadRef={props.threadRef}
+              composerDraftTarget={props.threadRef}
+              keybindings={keybindings}
+              availableEditors={[]}
+              openInShortcutEnabled={false}
+              revealLine={null}
+              revealRequestId={0}
+              onOpenFile={noop}
+              onNavigateFolder={noop}
+              folderTrail={undefined}
+              onPendingChange={noop}
+              selectedFilePending={false}
+              workspaceMutationId={null}
+            />
+          </Suspense>
+        )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * A markdown file the card links to, such as a brief's index.md, rendered as the chat renders
+ * markdown. The file viewer's own render toggle is a preference shared with every thread, so the
+ * pane renders it here instead; Source opens the file viewer.
+ */
+function RenderedMarkdownFile(props: {
+  path: string;
+  item: IndexedWorkItem;
+  threadRef: ReturnType<typeof scopeThreadRef>;
+}) {
+  const cwd = parentOf(props.path);
+  const file = useProjectFileQuery(props.item.environmentId, cwd, props.path);
+  if (file.data === null) {
+    return file.error === null ? (
+      <div className="m-3 h-24 animate-pulse rounded bg-muted/40" aria-busy="true" />
+    ) : (
+      <p role="alert" className="px-3 py-2 text-sm text-muted-foreground">
+        {file.error}
+      </p>
+    );
+  }
+  return (
+    <div data-testid="rendered-markdown" className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+      <ChatMarkdown
+        text={file.data.contents}
+        cwd={cwd}
+        threadRef={props.threadRef}
+        environmentId={props.item.environmentId}
+      />
     </div>
   );
 }

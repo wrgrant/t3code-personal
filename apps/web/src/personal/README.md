@@ -315,7 +315,7 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
   | State      | How it gets there                                                                                                                      | What the thread and agent see                                                                                                       |
   | ---------- | -------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
   | open       | `t3_request_decision`; asking again at the same revision amends it in place                                                            | The card above the composer and on the Work page, with no signal anywhere else (below). An amendment changes the text               |
-  | answered   | William answers                                                                                                                        | The queued follow-up `Work-item decision for <item id>, revision N.`; a changed item adds the stale-answer sentence                 |
+  | answered   | William answers on the card, or in chat through `t3_record_answer`                                                                     | The queued follow-up `Work-item decision for <item id>, revision N.`; a changed item adds the stale-answer sentence                 |
   | dismissed  | William dismisses it                                                                                                                   | Nothing; asking again reopens it                                                                                                    |
   | withdrawn  | `t3_withdraw_decision`, `bin/t3-items withdraw`, or the item moving to done or dropped by any writer (reason `item closed (<status>)`) | One quiet row, `Withdrawn: <reason>` (or `Card withdrawn`); nothing goes to the agent; the item's status stays                      |
   | superseded | Asking after the item changed                                                                                                          | One quiet row on the old card, `Replaced by a newer card`, and the new card                                                         |
@@ -328,6 +328,20 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
   directly. An answer like "Later" or "Not now" (`isLaterAnswer`) keeps the item open and waiting
   and sets a wake for 9am the next day, so the owner asks again; any other answer closes it.
 
+- **Answers given in chat:** William often answers an ask in a chat (usually David's) rather than
+  on the card. `t3_record_answer` (item id, or ref in the caller's thread; his answer; the message
+  that gave it, by default his latest in the chat) sends the same `runtime-request.respond` a click
+  sends, so the card, item status, Later handling and the owner's wake are the click's. It adds
+  `chatSource` to the answers (`CHAT_SOURCE_KEY`): `From William in chat, via [<thread
+  title>](<thread link>) (message <id>): "<his words>"`, which the answer hook writes on the card's
+  `answered` history event and under the answer in the owner's follow-up. T3 links open threads,
+  not single messages, so the line carries the message id and quotes his words. Guards in code
+  (`rules.ts` `chatAnswerCard`, `chatAnswerProblem`): the item has an open card; the message exists
+  in the calling thread, was typed by William (`createdBy: user` from web or mobile, with no sending
+  thread, scheduled task or linked sender), and is newer than the card's question (raised or last
+  amended). The description says to record only an answer he gave. Every provider gets it from
+  the T3 MCP server; Qwen Local's `pi-qwen` allowlist names it.
+
 - **Card attachments:** a card can carry the thing being decided (`attachment`): one page (an
   html_render attachment id, or an `.html` path prepared as html_render prepares one), image or
   verbatim text, plus up to six Open links. `resolveCardAttachment.ts` copies a local page or image
@@ -338,7 +352,7 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
   text, so a client that renders only the question shows it: the phone shows the text in full in a
   code block, the Open links as links, and a line naming the page or image. The web card strips the
   copy and renders the attachment below the options (`CardAttachment.tsx`): text whole in a
-  scrolling box, a page in html_render's frame, an image, each expanding in place; Open buttons sit
+  scrolling box (rendered when it is markdown, `looksLikeMarkdown`, with a Source toggle), a page in html_render's frame, an image, each expanding in place; Open buttons sit
   beside the title and open a URL in the preview (or browser) and a file in the side panel. Text is
   never cut; over 100,000 characters the tool refuses and asks for a page.
 
@@ -351,7 +365,7 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
 
 - **Hooks:** `server.ts` adds `WorkItems.layer` and `WorkItemsHttp.layer`;
   `mcp/McpHttpServer.ts` registers `WorkItemsToolkit` (which includes `t3_request_decision`,
-  `t3_withdraw_decision` and `t3_list_decisions`) beside `layerTools`, with upstream's
+  `t3_withdraw_decision`, `t3_record_answer` and `t3_list_decisions`) beside `layerTools`, with upstream's
   `HtmlRender.layer` for a page attachment; `mcp/toolkits/thread/handlers.ts` has `t3_pending_request` refuse a decision
   card; `ChatView.tsx` mounts `WorkItemsStrip`, which renders the decision card after the strip;
   `chat/usePendingThreadRequests.ts` leaves decision cards out of upstream's question panel.
@@ -392,7 +406,8 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
     answer through upstream's durable outbox instead of a fork-side write a restart could lose.
 - **Tests:** `personal/workItems/decisions.test.ts` runs a decision through the real orchestration
   runtime across two restarts, and each lifecycle state (withdrawn, auto-withdrawn on done and
-  dropped, expired, amended, superseded, answered, late answers, attachments); `WorkItems.test.ts` covers wakes and their revalidation hooks;
+  dropped, expired, amended, superseded, answered, late answers, attachments, answers recorded
+  from chat and their refusals); `WorkItems.test.ts` covers wakes and their revalidation hooks;
   `cardAttachments.test.ts` the attachment's schema, checks, markdown copy and file copies;
   `apps/web/src/personal/workItems/decisionCards.test.ts` covers the question-panel filter and the
   copy's stripping, and `DecisionCardView.browser.test.tsx` the card's failure state and each
@@ -419,8 +434,11 @@ notifications: William walks the pile when he chooses.
 - **Master-detail:** clicking a row, or j/k (arrows) then Enter, selects it; the list stays on the
   left and the pane on the right (`WorkDetailPane.tsx`) shows the card (`WorkItemDecisionCard`,
   the same card as above the composer) with its attachment, the card's first linked file in T3's
-  file viewer (`FilePreviewPanel`: markdown, images, video, PDF), and the note. Answering there
-  shows "Answered: …" and refreshes the list; Esc clears the selection; "Open thread" opens the
+  file viewer (`FilePreviewPanel`: images, video, PDF; a markdown file such as a brief's
+  `index.md` renders as chat markdown, with Source opening the viewer, since the viewer's own render
+  switch is a preference shared with every thread), and the note. Answering there refreshes the
+  list and opens the next ask (`nextAsk`: the next row with a card below it, else the nearest
+  above), with "Answered W20: …" over it; with no ask left the pane shows "Answered: …"; Esc clears the selection; "Open thread" opens the
   owner thread with the item's details in the strip. Under `md` the pane replaces the list.
 - **Cmd+K** lists up to six open items matching the query as "Work items", under the threads, and
   "Work" opens the page. A word shaped like a ref (`w12`) matches only that ref.
@@ -439,7 +457,7 @@ notifications: William walks the pile when he chooses.
 - **Why there:** upstream's utility pages are file routes reached from inline JSX with no
   registry, so the page costs a route file and one entry in each list.
 - **Tests:** `workSearch.test.ts` (search, filters, ordering, palette matches, strip filter, URL),
-  `workInbox.test.ts` (counts, grouping, due order and urgency, keyboard moves),
+  `workInbox.test.ts` (counts, grouping, due order and urgency, keyboard moves, the next ask),
   `workIndex.test.ts` (the server's index and its batched title lookup),
   `paletteGroups.test.ts`, `WorkPage.browser.test.tsx`, and the palette's
   `CommandPalette.browser.test.tsx` (an item found by ref).
@@ -966,7 +984,8 @@ The script starts a second fork server (its own home, fake build slots, Replay (
 web dev server, and dev Electron with the local environment off, its own `HOME` and a mock
 keychain, so it never meets the live window. It pairs Electron to the server through the UI,
 prints the connection kind (`dpop-access-token`), checks that the work items strip and the update
-pill appear, that a decision card raised by an agent (a mock ACP agent whose turn stays open, called
+pill appear, that an answer William types in a chat closes another thread's card through
+`t3_record_answer` (marked on its history, delivered to the owner), that a decision card raised by an agent (a mock ACP agent whose turn stays open, called
 through its own MCP credential) shows its text attachment and Open button, that a Watch set from the
 palette survives a reload, that the palette's "Default tools…" opens Settings › Personal with the
 server's defaults listed, that an agent's SOUL.md dialog reads the paired server and the ACP agent is

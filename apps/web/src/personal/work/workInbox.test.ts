@@ -2,7 +2,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { WorkItem } from "../workItems/workItemsClient";
-import { dueUrgency, inboxCounts, inboxGroups, moveSelection } from "./workInbox";
+import { dueUrgency, inboxCounts, inboxGroups, moveSelection, nextAsk } from "./workInbox";
 import type { IndexedWorkItem } from "./workSearch";
 
 const env = "env-1" as EnvironmentId;
@@ -76,5 +76,21 @@ describe("the Waiting inbox", () => {
     expect(moveSelection(keys, "a", -1)).toBe("a");
     expect(moveSelection(keys, "gone", 1)).toBe("a");
     expect(moveSelection([], undefined, 1)).toBeUndefined();
+  });
+
+  it("moves on to the next ask once one is answered, skipping rows with no card", () => {
+    const rows = [
+      { key: "a", asks: true },
+      { key: "b", asks: false },
+      { key: "c", asks: true },
+      { key: "d", asks: true },
+    ];
+    expect(nextAsk(rows, "a")).toBe("c");
+    expect(nextAsk(rows, "c")).toBe("d");
+    // The last ask goes back up to the nearest one above it.
+    expect(nextAsk(rows, "d")).toBe("c");
+    // An answered row the filter already dropped: the first ask.
+    expect(nextAsk(rows, "gone")).toBe("a");
+    expect(nextAsk([{ key: "a", asks: true }], "a")).toBeUndefined();
   });
 });

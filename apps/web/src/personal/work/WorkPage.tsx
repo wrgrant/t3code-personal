@@ -22,7 +22,14 @@ import { NextActionLabel } from "../workItems/WorkItemDecisionCard";
 import type { WorkItemNeeds } from "../workItems/workItemsClient";
 import { openWorkItemDetails } from "../workItems/workItemsStore";
 import { WorkDetailPane } from "./WorkDetailPane";
-import { dueUrgency, inboxCounts, inboxGroups, moveSelection, NEEDS_FILTERS } from "./workInbox";
+import {
+  dueUrgency,
+  inboxCounts,
+  inboxGroups,
+  moveSelection,
+  NEEDS_FILTERS,
+  nextAsk,
+} from "./workInbox";
 import { refreshWorkIndex, useWorkIndexPoll, useWorkIndexStore } from "./workIndexStore";
 import { STATUS_BADGE_VARIANT, useNeedsLabels, useStatusLabels } from "./workPresentation";
 import {
@@ -271,6 +278,10 @@ export function WorkPage() {
   const rows = groups === undefined ? matching : [...groups.asked, ...groups.noAsk];
   const counts = inbox ? inboxCounts(matching) : undefined;
   const [selectedKey, setSelectedKey] = useState<string | undefined>(undefined);
+  // The ask just answered, shown above the next one the page moved to.
+  const [previous, setPrevious] = useState<
+    { readonly key: string; readonly ref: string; readonly answer: string } | undefined
+  >(undefined);
   // Due dates are read against the day the page opened; the index poll doesn't need a clock.
   const [now] = useState(() => new Date());
   // From every item, not just the rows, so the pane stays on an item its answer just closed.
@@ -469,8 +480,17 @@ export function WorkPage() {
                 onOpenThread={() =>
                   openThread(selected.environmentId, selected.ownerThreadId, selected.id)
                 }
-                onAnswered={() => {
+                previous={previous?.key === selectedKey ? previous : undefined}
+                onAnswered={(answer) => {
                   if (connected.length > 0) void refreshWorkIndex([...connected]);
+                  // The pile moves on: the next ask opens, with this answer noted above it.
+                  const next = nextAsk(
+                    rows.map((row) => ({ key: rowKey(row), asks: row.card !== undefined })),
+                    rowKey(selected),
+                  );
+                  if (next === undefined) return;
+                  setPrevious({ key: next, ref: selected.ref, answer });
+                  setSelectedKey(next);
                 }}
                 onClose={() => {
                   setSelectedKey(undefined);

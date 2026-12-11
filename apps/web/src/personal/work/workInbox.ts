@@ -70,3 +70,17 @@ export function moveSelection(
   if (at === -1) return keys[0];
   return keys[Math.min(keys.length - 1, Math.max(0, at + step))];
 }
+
+/**
+ * The ask to show once `answered` has its answer: the next row below it with an open card, else the
+ * nearest one above it; undefined when no other row asks.
+ */
+export function nextAsk(
+  rows: ReadonlyArray<{ readonly key: string; readonly asks: boolean }>,
+  answered: string,
+): string | undefined {
+  const at = rows.findIndex((row) => row.key === answered);
+  const after = rows.slice(at + 1).find((row) => row.asks && row.key !== answered);
+  const before = rows.slice(0, Math.max(0, at)).findLast((row) => row.asks);
+  return (after ?? before)?.key;
+}

@@ -145,6 +145,29 @@ const WithdrawDecisionTool = Tool.make("t3_withdraw_decision", {
   success: Schema.Struct({ withdrawn: Schema.Boolean, message: Schema.String }),
 }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+// Not marked always-loaded: the agent reaches for it only when William answers an ask in chat.
+const RecordAnswerTool = Tool.make("t3_record_answer", {
+  ...shared,
+  dependencies: [...shared.dependencies, SecureRandom.SecureRandom],
+  description:
+    "Record on an item's open decision card an answer William gave you in this chat, as if he had clicked it: the card closes and its owner wakes with the answer, marked as given in chat here. Only an answer he actually gave, in his words or an option he named; never one you inferred. Leave anything he hasn't answered open.",
+  parameters: Schema.Struct({
+    item: Schema.String.annotate({
+      description: "The item's id (from t3_list_decisions), or its ref in this thread.",
+    }),
+    answer: Schema.String.check(Schema.isMinLength(1)).annotate({
+      description: "The option label he chose, or his answer as free text.",
+    }),
+    messageId: Schema.optionalKey(
+      Schema.String.annotate({
+        description:
+          "His message that gave the answer (t3_thread_read `messageId`); omit for his latest message here.",
+      }),
+    ),
+  }),
+  success: Schema.Struct({ recorded: Schema.String }),
+}).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 const OpenCard = Schema.Struct({
   item: Schema.String,
   itemId: Schema.String,
@@ -172,5 +195,6 @@ export const WorkItemsToolkit = Toolkit.make(
   ItemListTool,
   RequestDecisionTool,
   WithdrawDecisionTool,
+  RecordAnswerTool,
   ListDecisionsTool,
 );
