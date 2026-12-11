@@ -45,6 +45,7 @@ import * as DesktopSnapShot from "../snapShot/DesktopSnapShot.ts";
 import * as DesktopWslBackend from "../wsl/DesktopWslBackend.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
 import * as PersonalApp from "../personal/personalApp.ts";
+import * as PersonalAttach from "../personal/attachedServer.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { msg } from "gt-i18n";
 import { m } from "../i18n/messages.ts";
@@ -209,6 +210,8 @@ const startLocalBackend = Effect.gen(function* () {
   const desktopWindow = yield* DesktopWindow.DesktopWindow;
   yield* logBootstrapInfo("bootstrap start");
 
+  // Personal fork: the local environment is the fork server's launchd job (personalApp).
+  const attached = yield* PersonalAttach.prepare;
   const settings = yield* desktopSettings.get;
   const electronProtocol = yield* ElectronProtocol.ElectronProtocol;
   const frontend = yield* DesktopCustomFrontend.DesktopCustomFrontend;
@@ -234,6 +237,7 @@ const startLocalBackend = Effect.gen(function* () {
   }
 
   const primaryBackend = yield* (yield* DesktopBackendPool.DesktopBackendPool).primary;
+  if (attached) return yield* primaryBackend.start.pipe(Effect.as(true));
   const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
 
   if (environment.isDevelopment && Option.isNone(environment.configuredBackendPort)) {

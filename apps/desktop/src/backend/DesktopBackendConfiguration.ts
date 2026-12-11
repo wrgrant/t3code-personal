@@ -28,6 +28,7 @@ import * as DesktopBackendManager from "./DesktopBackendManager.ts";
 import * as DesktopCliShim from "../app/DesktopCliShim.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopState from "../app/DesktopState.ts";
+import * as PersonalAttach from "../personal/attachedServer.ts";
 import * as DesktopServerExposure from "./DesktopServerExposure.ts";
 import * as DesktopShellEnvironment from "../shell/DesktopShellEnvironment.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
@@ -794,7 +795,9 @@ export const make = Effect.gen(function* () {
   const mac = yield* Mac.Mac;
   const random = yield* SecureRandom.SecureRandom;
   // Random generation yields; serialize it so concurrent backends cannot capture distinct bootstrap secrets.
-  const secretRef = yield* SynchronizedRef.make(Option.none<string>());
+  // Personal fork: attached to the fork server's launchd job, the primary uses its secret (personalApp).
+  const attached = PersonalAttach.attachedServer(yield* HostProcess.Environment);
+  const secretRef = yield* SynchronizedRef.make(Option.fromUndefinedOr(attached?.secret));
   const hostScope = yield* Effect.cached(
     readOrCreateHostScope.pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -913,6 +916,7 @@ export const make = Effect.gen(function* () {
   return DesktopBackendConfiguration.of({
     currentBootstrapToken,
     resolvePrimary: Effect.gen(function* () {
+      if (attached) return yield* PersonalAttach.primaryConfig(attached, sharedInputs);
       const { useWsl, wslRequested } = yield* describePrimary;
       if (useWsl) {
         return yield* buildWslPrimaryConfig;

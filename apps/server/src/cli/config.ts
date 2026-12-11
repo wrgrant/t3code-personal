@@ -24,6 +24,7 @@ import { Argument, Flag } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
 
 import { readBootstrapEnvelope } from "../bootstrap.ts";
+import { attachedDesktopBootstrapSecret } from "../personal/attachedDesktop.ts";
 import { resolveServiceLauncherMode } from "../cloud/serviceLauncherClient.ts";
 import * as ServerConfig from "../config.ts";
 import { expandHomePath, resolveBaseDir } from "../os-jank.ts";
@@ -390,7 +391,8 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     () => mode === "desktop",
   );
   const desktopBootstrapToken = bootstrap?.desktopBootstrapToken;
-  const desktopBootstrapSecret = bootstrap?.desktopBootstrapSecret;
+  const desktopBootstrapSecret =
+    bootstrap?.desktopBootstrapSecret ?? (yield* attachedDesktopBootstrapSecret);
   const desktopReadinessSecret = bootstrap?.desktopReadinessSecret;
   const shellEnvironmentPrepared = bootstrap?.shellEnvironmentPrepared;
   const desktopTelemetryFd = bootstrap?.desktopTelemetryFd;

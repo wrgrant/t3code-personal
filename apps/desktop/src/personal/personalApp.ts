@@ -1,8 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch, effecttsgo/global-timers, effecttsgo/global-date -- the Dock-click start probes and kickstarts the server job through a plain injectable host, so tests can fake it.
 // Personal fork: William's window is a signed, packaged app (scripts/personal/build-personal-app.ts).
-// It runs with its local environment off and reaches the fork server's launchd job as a saved
-// connection. The build writes these variables into the bundle's Info.plist (LSEnvironment), so a
-// Dock click carries them; dev and upstream builds never set them and both hooks do nothing.
+// Its local environment IS the fork server's launchd job: the app attaches to it instead of
+// spawning a backend, and signs in with the desktop secret the server tool shares with the job.
+// The build writes these variables into the bundle's Info.plist (LSEnvironment), so a Dock click
+// carries them; dev and upstream builds never set them and every hook does nothing. The attach
+// itself is in attachedServer.ts.
 import * as NodeChildProcess from "node:child_process";
 
 import * as Effect from "effect/Effect";
@@ -16,6 +18,8 @@ export interface PersonalAppEnv {
   readonly T3_PERSONAL_SERVER_URL?: string | undefined;
   /** The job's plist, bootstrapped when launchd has no such job loaded. */
   readonly T3_PERSONAL_SERVER_PLIST?: string | undefined;
+  /** The desktop bootstrap secret the server tool shares with the job (0600). Set: attach. */
+  readonly T3_PERSONAL_SERVER_SECRET_FILE?: string | undefined;
 }
 
 const trimmed = (value: string | undefined) => {
@@ -91,7 +95,7 @@ const nodeHost: ServerJobHost = {
   now: () => Date.now(),
 };
 
-/** Hooked into `startLocalBackend` where the local environment is off. */
+/** Hooked into `startLocalBackend`: before attaching, and where the local environment is off. */
 export const ensureServer = Effect.promise(() => ensurePersonalServer(process.env, nodeHost)).pipe(
   Effect.tap((result) =>
     result === "absent"

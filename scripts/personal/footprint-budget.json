@@ -66,9 +66,19 @@
       "why": "Upstream's launcher test stubs the spawn dependencies, which now include the fork's launch wrapper and pgrep."
     },
     "apps/desktop/src/app/DesktopApp.ts": {
-      "lines": 2,
+      "lines": 6,
       "feature": "personalApp",
-      "why": "startLocalBackend is where the desktop decides it runs no local environment, the one moment the signed app must bring up the fork server's launchd job before the window opens."
+      "why": "startLocalBackend is where the desktop decides whether and how it runs a local environment: the signed app brings the fork server's launchd job up there before the window opens, and attaches its primary to that job instead of claiming a port and spawning a server."
+    },
+    "apps/desktop/src/backend/DesktopBackendConfiguration.ts": {
+      "lines": 6,
+      "feature": "personalApp",
+      "why": "The primary backend's start config and the desktop bootstrap secret its tokens derive from are both made here, so an attached primary takes the launchd server's URL and shared secret at this point, and the renderer's bootstraps and bearer exchange reach that server unchanged."
+    },
+    "apps/server/src/cli/config.ts": {
+      "lines": 4,
+      "feature": "personalApp",
+      "why": "The server learns its desktop bootstrap secret only here, from the bootstrap fd; the launchd job reads it from the file the server tool shares instead, without a desktopBootstrapToken that would make it a desktop-supervised server."
     },
     "apps/desktop/src/app/DesktopClerk.test.ts": {
       "lines": 42,

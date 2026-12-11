@@ -728,8 +728,9 @@ Files: `apps/desktop/scripts/personal/`, `apps/desktop/scripts/dev-electron.mjs`
 William's window is "T3 Personal.app", a signed, packaged build of this desktop app with its own
 bundle id (`local.t3-personal.app`) and Developer ID team, so the macOS privacy grants he gives it
 (Full Disk Access, Accessibility, Screen Recording, Microphone, Automation) survive every update.
-It runs with its local environment off and reaches the fork server's launchd job; a cold Dock click
-starts that job when the server isn't answering and opens the window once it is healthy.
+Its local environment is the fork server's launchd job: the app attaches to that server instead of
+spawning one, and signs in with no pairing. A cold Dock click starts the job when the server isn't
+answering and opens the window once it is healthy.
 
 - **Hooks:** `scripts/personal/build-personal-app.ts` runs upstream's packager
   (`scripts/build-desktop-artifact.ts`, unsigned mac `dir`), which names the bundle and its helpers
@@ -739,14 +740,30 @@ starts that job when the server isn't answering and opens the window once it is 
   `scripts/personal/t3-personal.entitlements.plist` (upstream's set minus the profile-only ones).
   In the app, `apps/desktop/src/personal/personalApp.ts` reads that environment:
   `DesktopUserData.ts` takes the Chromium profile from `T3_PERSONAL_USER_DATA_DIR`, and
-  `DesktopApp.ts` calls `ensureServer` where it skips the local environment, which kickstarts (or
-  bootstraps) `T3_PERSONAL_SERVER_JOB` and waits up to 90 s for `T3_PERSONAL_SERVER_URL`. A job the
-  server tool disabled (its `rollback`) stays down. Dev and upstream builds set none of these.
+  `DesktopApp.ts` calls `ensureServer`, which kickstarts (or bootstraps) `T3_PERSONAL_SERVER_JOB`
+  and waits up to 90 s for `T3_PERSONAL_SERVER_URL`. A job the server tool disabled (its
+  `rollback`) stays down. Dev and upstream builds set none of these.
+- **Attach:** the server tool writes a desktop bootstrap secret (`~/.t3/personal/desktop-secret`, 0600) and names it as `T3_PERSONAL_SERVER_SECRET_FILE` in both the job's plist and the app's
+  `LSEnvironment`. The server reads it in `cli/config.ts` (`apps/server/src/personal/attachedDesktop.ts`)
+  and accepts the rotating desktop tokens it derives, without a `desktopBootstrapToken`, so it
+  stays a launchd job rather than a desktop-supervised server. With the secret present,
+  `apps/desktop/src/personal/attachedServer.ts` gives the primary backend the job's URL and secret
+  in `DesktopBackendConfiguration.ts`, and `DesktopApp.ts` starts it without claiming a port or
+  checking the home owner. The process the backend manager supervises is a placeholder (Electron as
+  Node, exiting with the app), and readiness is the job's `/.well-known/t3/environment`, so the
+  renderer's Local bootstrap and bearer exchange reach the launchd server unchanged. The first
+  attached launch in a T3 home (marker `<stateDir>/personal-local-attached`) turns the local
+  environment on and removes the bearer connection paired by hand to the same environment id; after
+  that the Settings toggle is William's. Without the secret file the app behaves as before. The
+  attached primary has no desktop control channels: the in-app browser host and the desktop
+  telemetry fds don't reach the launchd server, as with the old saved connection, and Settings'
+  network-exposure controls don't change the job (its host and port come from the plist).
 - **Why there:** Electron finds its helper apps by the product name, so the build must name the
   bundle; renaming it afterwards breaks the launch. `resolveUserDataPath` is the one place the
   profile is chosen, and without the hook the app shares Nightly's `t3code-v2` profile and loses
-  the single-instance lock to it. `startLocalBackend` is where the desktop decides it runs no local
-  environment.
+  the single-instance lock to it. `startLocalBackend` is where the desktop decides whether and how
+  it runs a local environment. `DesktopBackendConfiguration.ts` makes the primary's start config and
+  the secret its tokens derive from, and the server learns its secret only in `cli/config.ts`.
 - **Builds and the swap:** the vault's `t3_personal_server.py build` runs the packager into
   `<slot>/.personal-app/` (about a minute, on top of the server build) and passes the environment;
   its `restart` installs the app in `~/Applications/T3 Personal.app` once the new server is
@@ -755,12 +772,15 @@ starts that job when the server isn't answering and opens the window once it is 
   Gatekeeper doesn't check it, and TCC keys on the bundle id and signing team.
 - **Check:** `node apps/desktop/scripts/personal/signed-app-check.mjs --app <path>/T3\ Personal.app
   --out <dir>` launches the built bundle in isolation (own `HOME`, T3 home, profile, mock keychain,
-  a fork server on a free port behind its own launchd job). It shows the cold click (the app
-  bootstraps the job and opens once healthy), pairing through the UI with a thread in the sidebar,
-  a second launch handing over to the running app, and a relaunch after Quit with the server
-  stopped. It never `open`s the bundle: LaunchServices would apply the real `LSEnvironment`.
+  a fork server on a free port behind its own launchd job, with a shared secret). It shows the
+  old setup first (no secret: local environment off, paired through the UI), then the first
+  attached launch adopting it (Local shows the thread, the paired connection is gone), a second
+  launch handing over to the running app, a relaunch after Quit with the server stopped, and a
+  fresh profile's cold click landing in Local with the thread and no pairing. Each attached launch
+  checks that the app started no server of its own. It never `open`s the bundle: LaunchServices
+  would apply the real `LSEnvironment`.
 
-Files: `apps/desktop/src/personal/`, `apps/desktop/src/app/DesktopApp.ts`, `apps/desktop/src/app/DesktopUserData.ts`, `scripts/build-desktop-artifact.ts`
+Files: `apps/desktop/src/personal/`, `apps/desktop/src/app/DesktopApp.ts`, `apps/desktop/src/app/DesktopUserData.ts`, `apps/desktop/src/backend/DesktopBackendConfiguration.ts`, `apps/server/src/personal/attachedDesktop.ts`, `apps/server/src/cli/config.ts`, `scripts/build-desktop-artifact.ts`
 
 ### `maintenance`
 
@@ -969,11 +989,12 @@ the first connected environment that answers it (`requestFirstAnswering`), this 
 first. Server side, a fork route admits its caller with `authenticateRawRouteWithScope`, which
 accepts all three.
 
-William's window, "T3 Personal.app" (`personalApp`), has no local environment
-(`localEnvironmentEnabled: false` in its `desktop-settings.json`). It reaches the live fork server at `127.0.0.1:3773` as a saved
-connection paired with this device's DPoP key, so nothing it shows comes from a "primary"
-environment, and a feature that passes in a dev instance can still be missing there. Check every
-fork feature in that configuration before calling it done:
+William's window, "T3 Personal.app" (`personalApp`), attaches its local environment to the live
+fork server at `127.0.0.1:3773` (a desktop bearer session, no desktop control channels). Other
+devices, and windows from builds before the attach, reach it as a saved connection paired with
+their DPoP key, where nothing comes from a "primary" environment, so a feature that passes in a dev
+instance can still be missing there. Check every fork feature in that configuration before calling
+it done:
 
 ```sh
 (cd apps/server && vp pack) && (cd apps/desktop && vp pack) && node apps/desktop/scripts/ensure-electron-runtime.mjs
