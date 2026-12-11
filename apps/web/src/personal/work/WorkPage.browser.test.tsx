@@ -13,6 +13,8 @@ import { WorkPage } from "./WorkPage";
 
 const environmentId = EnvironmentId.make("local");
 const DNS_REQUEST = "decision:item-W20-a:3";
+const NEWSLETTER_REQUEST = "decision:item-W21-a:0";
+const BRIEF = "/briefs/winter-newsletter/index.md";
 
 // The owner thread's open card, as its projection would hold it; the answer is captured.
 const mocks = vi.hoisted(() => ({
@@ -41,7 +43,57 @@ vi.mock("@t3tools/client-runtime/state/thread-requests", async (importOriginal) 
           },
         ],
       },
+      {
+        requestId: NEWSLETTER_REQUEST,
+        questions: [
+          {
+            id: "decision",
+            header: "W21 · Winter newsletter",
+            question: "Read the draft and approve it or mark changes.",
+            options: [{ label: "Approve", description: "Send it Friday" }],
+          },
+        ],
+      },
     ],
+  }),
+}));
+// The newsletter card carries its draft as markdown text and links its brief, a markdown file.
+vi.mock("~/state/environments", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/state/environments")>()),
+  useEnvironmentHttpBaseUrl: () => "http://work.test",
+}));
+vi.mock("../workItems/workItemsClient", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../workItems/workItemsClient")>()),
+  fetchDecisionAttachment: async (_environmentId: unknown, requestId: string) =>
+    requestId === NEWSLETTER_REQUEST
+      ? {
+          attachment: {
+            title: "Draft",
+            text: "## Winter at the shop\n\n- **Snow day** hours\n- Pantry drive",
+            open: [{ target: BRIEF, label: "Brief" }],
+          },
+          fallback: "",
+        }
+      : { attachment: null, fallback: "" },
+}));
+vi.mock("~/components/files/projectFilesQueryState", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/components/files/projectFilesQueryState")>()),
+  useProjectFileQuery: (_environmentId: unknown, _cwd: string, path: string | null) => ({
+    data:
+      path === BRIEF
+        ? {
+            relativePath: BRIEF,
+            contents: "# Brief\n\nKeep it to **one** page.",
+            byteLength: 40,
+            truncated: false,
+          }
+        : null,
+    error: null,
+    isPending: false,
+    readError: null,
+    isNotFile: false,
+    isFile: path === BRIEF,
+    refresh: () => undefined,
   }),
 }));
 vi.mock("~/state/use-orchestration-command", () => ({
@@ -103,7 +155,7 @@ function seed() {
             status: "waiting on William",
             needs: "review",
             updatedAt: "2026-12-09T10:00:00.000Z",
-            card: card("decision:item-W21-a:0", "Read the draft and approve it or mark changes."),
+            card: card(NEWSLETTER_REQUEST, "Read the draft and approve it or mark changes.", true),
           }),
           item({ ref: "W2", title: "Old task", status: "done" }),
         ],
@@ -227,7 +279,39 @@ describe("Work page", () => {
       environmentId,
       input: { threadId: "thread-a", requestId: DNS_REQUEST, answers: { decision: "Done" } },
     });
-    // The pane keeps the answer after the card leaves the projection.
-    await expect.element(page.getByTestId("work-detail").getByText("Answered: Done")).toBeVisible();
+    // The pile moves on: the next ask opens, with the answer just given noted above it.
+    const detail = page.getByTestId("work-detail");
+    await expect.element(detail.getByRole("heading", { name: /Winter newsletter/ })).toBeVisible();
+    await expect.element(detail.getByText("Answered W20: Done")).toBeVisible();
+  });
+
+  it("keeps the answer in the pane when no other ask is left", async () => {
+    seed();
+    await using _screen = await renderPage("/work?status=waiting&needs=do");
+    await page.getByRole("option", { name: "W20 Point the site at the new host" }).click();
+    const detail = page.getByTestId("work-detail");
+    await detail.getByRole("button", { name: "Done" }).click();
+    await expect.element(detail.getByText("Answered: Done")).toBeVisible();
+    await expect.element(detail.getByRole("heading", { name: /new host/ })).toBeVisible();
+  });
+
+  it("shows a markdown attachment and a markdown brief rendered, with their source a click away", async () => {
+    seed();
+    await using _screen = await renderPage("/work?status=waiting");
+    await page.getByRole("option", { name: "W21 Winter newsletter" }).click();
+    const draft = page.getByTestId("work-detail").getByRole("region", { name: "Draft" });
+    await expect.element(draft.getByRole("heading", { name: "Winter at the shop" })).toBeVisible();
+    await expect
+      .element(draft.getByText("Snow day", { exact: true }))
+      .toHaveProperty("tagName", "STRONG");
+    await draft.getByRole("button", { name: "Source" }).click();
+    await expect.element(draft.getByText(/## Winter at the shop/)).toBeVisible();
+
+    // The brief the card links opens below it, rendered.
+    const brief = page.getByTestId("rendered-markdown");
+    await expect.element(brief.getByRole("heading", { name: "Brief" })).toBeVisible();
+    await expect
+      .element(brief.getByText("one", { exact: true }))
+      .toHaveProperty("tagName", "STRONG");
   });
 });

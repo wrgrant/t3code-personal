@@ -3,7 +3,7 @@ import * as NodeSqlite from "node:sqlite";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -995,5 +995,169 @@ it.effect("carries a card's attachment in its record and, as markdown, in its qu
       assert.equal(yield* question(), "Post this now?\n\nMatte matches the trim.");
       assert.isUndefined(store.card(requestId)?.attachment);
     }),
+  );
+});
+
+describe("t3_record_answer: an answer William gave in chat, recorded on the card", () => {
+  const ownerId = ThreadId.make("alder-owner");
+  const chatId = ThreadId.make("alder-chat");
+  const chatLink = "[Chief of staff](t3-thread://v2/alder/alder-chat)";
+
+  /** The chat thread William answers in, beside the owner thread. */
+  const openChat = Effect.gen(function* () {
+    yield* (yield* Orchestrator.OrchestratorV2).dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("alder-chat-create"),
+      createdBy: "user",
+      creationSource: "web",
+      threadId: chatId,
+      projectId: ProjectId.make(`${ownerId}-project`),
+      title: "Chief of staff",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: process.cwd(),
+    });
+  });
+
+  /** An item in the owner thread with its card raised at the clock's now. */
+  const raise = (store: WorkItemStore) =>
+    Effect.gen(function* () {
+      const item = store.add({ ownerThreadId: ownerId, requester: "william", title: "Trim" }, 1);
+      yield* (yield* Orchestrator.OrchestratorV2).dispatch(openCard(ownerId, item.ref, "alder"));
+      return { item, requestId: `decision:${item.id}:${store.get(item.id)!.revision}` };
+    });
+
+  const setUp = (store: WorkItemStore) => Effect.andThen(openChat, raise(store));
+
+  const say = (
+    key: string,
+    text: string,
+    from: { createdBy: "user" | "agent"; creationSource: "web" | "mcp" } = {
+      createdBy: "user",
+      creationSource: "web",
+    },
+  ) =>
+    Effect.gen(function* () {
+      yield* (yield* Orchestrator.OrchestratorV2).dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`alder-say-${key}`),
+        threadId: chatId,
+        messageId: MessageId.make(`alder-message-${key}`),
+        text,
+        attachments: [],
+        ...from,
+        dispatchMode: { type: "queue_after_active" },
+      });
+      return `alder-message-${key}`;
+    });
+
+  const record = (item: string, messageId: string | undefined, answer = "Satin") =>
+    WorkItems.recordChatAnswer({
+      callerThreadId: chatId,
+      threadLink: chatLink,
+      item,
+      answer,
+      messageId,
+      commandId: CommandId.make(`alder-record-${messageId ?? "latest"}`),
+    });
+
+  const refusal = <A, R>(effect: Effect.Effect<A, unknown, R>) =>
+    Effect.flip(effect).pipe(Effect.map((error) => (error as { message?: string }).message ?? ""));
+
+  it.effect(
+    "closes the card through the click's path, marked as from chat, and wakes the owner",
+    () =>
+      withThread(ownerId, (store) =>
+        Effect.gen(function* () {
+          const { item, requestId } = yield* setUp(store);
+          yield* TestClock.adjust("1 minute");
+          const messageId = yield* say("answer", "Go with satin, it wipes clean.");
+
+          const result = yield* record(item.id, messageId);
+          const source = `From William in chat, via ${chatLink} (message ${messageId}): "Go with satin, it wipes clean."`;
+          assert.equal(result.source, source);
+
+          const card = store.card(requestId)!;
+          assert.equal(card.state, "answered");
+          assert.deepEqual(card.history.at(-1), {
+            at: card.closedAt!,
+            event: "answered",
+            reason: source,
+          });
+          const owner = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(ownerId);
+          assert.equal(owner.runtimeRequests.find((r) => r.id === requestId)?.status, "resolved");
+          const reply = owner.messages.find(
+            (message) => message.id === `async-answer:${requestId}`,
+          );
+          assert.equal(reply?.text, `Satin\n\n${source}`);
+          // The owner wakes: the answer starts its next turn, as a click's does.
+          assert.equal(owner.runs.find((run) => run.id === reply!.runId)?.status, "starting");
+          yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+          assert.equal(store.get(item.id)?.status, "done");
+        }),
+      ),
+  );
+
+  it.effect("with no message named, uses William's latest typed message, not an agent's", () =>
+    withThread(ownerId, (store) =>
+      Effect.gen(function* () {
+        const { item, requestId } = yield* setUp(store);
+        yield* TestClock.adjust("1 minute");
+        const his = yield* say("his", "Satin.");
+        yield* say("agent", "Noted, recording it.", { createdBy: "agent", creationSource: "mcp" });
+        const result = yield* record(item.id, undefined);
+        assert.equal(result.messageId, his);
+        assert.equal(store.card(requestId)?.state, "answered");
+      }),
+    ),
+  );
+
+  it.effect("refuses an agent's message, a missing one, and one older than the card", () =>
+    withThread(ownerId, (store) =>
+      Effect.gen(function* () {
+        yield* openChat;
+        const early = yield* say("early", "Satin, I think.");
+        yield* TestClock.adjust("1 minute");
+        const { item, requestId } = yield* raise(store);
+        yield* TestClock.adjust("1 minute");
+        const agent = yield* say("agent", "Satin.", { createdBy: "agent", creationSource: "mcp" });
+
+        assert.include(yield* refusal(record(item.id, agent)), "wasn't typed by William");
+        assert.include(
+          yield* refusal(record(item.id, "alder-nowhere")),
+          "No message alder-nowhere",
+        );
+        assert.include(yield* refusal(record(item.id, early)), "older than the card");
+        // With no message of his since the card asked, the latest one is too old as well.
+        assert.include(yield* refusal(record(item.id, undefined)), "older than the card");
+        // Nothing was recorded: the card is still open for him.
+        assert.equal(store.card(requestId)?.state, "open");
+        assert.lengthOf(yield* pendingCards(ownerId), 1);
+      }),
+    ),
+  );
+
+  it.effect("refuses a card already answered, and an item with no card", () =>
+    withThread(ownerId, (store) =>
+      Effect.gen(function* () {
+        const { item, requestId } = yield* setUp(store);
+        yield* TestClock.adjust("1 minute");
+        const messageId = yield* say("late", "Satin.");
+        // He answered on the card first.
+        yield* (yield* Orchestrator.OrchestratorV2).dispatch(
+          answerCard(ownerId, requestId, "alder-click", "Matte"),
+        );
+        assert.include(yield* refusal(record(item.id, messageId)), "already answered");
+        const bare = store.add({ ownerThreadId: ownerId, requester: "william", title: "Bare" }, 2);
+        assert.include(yield* refusal(record(bare.id, messageId)), "has no open card");
+        const owner = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(ownerId);
+        assert.equal(
+          owner.messages.find((message) => message.id === `async-answer:${requestId}`)?.text,
+          "Matte",
+        );
+      }),
+    ),
   );
 });

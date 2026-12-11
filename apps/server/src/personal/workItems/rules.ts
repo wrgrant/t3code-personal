@@ -340,6 +340,96 @@ export const withdrawCard = (
     };
   });
 
+/** The open card a chat answer records on: the item by id, or by ref in `threadId`. */
+export const chatAnswerCard = (
+  store: WorkItemStore,
+  threadId: string,
+  idOrRef: string,
+): RuleResult<{ readonly item: WorkItem; readonly card: DecisionCard }> => {
+  const item = store.find(idOrRef, threadId);
+  if (item === undefined) return fail("invalid_request", `No work item ${idOrRef}.`);
+  const card = store.openCards({ itemId: item.id })[0];
+  if (card !== undefined) return { ok: true, value: { item, card } };
+  const last = store.latestCard(item.id);
+  return fail(
+    "invalid_request",
+    last === undefined
+      ? `${item.id} has no open card to answer.`
+      : `${item.id}'s card is already ${last.state}, so there is nothing to record.`,
+  );
+};
+
+/** The parts of a chat message `chatAnswerProblem` reads. */
+export interface ChatAnswerMessage {
+  readonly id: string;
+  readonly role: string;
+  readonly createdBy: string;
+  readonly creationSource: string;
+  readonly createdAt: number;
+  readonly senderThreadId?: unknown;
+  readonly scheduledTaskId?: unknown;
+  readonly linkedSender?: unknown;
+}
+
+/** Where a person types a message. Agents, tasks and the server write as `mcp`, `provider`, `server`. */
+const TYPED_SOURCES: ReadonlySet<string> = new Set(["web", "mobile"]);
+
+/** A message William typed himself, not one an agent, task or another thread sent. */
+export const isTypedByUser = (message: ChatAnswerMessage) =>
+  message.role === "user" &&
+  message.createdBy === "user" &&
+  TYPED_SOURCES.has(message.creationSource) &&
+  message.senderThreadId === undefined &&
+  message.scheduledTaskId === undefined &&
+  message.linkedSender === undefined;
+
+/** When the card last asked its question: raised, or amended in place since. */
+const askedAt = (card: Pick<DecisionCard, "raisedAt" | "history">) =>
+  card.history.reduce(
+    (latest, event) =>
+      event.event === "raised" || event.event === "amended" ? Math.max(latest, event.at) : latest,
+    card.raisedAt,
+  );
+
+/**
+ * Why `message` can't stand as William's answer to `card`, or undefined when it can: he typed it
+ * himself, after the card last asked its question.
+ */
+export const chatAnswerProblem = (
+  message: ChatAnswerMessage,
+  card: Pick<DecisionCard, "raisedAt" | "history">,
+) => {
+  if (!isTypedByUser(message)) {
+    return `Message ${message.id} wasn't typed by William, so it can't record his answer.`;
+  }
+  if (message.createdAt <= askedAt(card)) {
+    return `Message ${message.id} is older than the card's question, so it can't answer it.`;
+  }
+  return undefined;
+};
+
+const QUOTE_LENGTH = 200;
+
+/**
+ * The line that marks an answer as given in chat: on the card's history and under the owner's
+ * follow-up. `threadLink` is a markdown link to the thread, labelled with its title.
+ */
+export const chatAnswerSource = (input: {
+  readonly threadLink: string;
+  readonly messageId: string;
+  readonly words: string;
+}) => {
+  const words = input.words.replace(/\s+/gu, " ").trim();
+  const quote =
+    Array.from(words).length > QUOTE_LENGTH
+      ? `${Array.from(words)
+          .slice(0, QUOTE_LENGTH - 1)
+          .join("")
+          .trimEnd()}…`
+      : words;
+  return `From William in chat, via ${input.threadLink} (message ${input.messageId}): "${quote}"`;
+};
+
 /** What a tool or the CLI returns for an open card. */
 export const presentCard = (card: DecisionCard, item: WorkItem | undefined, now: number) => {
   const minutes = Math.max(0, Math.round((now - card.raisedAt) / 60_000));

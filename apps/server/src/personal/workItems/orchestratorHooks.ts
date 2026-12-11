@@ -29,6 +29,7 @@ import type {
   ProjectionStoreV2Shape,
 } from "../../orchestration-v2/ProjectionStore.ts";
 import {
+  CHAT_SOURCE_KEY,
   changedItemNote,
   decisionRequestId,
   type DecisionOpenPayload,
@@ -382,9 +383,9 @@ export const cancelledBySettle = (request: { readonly id: string }) =>
   !isDecisionRequestId(request.id);
 
 /**
- * A decision answer goes back as a queued follow-up. At the card's revision it queues the
- * replay-safe close of that revision, committed with the answer; after a change it goes back led by
- * the item's current revision and leaves the item open. Other questions: undefined.
+ * A decision answer goes back as a queued follow-up, with the replay-safe close of its revision; an
+ * answer to a changed item goes back flagged and leaves it open. A chat answer's `chatSource` goes
+ * on the card's history and under the answer. Other questions: undefined.
  */
 export const answer = Effect.fn("WorkItems.answer")(function* (
   command: RuntimeRequestRespond,
@@ -393,8 +394,11 @@ export const answer = Effect.fn("WorkItems.answer")(function* (
 ) {
   const decision = parseDecisionRequestId(command.requestId);
   if (decision === undefined) return undefined;
-  const text = typeof answers?.decision === "string" ? answers.decision.trim() : "";
-  if (text === "") return yield* Effect.fail("Enter a decision before sending.");
+  const answer = typeof answers?.decision === "string" ? answers.decision.trim() : "";
+  if (answer === "") return yield* Effect.fail("Enter a decision before sending.");
+  const chatSource = answers?.[CHAT_SOURCE_KEY];
+  const source = typeof chatSource === "string" && chatSource !== "" ? chatSource : undefined;
+  const text = source === undefined ? answer : `${answer}\n\n${source}`;
   const item = yield* WorkItems.findDecisionItem(command.threadId, decision.itemId).pipe(
     Effect.orElseSucceed(() => undefined),
   );
@@ -404,7 +408,7 @@ export const answer = Effect.fn("WorkItems.answer")(function* (
     );
   }
   // Atomic with a withdrawal from outside the thread lock: one of the two wins.
-  const withdrawn = yield* WorkItems.respondToCard(command.requestId, "answered");
+  const withdrawn = yield* WorkItems.respondToCard(command.requestId, "answered", source);
   if (withdrawn !== undefined) return yield* Effect.fail(Rules.withdrawnAnswer(withdrawn));
   const followUp = {
     dispatchMode: { type: "queue_after_active" } as const,
@@ -414,7 +418,7 @@ export const answer = Effect.fn("WorkItems.answer")(function* (
     return { ...followUp, text: `${changedItemNote(item)}\n\n${text}` };
   }
   // Putting the ask off never closes the item: it stays waiting, and its owner wakes to re-ask.
-  if (Rules.isLaterAnswer(text)) {
+  if (Rules.isLaterAnswer(answer)) {
     const at = yield* WorkItems.deferAsk(command.threadId, item.id);
     const when = DateTime.formatIso(DateTime.makeUnsafe(at));
     return {

@@ -8,9 +8,11 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Notification,
   OrchestratorMcpFailure,
+  RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -27,6 +29,7 @@ import * as Rules from "./rules.ts";
 import * as ThreadIds from "./threadIds.ts";
 import * as WorkIndex from "./workIndex.ts";
 import {
+  CHAT_SOURCE_KEY,
   decisionClosePayload,
   WAKE_MESSAGE_PREFIX,
   type WorkItemDecisionRef,
@@ -504,10 +507,11 @@ export const decisionCard = (requestId: string) => Effect.sync(() => current?.ca
 export const respondToCard = Effect.fn("WorkItems.respondToCard")(function* (
   requestId: string,
   state: "answered" | "dismissed",
+  reason?: string,
 ) {
   const store = current;
   const now = yield* Clock.currentTimeMillis;
-  return store?.transaction(() => store.respondToCard(requestId, state, now));
+  return store?.transaction(() => store.respondToCard(requestId, state, now, reason ?? null));
 });
 
 export const raiseCard = Effect.fn("WorkItems.raiseCard")(function* (input: CardRaise) {
@@ -579,6 +583,71 @@ export const withdrawCard = Effect.fn("WorkItems.withdrawCard")(function* (
   );
   if (result.withdrawn) yield* sendCardClosure(store, result.card, commandId);
   return result;
+});
+
+/** How far back a chat answer looks for William's latest message when it names none. */
+const CHAT_ANSWER_LOOKBACK = 50;
+
+/**
+ * Records an answer William gave in a chat (the caller's thread) on an item's open card, by the same
+ * answer a click on the card sends: `runtime-request.respond` on the card's thread, which closes the
+ * card and item and wakes the owner. The cited message (by default his latest in the chat) must be
+ * one he typed after the card asked; `chatSource` says so on the card's history and in the wake.
+ */
+export const recordChatAnswer = Effect.fn("WorkItems.recordChatAnswer")(function* (input: {
+  readonly callerThreadId: string;
+  /** A markdown link to the caller's thread, labelled with its title. */
+  readonly threadLink: string;
+  readonly item: string;
+  readonly answer: string;
+  readonly messageId: string | undefined;
+  readonly commandId: CommandId;
+}) {
+  const store = yield* requireStore;
+  const { item, card } = yield* orFail(
+    Rules.chatAnswerCard(store, input.callerThreadId, input.item),
+  );
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const { messages } = yield* threads.getThreadRecords(
+    ThreadId.make(input.callerThreadId),
+    ["messages"],
+    input.messageId === undefined
+      ? { messageRoles: ["user"], recentMessageLimit: CHAT_ANSWER_LOOKBACK }
+      : { messageIds: [MessageId.make(input.messageId)] },
+  );
+  const candidates = messages.map((message) => ({
+    ...message,
+    createdAt: DateTime.toEpochMillis(message.createdAt),
+  }));
+  const message =
+    input.messageId === undefined
+      ? candidates.filter(Rules.isTypedByUser).at(-1)
+      : candidates.find((candidate) => candidate.id === input.messageId);
+  const refuse = (message: string) =>
+    new OrchestratorMcpFailure({ code: "invalid_request", message });
+  if (message === undefined) {
+    return yield* refuse(
+      input.messageId === undefined
+        ? "William hasn't written in this thread, so there is no answer of his to record."
+        : `No message ${input.messageId} in this thread.`,
+    );
+  }
+  const problem = Rules.chatAnswerProblem(message, card);
+  if (problem !== undefined) return yield* refuse(problem);
+  const messageId = message.id;
+  const source = Rules.chatAnswerSource({
+    threadLink: input.threadLink,
+    messageId,
+    words: message.text,
+  });
+  const result = yield* threads.dispatch({
+    type: "runtime-request.respond",
+    commandId: input.commandId,
+    threadId: ThreadId.make(card.threadId),
+    requestId: RuntimeRequestId.make(card.requestId),
+    answers: { decision: input.answer.trim(), [CHAT_SOURCE_KEY]: source },
+  });
+  return { item: item.id, messageId, source, sequence: result.sequence };
 });
 
 const TURN_CONTEXT_TIMEOUT_MS = 2_000;

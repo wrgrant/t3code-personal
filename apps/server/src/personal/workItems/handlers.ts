@@ -140,6 +140,27 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
         return { withdrawn: result.withdrawn, message: result.message };
       }),
   ),
+  // Writes the card's owner thread as William's answer would; the caller must be able to write.
+  t3_record_answer: McpToolAccess.writesThreads(
+    () => [undefined],
+    (input) =>
+      Effect.gen(function* () {
+        const { scope, projection } = yield* readThread();
+        const result = yield* WorkItems.recordChatAnswer({
+          callerThreadId: String(projection.thread.id),
+          threadLink: threadLinkFor(scope, projection.thread.id, projection.thread.title),
+          item: input.item,
+          answer: input.answer,
+          messageId: input.messageId,
+          commandId: yield* newCommandId(),
+        }).pipe(
+          Effect.mapError((error) =>
+            error._tag === "OrchestratorMcpFailure" ? error : dispatchFailure(error),
+          ),
+        );
+        return { recorded: `Recorded on ${result.item}'s card. ${result.source}` };
+      }),
+  ),
   t3_list_decisions: McpToolAccess.readsAsCaller((input) =>
     Effect.map(WorkItems.listOpenCards(input.threadId), (cards) => ({ cards })),
   ),

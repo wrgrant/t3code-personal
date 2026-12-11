@@ -240,6 +240,12 @@ export const isDecisionRequestId = (id: string) => parseDecisionRequestId(id) !=
 export const parseDecisionAnswerMessageId = (id: string) =>
   id.startsWith(ANSWER_PREFIX) ? parseDecisionRequestId(id.slice(ANSWER_PREFIX.length)) : undefined;
 
+/**
+ * The answer key `t3_record_answer` adds beside `decision`: the line saying William gave this answer
+ * in chat, and where. The answer hook puts it on the card's history and under the owner's follow-up.
+ */
+export const CHAT_SOURCE_KEY = "chatSource";
+
 /** The answer's lead sentence when its item changed after the card was raised. */
 const CHANGED_ITEM = "The item is now at revision ";
 export const changedItemNote = (item: { readonly revision: number; readonly status: string }) =>
