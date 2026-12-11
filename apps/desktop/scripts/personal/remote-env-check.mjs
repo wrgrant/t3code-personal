@@ -1,7 +1,6 @@
-// Personal fork: checks fork features in William's configuration (dev Electron, local environment
-// off, paired to a second fork server). Usage and what it starts: apps/web/src/personal/README.md.
-// Electron gets its own HOME and a mock keychain and is launched directly, never through
-// dev-electron.mjs, which would take t3code-dev:// links from the live window.
+// Personal fork: checks fork features in William's configuration. Usage: apps/web/src/personal/README.md.
+// Electron runs with its own HOME, never through dev-electron.mjs (it would take t3code-dev:// links).
+// Quiet unless `--show`: the window never comes to the front, and focus-guard.mjs fails the check if it does.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
@@ -9,6 +8,12 @@ import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
+import {
+  QUIET_CHECK_ENV,
+  describeFocusReport,
+  quietFromArgs,
+  startFocusGuard,
+} from "./focus-guard.mjs";
 
 const desktopDir = NodePath.resolve(
   NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)),
@@ -20,6 +25,7 @@ const { chromium } = require("playwright-core");
 
 const args = process.argv.slice(2);
 const keep = args.includes("--keep");
+const quiet = quietFromArgs(args);
 const outIndex = args.indexOf("--out");
 const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-remote-env-"));
 const outDir = outIndex === -1 ? dir : NodePath.resolve(args[outIndex + 1]);
@@ -80,6 +86,7 @@ const runServerCli = (cliArgs) =>
   );
 
 let browser;
+const focusGuard = startFocusGuard();
 try {
   // The fork server, with fake build slots that have a build staged.
   const slots = NodePath.join(dir, "slots");
@@ -440,7 +447,12 @@ child.on("exit", (code) => process.exit(code ?? 0));
     {
       name: "desktop",
       cwd: desktopDir,
-      env: { ...clientEnv, HOME: NodePath.join(dir, "home"), T3CODE_HOME: clientHome },
+      env: {
+        ...clientEnv,
+        HOME: NodePath.join(dir, "home"),
+        T3CODE_HOME: clientHome,
+        ...(quiet ? QUIET_CHECK_ENV : {}),
+      },
     },
   );
   browser = await waitFor(() => chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`), "Electron");
@@ -956,12 +968,16 @@ child.on("exit", (code) => process.exit(code ?? 0));
             .join(", ")}`
     }`,
   );
+  const focus = await focusGuard.stop();
+  console.log(describeFocusReport(focus));
+  if (quiet && focus.stolen.length > 0) throw new Error("a check window came to the front");
   console.log(`PASS. Screenshot: ${screenshot}`);
 } catch (error) {
   console.error(`FAIL: ${error instanceof Error ? error.message : String(error)}`);
   console.error(`Logs: ${dir}`);
   process.exitCode = 1;
 } finally {
+  await focusGuard.stop();
   await browser?.close().catch(() => {});
   for (const child of children) {
     try {

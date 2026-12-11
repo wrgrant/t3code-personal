@@ -1,7 +1,7 @@
-// Personal fork: checks a built "T3 Personal.app" in isolation (README: personalApp).
-//   node apps/desktop/scripts/personal/signed-app-check.mjs --app "<path>/T3 Personal.app" --out <dir>
-//     [--require-full-disk-access]  (fail unless an agent can list ~/Library/Mail, once T3 Personal has it)
-// Never `open` the bundle here: LaunchServices would apply its real LSEnvironment.
+// Personal fork: checks a built "T3 Personal.app" in isolation (README: personalApp, quietChecks).
+//   signed-app-check.mjs --app "<path>/T3 Personal.app" --out <dir> [--require-full-disk-access] [--show]
+// Never `open` the bundle: LaunchServices would apply its real LSEnvironment and activate it.
+// Quiet unless `--show`: no window comes to the front, and focus-guard.mjs fails the check if one does.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -10,6 +10,12 @@ import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
+import {
+  QUIET_CHECK_ENV,
+  describeFocusReport,
+  quietFromArgs,
+  startFocusGuard,
+} from "./focus-guard.mjs";
 
 const desktopDir = NodePath.resolve(
   NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)),
@@ -93,10 +99,13 @@ NodeFS.appendFileSync(${JSON.stringify(agentProbeLog)}, JSON.stringify({ pid: pr
 `,
 );
 const requireFullDiskAccess = args.includes("--require-full-disk-access");
+const quiet = quietFromArgs(args);
 
 const apps = [];
 let browser;
 const results = [];
+// The server job is launchd's child, not ours, so its pid is named explicitly.
+const focusGuard = startFocusGuard({ extraPids: () => [Number(jobPid())] });
 try {
   const serverPort = await freePort();
   const serverUrl = `http://127.0.0.1:${serverPort}`;
@@ -183,6 +192,7 @@ try {
           T3_PERSONAL_SERVER_JOB: label,
           T3_PERSONAL_SERVER_URL: serverUrl,
           T3_PERSONAL_SERVER_PLIST: plist,
+          ...(quiet ? QUIET_CHECK_ENV : {}),
           // A build before the attach had no secret in its LSEnvironment.
           ...(attach ? { T3_PERSONAL_SERVER_SECRET_FILE: secretFile } : {}),
         },
@@ -459,6 +469,9 @@ try {
     `Fresh profile, cold click: thread visible after ${Date.now() - freshStarted} ms with no pairing; ${await assertAttached(freshPage, fresh.child, "fresh")} (${freshShot})`,
   );
 
+  const focus = await focusGuard.stop();
+  results.push(describeFocusReport(focus));
+  if (quiet && focus.stolen.length > 0) throw new Error("a check window came to the front");
   for (const line of results) console.log(line);
   console.log("PASS");
 } catch (error) {
@@ -467,6 +480,7 @@ try {
   console.error(`Logs: ${dir}`);
   process.exitCode = 1;
 } finally {
+  await focusGuard.stop();
   await browser?.close().catch(() => {});
   for (const child of apps) child.kill("SIGTERM");
   await sleep(2_000);

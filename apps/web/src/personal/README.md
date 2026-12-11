@@ -870,9 +870,32 @@ answering and opens the window once it is healthy.
   server tool's does, and every agent the server spawns tries to list `~/Library/Mail` first
   (permission only); the check asserts tccd charged that request to the app's bundle id and
   reports whether Full Disk Access was granted (`--require-full-disk-access` fails without it).
-  It never `open`s the bundle: LaunchServices would apply the real `LSEnvironment`.
+  It never `open`s the bundle: LaunchServices would apply the real `LSEnvironment` and activate it.
+  It runs quiet (`quietChecks`): the app never activates or shows in front, and the focus guard
+  fails the check if it does; `--show` lets the windows come forward.
 
 Files: `apps/desktop/src/personal/`, `apps/desktop/src/app/DesktopApp.ts`, `apps/desktop/src/app/DesktopUserData.ts`, `apps/desktop/src/backend/DesktopBackendConfiguration.ts`, `apps/server/src/personal/attachedDesktop.ts`, `apps/server/src/cli/config.ts`, `scripts/build-desktop-artifact.ts`
+
+### `quietChecks`
+
+Fork checks run while William works at this Mac, so they never take focus or show a window in
+front of him. Quiet is the default; `--show` opts out.
+
+- **Hooks:** `apps/desktop/src/main.ts` imports `personal/quietCheck.ts` first. With
+  `T3_PERSONAL_QUIET_CHECK=1` it sets the activation policy to `prohibited` (no Dock icon, and macOS
+  refuses to activate the app, even through `app.focus({ steal: true })` or a second-instance
+  hand-over), turns `show` into `showInactive`, makes `focus`, `moveTop`, `app.focus` and
+  `app.dock.show` no-ops, and keeps every window transparent and click-through. Windows still paint,
+  so CDP screenshots and `capturePage` work. `remote-env-check.mjs` and `signed-app-check.mjs` set
+  the variable unless given `--show`, and run under `scripts/personal/focus-guard.mjs`, which
+  samples the frontmost app with `lsappinfo` every 200 ms and fails the check if it ever belongs
+  to the check's process tree (by pid: the app under test and William's window are both named
+  "T3 Personal"). Browser tests already run headless (`apps/web/vite.config.ts`).
+- **Why there:** `main.ts` is the desktop's entry, and the first import runs before any window or
+  reveal path exists; patching Electron's window prototype there covers every reveal and focus call
+  site without touching them.
+
+Files: `apps/desktop/src/personal/quietCheck.ts`, `apps/desktop/scripts/personal/focus-guard.mjs`, `apps/desktop/src/main.ts`
 
 ### `maintenance`
 
@@ -1106,4 +1129,6 @@ sent the committed soul, that first-message recall (switched on in Settings › 
 vault-search) shows "Recalled 1 note" for a call-audio message and nothing for its follow-up or
 "gift ideas" notes, saves screenshots, and stops everything. Extend its checks when a new feature calls a
 fork route. It launches Electron directly: `dev-electron.mjs` would take over `t3code-dev://`
-links from the live window.
+links from the live window. It runs quiet (`quietChecks`): Electron never activates or shows in front, the
+focus guard fails the check if it does, and screenshots still save; `--show` lets the window come
+forward.

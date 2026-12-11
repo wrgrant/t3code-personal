@@ -65,6 +65,11 @@
       "feature": "devElectron",
       "why": "Upstream's launcher test stubs the spawn dependencies, which now include the fork's launch wrapper and pgrep."
     },
+    "apps/desktop/src/main.ts": {
+      "lines": 1,
+      "feature": "quietChecks",
+      "why": "main.ts is the desktop's entry, so its first import installs check mode before any window, reveal or focus path exists, without touching each call site."
+    },
     "apps/desktop/src/app/DesktopApp.ts": {
       "lines": 6,
       "feature": "personalApp",
