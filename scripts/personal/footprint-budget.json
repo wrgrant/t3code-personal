@@ -370,7 +370,7 @@
       "why": "TanStack builds routes from the files in routes/, so the Work page needs a route file there; it only mounts WorkPage and reads its search params."
     },
     "apps/web/src/components/sidebar/mainAppLocation.ts": {
-      "lines": 4,
+      "lines": 5,
       "feature": "workPage",
       "why": "The list of utility pages (Back in the sidebar, return to the last thread on leaving) is a hard-coded check here, so the Work page has to be named in it."
     }
