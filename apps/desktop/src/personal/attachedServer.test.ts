@@ -101,6 +101,8 @@ describe("attachedPrimaryConfig", () => {
     assert.strictEqual(config.args[0], "-e");
     assert.notInclude(config.args.join(" "), "bin.mjs");
     assert.strictEqual(config.env.ELECTRON_RUN_AS_NODE, "1");
+    // The backend manager won't start an instance whose entry file is missing.
+    assert.strictEqual(config.entryPath, config.executablePath);
   });
 
   it.effect("encodes as a desktop bootstrap, as the manager does before it spawns", () =>

@@ -63,7 +63,8 @@ export function attachedPrimaryConfig(
   return {
     executablePath: input.executablePath,
     args: ["-e", PLACEHOLDER_SCRIPT],
-    entryPath: url.href,
+    // The manager checks this file exists before each start; the placeholder runs from it.
+    entryPath: input.executablePath,
     cwd: input.cwd,
     env: { ELECTRON_RUN_AS_NODE: "1" },
     extendEnv: true,
