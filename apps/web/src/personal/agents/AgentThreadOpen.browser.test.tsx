@@ -5,9 +5,9 @@ import { expect, it } from "vite-plus/test";
 
 import "~/index.css";
 import { MessagesTimeline } from "~/components/chat/MessagesTimeline";
+import { ThreadTimeline } from "~/components/chat/ThreadTimeline";
 import { render } from "../../../test/render";
 import { useAgentRolesStore } from "./agentRolesStore";
-import { useAgentCheckIn } from "./useAgentCheckIn";
 
 type TimelineProps = ComponentProps<typeof MessagesTimeline>;
 type Entry = TimelineProps["timelineEntries"][number];
@@ -33,10 +33,16 @@ function message(id: string, role: "user" | "assistant", text: string): Entry {
   };
 }
 
-function CheckInTimeline({ entries }: { entries: ReadonlyArray<Entry> }) {
-  const checkIn = useAgentCheckIn(THREAD_KEY, entries, undefined);
+/** The timeline as ChatView mounts it, so an agent thread takes the same path as any other. */
+function AgentThreadTimeline({ entries }: { entries: ReadonlyArray<Entry> }) {
   return (
-    <MessagesTimeline
+    <ThreadTimeline
+      threadDetailRef={null}
+      entriesInput={{ optimisticMessages: [] }}
+      draftEntries={entries}
+      activeThreadKey={THREAD_KEY}
+      syncing={false}
+      detailLoading={false}
       isWorking={false}
       listRef={createRef<LegendListRef | null>()}
       latestRun={null}
@@ -61,13 +67,13 @@ function CheckInTimeline({ entries }: { entries: ReadonlyArray<Entry> }) {
       emptyPlaceholderInset={0}
       liveFollowEnabled
       onIsAtEndChange={() => {}}
-      {...checkIn}
     />
   );
 }
 
-it("sits a short check-in reply just above the composer, not under the divider", async () => {
+it("opens an agent thread at its latest turn with the pane full, no blank band above it", async () => {
   useAgentRolesStore.setState({ roles: { [THREAD_KEY]: "inner" } });
+  // A long thread whose latest turn is still running: its newest reply is one short line.
   const entries = Array.from({ length: 30 }, (_, index) =>
     message(
       `m${index}`,
@@ -77,23 +83,32 @@ it("sits a short check-in reply just above the composer, not under the divider",
   );
   const container = document.createElement("div");
   container.style.cssText = "height: 1200px; width: 900px; display: flex; flex-direction: column;";
-  await using screen = await render(<CheckInTimeline entries={entries} />, { container });
+  await using screen = await render(<AgentThreadTimeline entries={entries} />, { container });
 
-  await expect.element(screen.getByRole("button", { name: "Load earlier turns" })).toBeVisible();
   const reply = screen.getByText("Short latest reply.");
   await expect.element(reply).toBeVisible();
+  const paneTop = container.getBoundingClientRect().top;
   const composerTop = container.getBoundingClientRect().bottom - COMPOSER_INSET;
-  // The windowed thread is far shorter than the pane; the reply still ends just above the
-  // composer rather than leaving the pane's height empty beneath it.
   await expect
     .poll(() => composerTop - reply.element().getBoundingClientRect().bottom)
     .toBeLessThan(80);
-  expect(composerTop - reply.element().getBoundingClientRect().bottom).toBeGreaterThanOrEqual(0);
-
-  // The divider still brings back the rest of the thread.
-  await screen.getByRole("button", { name: "Load earlier turns" }).click();
-  await expect.element(screen.getByText(/^Earlier turn 27\./)).toBeInTheDocument();
+  // Earlier turns fill the pane above the reply: one reaches the pane's top, and the nearest
+  // one ends right above the reply, so no empty band sits anywhere above it.
+  const earlierRects = () =>
+    screen
+      .getByText(/^Earlier turn \d+\./)
+      .elements()
+      .map((element) => element.getBoundingClientRect());
   await expect
-    .element(screen.getByRole("button", { name: "Load earlier turns" }))
-    .not.toBeInTheDocument();
+    .poll(() => Math.min(...earlierRects().map((rect) => rect.top)))
+    .toBeLessThanOrEqual(paneTop + 80);
+  const replyTop = reply.element().getBoundingClientRect().top;
+  const nearestAbove = Math.max(
+    ...earlierRects()
+      .filter((rect) => rect.bottom <= replyTop)
+      .map((rect) => rect.bottom),
+  );
+  expect(replyTop - nearestAbove).toBeLessThan(120);
+  // Agent threads page history the way every other thread does.
+  expect(screen.getByRole("button", { name: "Load earlier turns" }).query()).toBeNull();
 });

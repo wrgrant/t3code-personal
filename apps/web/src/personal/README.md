@@ -167,8 +167,8 @@ Files: `apps/server/src/personal/watch.ts`, `apps/web/src/personal/watch/`, `app
 
 ### `agentsShelf`
 
-Standing agents leave the thread list for a one-line-per-agent shelf above Pinned, and open as a
-check-in: the latest reply, its open items, the composer. The inner circle (role `inner`) lists
+Standing agents leave the thread list for a one-line-per-agent shelf above Pinned. An agent thread
+opens like any other thread, with its work-items strip expanded. The inner circle (role `inner`) lists
 under "Agents"; area-of-focus agents (role `area`) list under "Area agents", which starts
 collapsed. Each section remembers its own collapsed state, hides when empty, and while collapsed
 its header shows its agents' most urgent status: a pending input, then a finished run to review,
@@ -184,11 +184,7 @@ then the working dot (`sectionAttention` in `agentShelf.logic.ts`).
   Not an agent") with `Agents.handleAgentRoleChoice`; the palette items come through
   `usePersonalPaletteItems`. Each row polls the work-items route with `nextWake=1` every 30 s:
   the items go into the strip's store, the wakes into `agentWakesStore.ts`.
-  `ThreadTimeline.tsx` spreads `useAgentCheckIn`, which windows an agent thread's entries to start at
-  the latest assistant message when it was opened and hands upstream's "Load earlier turns" control
-  (and its scroll-to-top auto-load) a handler that shows the rest; then upstream's paging takes
-  over. While windowed it sets `MessagesTimeline`'s `alignItemsAtEnd`, so a reply shorter than the
-  pane sits just above the composer instead of leaving the pane empty beneath it. `WorkItemsStrip` starts expanded for agents.
+  `WorkItemsStrip` starts expanded for agents. The timeline is upstream's, untouched.
 - **Why there:** the partition, menu and timeline are built inline in those files, and filtering
   the partition's input moves agent threads out of every section without touching the sections.
 - **The row** is quiet: the name, the sidebar's input or working dot when one applies (an open
@@ -207,7 +203,7 @@ then the working dot (`sectionAttention` in `agentShelf.logic.ts`).
   schedulers report with `bin/t3-items next-wake` (Work items below). The route also returns the
   latest reported wake that has passed, unless over 24 hours ago, for the missed-wake mark.
 
-Files: `apps/server/src/personal/agentRoles.ts`, `apps/web/src/personal/agents/`, `apps/server/src/server.ts`, `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/chat/ThreadTimeline.tsx`, `apps/web/src/components/chat/MessagesTimeline.tsx`
+Files: `apps/server/src/personal/agentRoles.ts`, `apps/web/src/personal/agents/`, `apps/server/src/server.ts`, `apps/web/src/components/Sidebar.tsx`
 
 ### `agentSoul`
 

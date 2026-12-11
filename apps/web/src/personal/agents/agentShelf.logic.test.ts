@@ -10,7 +10,6 @@ import {
   sectionAttention,
   sortAgents,
   splitAgentSections,
-  windowCheckIn,
 } from "./agentShelf.logic";
 
 describe("agent shelf order", () => {
@@ -200,48 +199,5 @@ describe("agent row", () => {
     expect(formatAgo(min(0), now)).toBe("just now");
     expect(formatAgo(min(-180), now)).toBe("3h ago");
     expect(formatAgo(min(-3000), now)).toBe("2d ago");
-  });
-});
-
-describe("check-in window", () => {
-  const user = (id: string) => ({ id, kind: "message" as const, message: { role: "user" } });
-  const assistant = (id: string) => ({
-    id,
-    kind: "message" as const,
-    message: { role: "assistant" },
-  });
-  const work = (id: string) => ({ id, kind: "work" as const });
-
-  it("starts at the latest assistant message and counts what it holds back", () => {
-    const entries = [user("u1"), assistant("a1"), user("u2"), work("w1"), assistant("a2")];
-    const window = windowCheckIn(entries);
-    expect(window.entries.map((e) => e.id)).toEqual(["a2"]);
-    expect(window.hidden).toBe(4);
-  });
-
-  it("keeps what came after the latest reply, such as William's newer message", () => {
-    const window = windowCheckIn([user("u1"), assistant("a1"), user("u2"), work("w2")]);
-    expect(window.entries.map((e) => e.id)).toEqual(["a1", "u2", "w2"]);
-    expect(window.hidden).toBe(1);
-  });
-
-  it("holds its anchor while the conversation goes on, so William's question stays in view", () => {
-    const opened = windowCheckIn([user("u1"), assistant("a1")]);
-    expect(opened.anchorId).toBe("a1");
-    const later = windowCheckIn(
-      [user("u1"), assistant("a1"), user("u2"), assistant("a2")],
-      opened.anchorId,
-    );
-    expect(later.entries.map((e) => e.id)).toEqual(["a1", "u2", "a2"]);
-    // An anchor no longer loaded falls back to the latest reply.
-    expect(windowCheckIn([user("u1"), assistant("a2")], "gone").entries.map((e) => e.id)).toEqual([
-      "a2",
-    ]);
-  });
-
-  it("shows everything when there is no earlier history to hold back", () => {
-    expect(windowCheckIn([user("u1"), work("w1")]).hidden).toBe(0);
-    expect(windowCheckIn([assistant("a1"), user("u2")]).hidden).toBe(0);
-    expect(windowCheckIn([]).entries).toEqual([]);
   });
 });

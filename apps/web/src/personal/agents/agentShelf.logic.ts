@@ -1,5 +1,3 @@
-import type { TimelineEntry } from "~/session-logic";
-
 /** Inner circle: the agents William talks with. Area: an area-of-focus agent that wakes on items. */
 export type AgentRole = "inner" | "area";
 
@@ -210,34 +208,4 @@ export function agentRowDetail(input: AgentRowInput): string[] {
     input.lastRunAt === null ? "Not run yet" : `Last ran ${formatAgo(input.lastRunAt, input.now)}`,
   );
   return lines;
-}
-
-/**
- * The check-in view's timeline: everything from the anchor on, and how many earlier entries it
- * holds back. The anchor is the latest assistant message when William opened the agent; it stays
- * put while he talks with it, so his new message and the reply stay in view. Pass null to anchor on
- * the latest assistant message now. A thread with no assistant message yet shows everything.
- */
-export function windowCheckIn<T extends Pick<TimelineEntry, "id" | "kind"> & { message?: unknown }>(
-  entries: ReadonlyArray<T>,
-  anchorId: string | null = null,
-): {
-  readonly entries: ReadonlyArray<T>;
-  readonly hidden: number;
-  readonly anchorId: string | null;
-} {
-  const anchored = anchorId === null ? -1 : entries.findIndex((entry) => entry.id === anchorId);
-  const start =
-    anchored >= 0
-      ? anchored
-      : entries.findLastIndex(
-          (entry) =>
-            entry.kind === "message" &&
-            (entry.message as { role?: string } | undefined)?.role === "assistant",
-        );
-  if (start < 0) return { entries, hidden: 0, anchorId: null };
-  const id = entries[start]!.id;
-  return start === 0
-    ? { entries, hidden: 0, anchorId: id }
-    : { entries: entries.slice(start), hidden: start, anchorId: id };
 }

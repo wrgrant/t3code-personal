@@ -275,7 +275,7 @@ function ItemsStrip({ threadRef }: { threadRef: ScopedThreadRef | null }) {
   const gt = useGT();
   const { items, close } = useThreadWorkItems(threadRef);
   const threadKey = threadRef === null ? null : scopedThreadKey(threadRef);
-  // An agent's strip starts open (its check-in view); the stored key flips the default either way.
+  // An agent's strip starts open, so its open items show on arrival; the stored key flips the default either way.
   const isAgent = useAgentRole(threadKey) !== null;
   const toggled = useWorkItemsStripStore((state) =>
     threadKey === null ? false : threadKey in state.expanded,
