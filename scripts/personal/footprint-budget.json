@@ -65,6 +65,11 @@
       "feature": "devElectron",
       "why": "Upstream's launcher test stubs the spawn dependencies, which now include the fork's launch wrapper and pgrep."
     },
+    "apps/desktop/src/app/DesktopApp.ts": {
+      "lines": 2,
+      "feature": "personalApp",
+      "why": "startLocalBackend is where the desktop decides it runs no local environment, the one moment the signed app must bring up the fork server's launchd job before the window opens."
+    },
     "apps/desktop/src/app/DesktopClerk.test.ts": {
       "lines": 42,
       "feature": "devElectron",
@@ -74,6 +79,11 @@
       "lines": 6,
       "feature": "devElectron",
       "why": "The second-instance handler that focuses the running window lives here, so a tagged dev launch must return before it."
+    },
+    "apps/desktop/src/app/DesktopUserData.ts": {
+      "lines": 3,
+      "feature": "personalApp",
+      "why": "resolveUserDataPath is the single place both callers get the Chromium profile; without the hook the packaged app shares Nightly's t3code-v2 profile and loses the single-instance lock to it."
     },
     "apps/desktop/src/electron/ElectronShell.ts": {
       "lines": 9,
@@ -94,6 +104,11 @@
       "lines": 3,
       "feature": "maintenance",
       "why": "Upstream bans mocks in new tests and keeps a legacy allowlist here; the fork's older tests join it from scripts/personal/legacy-mock-soup.json until they move to Story."
+    },
+    "scripts/build-desktop-artifact.ts": {
+      "lines": 2,
+      "feature": "personalApp",
+      "why": "electron-builder's appId and productName come from createBuildConfig, and Electron finds its helper apps by the product name, so the personal bundle has to be named by the build, not renamed after it."
     },
     "apps/server/src/mcp/resolveAgentTools.ts": {
       "lines": 11,

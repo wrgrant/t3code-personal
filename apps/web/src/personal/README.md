@@ -705,6 +705,45 @@ orphaned window can't cause respawn loops or steal focus.
 
 Files: `apps/desktop/scripts/personal/`, `apps/desktop/scripts/dev-electron.mjs`, `apps/desktop/scripts/electron-launcher.test.mjs`, `apps/desktop/src/app/DesktopClerk.ts`, `apps/desktop/src/app/DesktopClerk.test.ts`
 
+### `personalApp`
+
+William's window is "T3 Personal.app", a signed, packaged build of this desktop app with its own
+bundle id (`local.t3-personal.app`) and Developer ID team, so the macOS privacy grants he gives it
+(Full Disk Access, Accessibility, Screen Recording, Microphone, Automation) survive every update.
+It runs with its local environment off and reaches the fork server's launchd job; a cold Dock click
+starts that job when the server isn't answering and opens the window once it is healthy.
+
+- **Hooks:** `scripts/personal/build-personal-app.ts` runs upstream's packager
+  (`scripts/build-desktop-artifact.ts`, unsigned mac `dir`), which names the bundle and its helpers
+  from `T3CODE_DESKTOP_APP_ID` and `T3CODE_DESKTOP_PRODUCT_NAME` through a one-line spread
+  (`scripts/personal/desktop-build-identity.ts`). It then writes the launch environment into the
+  bundle's `LSEnvironment` and signs with hardened runtime through `@electron/osx-sign`, using
+  `scripts/personal/t3-personal.entitlements.plist` (upstream's set minus the profile-only ones).
+  In the app, `apps/desktop/src/personal/personalApp.ts` reads that environment:
+  `DesktopUserData.ts` takes the Chromium profile from `T3_PERSONAL_USER_DATA_DIR`, and
+  `DesktopApp.ts` calls `ensureServer` where it skips the local environment, which kickstarts (or
+  bootstraps) `T3_PERSONAL_SERVER_JOB` and waits up to 90 s for `T3_PERSONAL_SERVER_URL`. A job the
+  server tool disabled (its `rollback`) stays down. Dev and upstream builds set none of these.
+- **Why there:** Electron finds its helper apps by the product name, so the build must name the
+  bundle; renaming it afterwards breaks the launch. `resolveUserDataPath` is the one place the
+  profile is chosen, and without the hook the app shares Nightly's `t3code-v2` profile and loses
+  the single-instance lock to it. `startLocalBackend` is where the desktop decides it runs no local
+  environment.
+- **Builds and the swap:** the vault's `t3_personal_server.py build` runs the packager into
+  `<slot>/.personal-app/` (about a minute, on top of the server build) and passes the environment;
+  its `restart` installs the app in `~/Applications/T3 Personal.app` once the new server is
+  healthy, quits and relaunches the window, and puts the previous app back if the new one doesn't
+  stay running. Notarization is skipped: a locally built app carries no quarantine flag, so
+  Gatekeeper doesn't check it, and TCC keys on the bundle id and signing team.
+- **Check:** `node apps/desktop/scripts/personal/signed-app-check.mjs --app <path>/T3\ Personal.app
+  --out <dir>` launches the built bundle in isolation (own `HOME`, T3 home, profile, mock keychain,
+  a fork server on a free port behind its own launchd job). It shows the cold click (the app
+  bootstraps the job and opens once healthy), pairing through the UI with a thread in the sidebar,
+  a second launch handing over to the running app, and a relaunch after Quit with the server
+  stopped. It never `open`s the bundle: LaunchServices would apply the real `LSEnvironment`.
+
+Files: `apps/desktop/src/personal/`, `apps/desktop/src/app/DesktopApp.ts`, `apps/desktop/src/app/DesktopUserData.ts`, `scripts/build-desktop-artifact.ts`
+
 ### `maintenance`
 
 The guard that keeps this doc and the footprint honest.
@@ -893,10 +932,10 @@ server can point every outside path at fakes: `T3_PERSONAL_SERVER_SLOTS` (slot d
 and `T3_PERSONAL_SWAP_CANCEL_CMD`.
 
 The sync only stages a build; it never moves the live checkout. The banner's swap (`restart`)
-moves the live checkout and the server together. The dev Electron window needs no restart of its
-own: its web code comes from the live checkout's Vite server and its main process from
-`vp pack --watch` there, and `dev-electron.mjs` relaunches the app when that rebuild lands, so the
-window follows the checkout the swap moved.
+moves the server and William's window together: once the new server is healthy it installs the
+build's signed "T3 Personal.app" and relaunches it (`personalApp`), one quick relaunch instead of a
+reload. A build of a revision from before the packager has no app, and its swap leaves the
+running window alone.
 
 Feature merges land on a branch ref and ship with `t3_personal_server.py deploy <ref>`, never by
 merging in the live checkout.
@@ -912,8 +951,8 @@ the first connected environment that answers it (`requestFirstAnswering`), this 
 first. Server side, a fork route admits its caller with `authenticateRawRouteWithScope`, which
 accepts all three.
 
-William's window has no local environment (`localEnvironmentEnabled: false` in its
-`desktop-settings.json`). It reaches the live fork server at `127.0.0.1:3773` as a saved
+William's window, "T3 Personal.app" (`personalApp`), has no local environment
+(`localEnvironmentEnabled: false` in its `desktop-settings.json`). It reaches the live fork server at `127.0.0.1:3773` as a saved
 connection paired with this device's DPoP key, so nothing it shows comes from a "primary"
 environment, and a feature that passes in a dev instance can still be missing there. Check every
 fork feature in that configuration before calling it done:
