@@ -1,6 +1,6 @@
 import { EnvironmentId } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
@@ -12,6 +12,46 @@ import { useWorkIndexStore } from "./workIndexStore";
 import { WorkPage } from "./WorkPage";
 
 const environmentId = EnvironmentId.make("local");
+const DNS_REQUEST = "decision:item-W20-a:3";
+
+// The owner thread's open card, as its projection would hold it; the answer is captured.
+const mocks = vi.hoisted(() => ({
+  respond: vi.fn(async (_input: unknown) => ({ _tag: "Success" as const, value: undefined })),
+}));
+
+vi.mock("~/state/entities", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/state/entities")>()),
+  useQuietThreadProjection: () => ({ projection: {} }),
+}));
+vi.mock("@t3tools/client-runtime/state/thread-requests", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@t3tools/client-runtime/state/thread-requests")>()),
+  derivePendingThreadRequests: () => ({
+    userInputs: [
+      {
+        requestId: DNS_REQUEST,
+        questions: [
+          {
+            id: "decision",
+            header: "W20 · Point the site at the new host",
+            question: "Add the A record @ → 192.0.2.10 in Namecheap (Advanced DNS), TTL Automatic.",
+            options: [
+              { label: "Done", description: "Saved with its green check" },
+              { label: "Not yet", description: "Ask again tomorrow" },
+            ],
+          },
+        ],
+      },
+    ],
+  }),
+}));
+vi.mock("~/state/use-orchestration-command", () => ({
+  useOrchestrationCommand: () => mocks.respond,
+}));
+vi.mock("~/state/session", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/state/session")>()),
+  useEnvironmentScope: () => true,
+}));
+
 const item = (overrides: Partial<WorkItem> & Pick<WorkItem, "ref" | "title">): WorkItem => ({
   id: `item-${overrides.ref}-${overrides.ownerThreadId ?? "a"}`,
   ownerThreadId: "thread-a",
@@ -20,6 +60,12 @@ const item = (overrides: Partial<WorkItem> & Pick<WorkItem, "ref" | "title">): W
   links: {},
   updatedAt: "2026-12-10T10:00:00.000Z",
   ...overrides,
+});
+
+const card = (requestId: string, question: string, attached = false) => ({
+  requestId,
+  question,
+  attached,
 });
 
 function seed() {
@@ -39,6 +85,26 @@ function seed() {
             requester: "thread-a",
             links: { workerThreadId: "thread-c" },
           }),
+          item({
+            ref: "W20",
+            title: "Point the site at the new host",
+            status: "waiting on William",
+            needs: "do",
+            due: "2026-12-11",
+            card: card(
+              DNS_REQUEST,
+              "Add the A record @ → 192.0.2.10 in Namecheap (Advanced DNS), TTL Automatic.",
+              true,
+            ),
+          }),
+          item({
+            ref: "W21",
+            title: "Winter newsletter",
+            status: "waiting on William",
+            needs: "review",
+            updatedAt: "2026-12-09T10:00:00.000Z",
+            card: card("decision:item-W21-a:0", "Read the draft and approve it or mark changes."),
+          }),
           item({ ref: "W2", title: "Old task", status: "done" }),
         ],
         threads: {
@@ -51,20 +117,23 @@ function seed() {
   });
 }
 
+const renderPage = (route = "/work") =>
+  render(
+    <SidebarProvider>
+      <WorkPage />
+    </SidebarProvider>,
+    { router: route },
+  );
+
 describe("Work page", () => {
   it("lists open items waiting on William first, and narrows by search and status", async () => {
     seed();
-    await using screen = await render(
-      <SidebarProvider>
-        <WorkPage />
-      </SidebarProvider>,
-      { router: "/work" },
-    );
+    await using screen = await renderPage();
     const rows = page.getByTestId("work-row");
-    await expect.element(rows.first()).toHaveAccessibleName("W10 Gift budget");
-    expect(rows.all()).toHaveLength(2);
+    await expect.element(rows.first()).toHaveAccessibleName(/^W(10|20|21) /);
+    expect(rows.all()).toHaveLength(4);
     // Narrow: the owner folds into the line under the title.
-    await expect.element(rows.first().getByText(/^Family · from Fork work/)).toBeVisible();
+    await expect.element(page.getByText(/^Family · from Fork work/)).toBeVisible();
 
     await page.getByRole("searchbox", { name: "Search work items" }).fill("grandparents");
     await expect.poll(() => rows.all().length).toBe(1);
@@ -72,13 +141,92 @@ describe("Work page", () => {
     await page.getByRole("button", { name: "Closed" }).click();
     await expect.element(rows.first()).toHaveAccessibleName("W2 Old task");
 
-    // A row opens its owner thread with the item's details open.
-    await page.getByRole("button", { name: "Open" }).click();
-    await page.getByRole("link", { name: "W1 Ship the login fix" }).click();
+    // A row opens beside the list; Open thread goes to its owner with the item's details open.
+    await page.getByRole("button", { name: "Open", exact: true }).click();
+    await page.getByRole("option", { name: "W1 Ship the login fix" }).click();
+    const detail = page.getByTestId("work-detail");
+    await expect.element(detail.getByRole("heading", { name: /Ship the login fix/ })).toBeVisible();
+    expect(screen.router?.state.location.pathname).toBe("/work");
+    await detail.getByRole("button", { name: "Open thread" }).click();
     expect(useWorkItemDetailsStore.getState().open).toEqual({
       threadId: "thread-a",
       itemId: "item-W1-a",
     });
     expect(screen.router?.state.location.pathname).toBe(`/${environmentId}/thread-a`);
+  });
+
+  it("splits Waiting on you by kind of ask, with the next action under each title", async () => {
+    seed();
+    await using _screen = await renderPage("/work?status=waiting");
+    const kinds = page.getByRole("group", { name: "Kind of ask" });
+    await expect.element(kinds.getByRole("button", { name: "All waiting 3" })).toBeVisible();
+    await expect.element(kinds.getByRole("button", { name: "Do 1" })).toBeVisible();
+    await expect.element(kinds.getByRole("button", { name: "Review 1" })).toBeVisible();
+    await expect.element(kinds.getByRole("button", { name: "Input 0" })).toBeVisible();
+    await expect.element(kinds.getByRole("button", { name: "Go 0" })).toBeVisible();
+
+    // Asks by due date, then oldest; the item from before cards sits under No ask yet.
+    const asks = page.getByRole("listbox", { name: "Work items" }).getByTestId("work-row");
+    expect(asks.all().map((row) => row.element().getAttribute("aria-label"))).toEqual([
+      "W20 Point the site at the new host",
+      "W21 Winter newsletter",
+    ]);
+    const noAsk = page.getByRole("listbox", { name: "No ask yet" });
+    await expect.element(noAsk.getByRole("option", { name: "W10 Gift budget" })).toBeVisible();
+
+    const dns = page.getByRole("option", { name: "W20 Point the site at the new host" });
+    const nextAction = dns.getByTestId("next-action");
+    await expect.element(nextAction.getByText("Next action", { exact: true })).toBeVisible();
+    expect(nextAction.element().textContent).toContain(
+      "Add the A record @ → 192.0.2.10 in Namecheap (Advanced DNS)",
+    );
+    await expect.element(dns.getByLabelText("Has an attachment")).toBeVisible();
+    await expect.element(dns.getByText("Do", { exact: true })).toBeVisible();
+
+    await kinds.getByRole("button", { name: "Review 1" }).click();
+    await expect.poll(() => asks.all().length).toBe(1);
+    await expect.element(noAsk).not.toBeInTheDocument();
+  });
+
+  it("moves with j and k, opens with Enter and closes with Esc", async () => {
+    seed();
+    await using _screen = await renderPage("/work?status=waiting");
+    const list = page.getByRole("listbox", { name: "Work items" });
+    (list.element() as HTMLElement).focus();
+    await expect
+      .element(page.getByRole("option", { name: "W20 Point the site at the new host" }))
+      .toHaveFocus();
+    await userEvent.keyboard("j");
+    await expect.element(page.getByRole("option", { name: "W21 Winter newsletter" })).toHaveFocus();
+    await userEvent.keyboard("k");
+    await userEvent.keyboard("{Enter}");
+    const detail = page.getByTestId("work-detail");
+    await expect.element(detail.getByRole("heading", { name: /new host/ })).toBeVisible();
+    // Esc clears the selection and puts the cursor back on its row.
+    await userEvent.keyboard("{Escape}");
+    await expect.element(detail).not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("option", { name: "W20 Point the site at the new host" }))
+      .toHaveFocus();
+  });
+
+  it("shows the selected item's card beside the list and answers it there", async () => {
+    seed();
+    mocks.respond.mockClear();
+    await using _screen = await renderPage("/work?status=waiting");
+    await page.getByRole("option", { name: "W20 Point the site at the new host" }).click();
+    const cardRegion = page
+      .getByTestId("work-detail")
+      .getByRole("region", { name: "W20 · Point the site at the new host" });
+    await expect.element(cardRegion.getByText("Next action")).toBeVisible();
+    await expect.element(cardRegion.getByText(/Namecheap \(Advanced DNS\)/)).toBeVisible();
+
+    await cardRegion.getByRole("button", { name: "Done" }).click();
+    expect(mocks.respond).toHaveBeenCalledWith({
+      environmentId,
+      input: { threadId: "thread-a", requestId: DNS_REQUEST, answers: { decision: "Done" } },
+    });
+    // The pane keeps the answer after the card leaves the projection.
+    await expect.element(page.getByTestId("work-detail").getByText("Answered: Done")).toBeVisible();
   });
 });

@@ -77,14 +77,21 @@ it.effect("item_add, item_update and item_list act on the calling thread by defa
       });
       yield* WorkItems.runDueWakes;
       expect(woken).toEqual(["thread:worker"]);
+      // Only a card sets waiting on William.
       expect(
-        yield* call("item_update", { item: "W1", status: "waiting on William", wakeAt: "" }),
-      ).toMatchObject({ ref: "W1", status: "waiting on William" });
+        yield* call("item_update", { item: "W1", status: "waiting on William" }),
+      ).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("t3_request_decision"),
+      });
+      expect(
+        yield* call("item_update", { item: "W1", status: "blocked", wakeAt: "" }),
+      ).toMatchObject({ ref: "W1", status: "blocked" });
       expect(yield* call("item_update", { item: "W1", wakeAt: "soon" })).toMatchObject({
         code: "invalid_request",
       });
       expect(yield* call("item_list", {})).toMatchObject({
-        items: [{ ref: "W1", title: "Login PR", status: "waiting on William" }],
+        items: [{ ref: "W1", title: "Login PR", status: "blocked" }],
       });
       expect(yield* call("item_list", { threadId: "thread:worker" })).toMatchObject({
         items: [{ ref: "W1", title: "Pricing" }],

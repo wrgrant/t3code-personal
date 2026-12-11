@@ -237,9 +237,10 @@ const openCard = Effect.fn("WorkItems.openCard")(function* <E>(
   if (thread.archivedAt !== null || thread.deletedAt !== null) {
     return yield* Effect.fail("Open decisions in an active thread.");
   }
-  const item = yield* WorkItems.getDecisionItem(threadId, input.item).pipe(
-    Effect.mapError((failure) => failure.message),
-  );
+  const item = yield* WorkItems.askOnItem(threadId, input.item, {
+    needs: input.needs,
+    due: input.due,
+  }).pipe(Effect.mapError((failure) => failure.message));
   const expiresAt = Rules.parseWakeAt(input.expiresAt);
   if (!expiresAt.ok) return yield* Effect.fail(expiresAt.message.replace("wakeAt", "expiresAt"));
   const requestId = RuntimeRequestId.make(
@@ -374,6 +375,13 @@ export const respond = Effect.fn("WorkItems.respond")(function* (command: Runtim
 });
 
 /**
+ * Which pending requests settling a thread cancels: all but work-item cards, which wait on the
+ * Work page until William answers them, whether or not their thread is settled.
+ */
+export const cancelledBySettle = (request: { readonly id: string }) =>
+  !isDecisionRequestId(request.id);
+
+/**
  * A decision answer goes back as a queued follow-up. At the card's revision it queues the
  * replay-safe close of that revision, committed with the answer; after a change it goes back led by
  * the item's current revision and leaves the item open. Other questions: undefined.
@@ -404,6 +412,15 @@ export const answer = Effect.fn("WorkItems.answer")(function* (
   };
   if (item.revision !== decision.revision) {
     return { ...followUp, text: `${changedItemNote(item)}\n\n${text}` };
+  }
+  // Putting the ask off never closes the item: it stays waiting, and its owner wakes to re-ask.
+  if (Rules.isLaterAnswer(text)) {
+    const at = yield* WorkItems.deferAsk(command.threadId, item.id);
+    const when = DateTime.formatIso(DateTime.makeUnsafe(at));
+    return {
+      ...followUp,
+      text: `${text}\n\n${item.ref} stays open and waiting on William; it wakes you at ${when} to ask again.`,
+    };
   }
   const close: PendingOrchestrationEffectV2 = {
     id: `effect:${command.commandId}:decision.close:${command.requestId}`,

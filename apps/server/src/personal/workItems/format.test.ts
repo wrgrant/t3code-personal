@@ -10,6 +10,8 @@ const item = (overrides: Partial<WorkItem>): WorkItem => ({
   requester: "william",
   title: "Login fix",
   status: "worker on it",
+  needs: null,
+  due: null,
   links: {},
   note: null,
   wakeAt: null,

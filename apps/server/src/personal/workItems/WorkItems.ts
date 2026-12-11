@@ -354,7 +354,7 @@ export const workIndex = Effect.fn("WorkItems.workIndex")(function* (includeClos
   const items = WorkIndex.selectIndexItems(store.listAll({ includeClosed }), includeClosed);
   const ids = WorkIndex.threadIdsOf(items);
   const titles = findTitles === undefined || ids.length === 0 ? new Map() : yield* findTitles(ids);
-  return WorkIndex.presentWorkIndex(items, titles);
+  return WorkIndex.presentWorkIndex(items, titles, store.openCards());
 });
 
 /** Other threads' open items a message is about, for first-message recall; none without a store. */
@@ -456,17 +456,14 @@ export const applyEvent = Effect.fn("WorkItems.applyEvent")(function* (
   return applyItemSignal(store, signal, yield* Clock.currentTimeMillis);
 });
 
-export const getDecisionItem = Effect.fn("WorkItems.getDecisionItem")(function* (
+/** The open item a card asks about, now waiting on William (`Rules.askOnItem`). */
+export const askOnItem = Effect.fn("WorkItems.askOnItem")(function* (
   threadId: string,
   item: string,
+  ask: Rules.Ask,
 ) {
   const store = yield* requireStore;
-  const match = Rules.decisionItem(store, threadId, item);
-  if (match !== undefined) return match;
-  return yield* new OrchestratorMcpFailure({
-    code: "invalid_request",
-    message: `No open work item ${item} in this thread.`,
-  });
+  return yield* orFail(Rules.askOnItem(store, threadId, item, ask, yield* Clock.currentTimeMillis));
 });
 
 /** The item a decision names in this thread, open or closed; undefined when there is none. */
@@ -476,6 +473,15 @@ export const findDecisionItem = Effect.fn("WorkItems.findDecisionItem")(function
 ) {
   const item = (yield* requireStore).get(itemId);
   return item?.ownerThreadId === threadId ? item : undefined;
+});
+
+/** A Later answer: the item stays waiting and wakes its owner to ask again (`Rules.deferAsk`). */
+export const deferAsk = Effect.fn("WorkItems.deferAsk")(function* (
+  threadId: string,
+  itemId: string,
+) {
+  const store = yield* requireStore;
+  return Rules.deferAsk(store, threadId, itemId, yield* Clock.currentTimeMillis);
 });
 
 export const closeDecision = Effect.fn("WorkItems.closeDecision")(function* (

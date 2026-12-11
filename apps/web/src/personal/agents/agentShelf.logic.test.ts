@@ -7,16 +7,11 @@ import {
   formatAgo,
   formatWake,
   formatWakeDay,
+  sectionAttention,
   sortAgents,
-  waitingOnWilliamCount,
+  splitAgentSections,
   windowCheckIn,
 } from "./agentShelf.logic";
-
-const item = (status: string, wakeAt?: string) =>
-  ({ status, ...(wakeAt === undefined ? {} : { wakeAt }) }) as {
-    status: "worker on it" | "waiting on William" | "blocked" | "done" | "dropped";
-    wakeAt?: string;
-  };
 
 describe("agent shelf order", () => {
   it("lists the inner circle first, then area agents, each alphabetical", () => {
@@ -37,16 +32,52 @@ describe("agent shelf order", () => {
   });
 });
 
-describe("waiting count", () => {
-  it("counts only open items waiting on William", () => {
+describe("agent shelf sections", () => {
+  it("puts the inner circle in Agents and area agents in their own section, each alphabetical", () => {
+    const { inner, area } = splitAgentSections([
+      { role: "area", title: "Studio" },
+      { role: "inner", title: "Walt" },
+      { role: "area", title: "EPSA webmaster" },
+      { role: "inner", title: "david" },
+      { role: "area", title: "T3 Personalization" },
+    ]);
+    expect(inner.map((a) => a.title)).toEqual(["david", "Walt"]);
+    expect(area.map((a) => a.title)).toEqual(["EPSA webmaster", "Studio", "T3 Personalization"]);
+  });
+
+  it("leaves a section empty when no agent has its role", () => {
+    expect(splitAgentSections([{ role: "inner", title: "Walt" }]).area).toEqual([]);
+    expect(splitAgentSections([{ role: "area", title: "Studio" }]).inner).toEqual([]);
+  });
+});
+
+describe("collapsed section attention", () => {
+  const quiet = { working: false, needsInput: false, unread: false };
+
+  it("is null when every agent is quiet, or there are none", () => {
+    expect(sectionAttention([])).toBeNull();
+    expect(sectionAttention([quiet, quiet])).toBeNull();
+  });
+
+  it("shows a pending input over a finished run to review, and both over work in progress", () => {
+    expect(sectionAttention([quiet, { ...quiet, working: true }])).toBe("working");
     expect(
-      waitingOnWilliamCount([
-        item("waiting on William"),
-        item("waiting on William"),
-        item("blocked"),
-        item("done"),
+      sectionAttention([
+        { ...quiet, working: true },
+        { ...quiet, unread: true },
       ]),
-    ).toBe(2);
+    ).toBe("unread");
+    expect(
+      sectionAttention([
+        { ...quiet, unread: true },
+        { ...quiet, needsInput: true },
+        { ...quiet, working: true },
+      ]),
+    ).toBe("input");
+  });
+
+  it("counts an agent that asks for input while still running as input", () => {
+    expect(sectionAttention([{ working: true, needsInput: true, unread: false }])).toBe("input");
   });
 });
 
@@ -91,7 +122,6 @@ describe("agent row", () => {
     nextWake: null,
     overdueWake: null,
     lastRunAt: null,
-    queued: 0,
     now,
     showWakeTimes: false,
     format,
@@ -149,25 +179,19 @@ describe("agent row", () => {
     expect(agentRowNote(row(show))).toBeNull();
   });
 
-  it("puts the next wake and its source, a missed wake, the last run and the queue on hover", () => {
+  it("puts the next wake and its source, a missed wake and the last run on hover", () => {
     expect(
       agentRowDetail(
         row({
           nextWake: wake(min(10), "ea-jobs", "heartbeat"),
           lastRunAt: min(-12),
-          queued: 9,
         }),
       ),
-    ).toEqual([
-      "Next wake 10:10am · ea-jobs: heartbeat",
-      "Last ran 12m ago",
-      "9 items queued for your decision window",
-    ]);
-    expect(agentRowDetail(row({ overdueWake: wake(min(-45)), queued: 1 }))).toEqual([
+    ).toEqual(["Next wake 10:10am · ea-jobs: heartbeat", "Last ran 12m ago"]);
+    expect(agentRowDetail(row({ overdueWake: wake(min(-45)) }))).toEqual([
       "No wake scheduled",
       "Missed ea-jobs wake at 9:15am",
       "Not run yet",
-      "1 item queued for your decision window",
     ]);
   });
 

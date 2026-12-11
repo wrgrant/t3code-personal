@@ -3,9 +3,12 @@ import type { WorkItemDecisionRef, WorkItemWakeReason } from "./schemas.ts";
 import {
   type DecisionCard,
   isOpenStatus,
+  WAITING,
+  WORK_ITEM_NEEDS,
   WORK_ITEM_STATUSES,
   type WorkItem,
   type WorkItemLinks,
+  type WorkItemNeeds,
   type WorkItemPatch,
   type WorkItemStatus,
   type WorkItemStore,
@@ -56,6 +59,58 @@ const checkTitle = (title: string): RuleResult<string> => {
   return { ok: true, value: trimmed };
 };
 
+export const isNeeds = (value: unknown): value is WorkItemNeeds =>
+  typeof value === "string" && (WORK_ITEM_NEEDS as ReadonlyArray<string>).includes(value);
+
+/** An item waits on William only through a card that asks him (`askOnItem`). */
+const ASK_BY_CARD =
+  'An item becomes "waiting on William" only by asking him: request a decision card on it (t3_request_decision) with `needs`.';
+
+const checkStatus = (status: WorkItemStatus | undefined, current?: WorkItemStatus) =>
+  status === WAITING && current !== WAITING ? fail("invalid_request", ASK_BY_CARD) : undefined;
+
+/** `due` as given when it is an ISO date or time; "" clears it. */
+export const parseDue = (value: string | undefined): RuleResult<string | null | undefined> => {
+  if (value === undefined) return { ok: true, value: undefined };
+  const trimmed = value.trim();
+  if (trimmed === "") return { ok: true, value: null };
+  return /^\d{4}-\d{2}-\d{2}/u.test(trimmed) && !Number.isNaN(Date.parse(trimmed))
+    ? { ok: true, value: trimmed }
+    : fail(
+        "invalid_request",
+        `due must be an ISO 8601 date, such as 2026-12-11, not ${JSON.stringify(value)}.`,
+      );
+};
+
+interface AskAttachment {
+  readonly page?: string | undefined;
+  readonly image?: string | undefined;
+  readonly text?: string | undefined;
+  readonly open?: ReadonlyArray<unknown> | undefined;
+}
+
+/**
+ * A `review` card shows what William looks at, and a `do` card what he needs to do it, so both
+ * carry an attachment. `input` and `go` may be text alone. The first thing wrong, or undefined.
+ */
+export const checkAsk = (
+  needs: WorkItemNeeds | undefined,
+  attachment: AskAttachment | undefined,
+): string | undefined => {
+  if (needs !== "review" && needs !== "do") return undefined;
+  const attached =
+    attachment !== undefined &&
+    (attachment.page !== undefined ||
+      attachment.image !== undefined ||
+      attachment.text !== undefined ||
+      (attachment.open?.length ?? 0) > 0);
+  return attached
+    ? undefined
+    : needs === "review"
+      ? "A review card needs `attachment`: the draft, screenshots or page William looks at, or an open link to it."
+      : "A do card needs `attachment`: the steps, the page or the file (such as an index.md or a video) William works from, or an open link to where he does it.";
+};
+
 const queueWake = (
   store: WorkItemStore,
   threadId: string,
@@ -88,6 +143,8 @@ export const addItem = (
     if (!title.ok) return title;
     if (request.ownerThreadId.trim() === "")
       return fail("invalid_request", "Name an owner thread.");
+    const status = checkStatus(request.status);
+    if (status !== undefined) return status;
     const item = store.add(
       {
         ownerThreadId: request.ownerThreadId.trim(),
@@ -136,6 +193,8 @@ export const updateItem = (
       const title = checkTitle(patch.title);
       if (!title.ok) return title;
     }
+    const status = checkStatus(patch.status, before.status);
+    if (status !== undefined) return status;
     return { ok: true, value: applyPatch(store, before, patch, now) };
   });
 
@@ -163,6 +222,63 @@ export const decisionItem = (store: WorkItemStore, threadId: string, idOrRef: st
   const item = store.find(idOrRef, threadId);
   return item?.ownerThreadId === threadId && isOpenStatus(item.status) ? item : undefined;
 };
+
+export interface Ask {
+  /** Undefined only for a card raised before cards said what they need. */
+  readonly needs?: WorkItemNeeds | undefined;
+  readonly due?: string | undefined;
+}
+
+/**
+ * A card asks William, so raising one on an item files the item as waiting on him, with what it
+ * needs and by when: one call does both. An item that already says so is left as it is, keeping
+ * its revision, so a repeated ask amends the open card in place.
+ */
+export const askOnItem = (
+  store: WorkItemStore,
+  threadId: string,
+  idOrRef: string,
+  ask: Ask,
+  now: number,
+): RuleResult<WorkItem> =>
+  store.transaction(() => {
+    const item = decisionItem(store, threadId, idOrRef);
+    if (item === undefined) {
+      return fail("invalid_request", `No open work item ${idOrRef} in this thread.`);
+    }
+    const needs = ask.needs ?? item.needs ?? undefined;
+    const due = ask.due?.trim() || null;
+    if (item.status === WAITING && item.needs === (needs ?? null) && item.due === due) {
+      return { ok: true, value: item };
+    }
+    return { ok: true, value: applyPatch(store, item, { status: WAITING, needs, due }, now) };
+  });
+
+/** An answer that puts the ask off ("Later", "Not now", "Snooze"…): it never closes the item. */
+export const isLaterAnswer = (text: string) =>
+  /^(?:later|snooze|not now|not yet|remind me later|ask (?:me )?(?:again )?later)\b/iu.test(
+    text.trim(),
+  );
+
+/** When a put-off ask comes back: 9:00 the next morning, the server's local time. */
+export const laterRevisitAt = (now: number) => {
+  const next = new Date(now);
+  next.setDate(next.getDate() + 1);
+  next.setHours(9, 0, 0, 0);
+  return next.getTime();
+};
+
+/**
+ * William put the ask off: the item stays open and waiting, and its owner wakes at the revisit time
+ * to ask again. Returns that time.
+ */
+export const deferAsk = (store: WorkItemStore, threadId: string, itemId: string, now: number) =>
+  store.transaction(() => {
+    const item = decisionItem(store, threadId, itemId);
+    const at = laterRevisitAt(now);
+    if (item !== undefined) applyPatch(store, item, { wakeAt: at }, now);
+    return at;
+  });
 
 export const closeDecision = (
   store: WorkItemStore,
@@ -258,6 +374,8 @@ export const presentItem = (item: WorkItem) => ({
   requester: item.requester,
   title: item.title,
   status: item.status,
+  ...(item.needs === null ? {} : { needs: item.needs }),
+  ...(item.due === null ? {} : { due: item.due }),
   links: {
     ...(item.links.prUrl ? { prUrl: item.links.prUrl } : {}),
     ...(item.links.workerThreadId ? { workerThreadId: item.links.workerThreadId } : {}),

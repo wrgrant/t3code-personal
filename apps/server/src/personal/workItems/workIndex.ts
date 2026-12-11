@@ -3,7 +3,7 @@
  * web can search and filter them without asking per thread. Owner, requester and worker titles come
  * from T3's thread projection in one batched lookup (`threadTitlesSql`).
  */
-import { isOpenStatus, type WorkItem } from "./WorkItemStore.ts";
+import { type DecisionCard, isOpenStatus, type WorkItem } from "./WorkItemStore.ts";
 import { presentItem } from "./rules.ts";
 
 /** Closed items are for looking back, so only the most recently updated are sent. */
@@ -51,12 +51,32 @@ export function selectIndexItems(
   return [...open, ...closed];
 }
 
+/**
+ * Each item with its open card, if any: the card's question is William's next action, and its
+ * request id lets the page show and answer that card where it stands.
+ */
 export function presentWorkIndex(
   items: ReadonlyArray<WorkItem>,
   titles: ReadonlyMap<string, ThreadTitle>,
+  openCards: ReadonlyArray<DecisionCard>,
 ) {
+  const cards = new Map(openCards.map((card) => [card.itemId, card]));
   return {
-    items: items.map(presentItem),
+    items: items.map((item) => {
+      const card = cards.get(item.id);
+      return {
+        ...presentItem(item),
+        ...(card === undefined
+          ? {}
+          : {
+              card: {
+                requestId: card.requestId,
+                question: card.question,
+                attached: card.attachment !== undefined && card.attachment !== null,
+              },
+            }),
+      };
+    }),
     threads: Object.fromEntries(titles),
   };
 }

@@ -43,18 +43,44 @@ function failureOf(result: AtomResult, fallback: string) {
 export function WorkItemDecisionCard({
   threadRef,
   cwd,
+  requestId,
+  label,
+  onOpenFile,
+  closed,
+  onAnswered,
 }: {
   threadRef: ScopedThreadRef;
   cwd: string | undefined;
+  /** One card of the thread, such as the Work page's selected item's; else the thread's first. */
+  requestId?: string | undefined;
+  /** Shown in front of the question, as the Work page's "Next action". */
+  label?: string | undefined;
+  /** Where the card's file links open; by default the thread's side panel. */
+  onOpenFile?: ((path: string) => void) | undefined;
+  /** Shown once the thread has loaded and the card is no longer open (answered or withdrawn). */
+  closed?: ReactNode;
+  /** Called with the answer once the server took it. */
+  onAnswered?: ((text: string) => void) | undefined;
 }) {
   const projection = useQuietThreadProjection(threadRef)?.projection ?? null;
   const decision =
     projection === null
       ? undefined
-      : derivePendingThreadRequests(projection).userInputs.find(isDecisionCard);
-  if (decision === undefined) return null;
+      : derivePendingThreadRequests(projection).userInputs.find(
+          (input) =>
+            isDecisionCard(input) && (requestId === undefined || input.requestId === requestId),
+        );
+  if (decision === undefined) return projection === null ? null : (closed ?? null);
   return (
-    <DecisionCard key={decision.requestId} prompt={decision} threadRef={threadRef} cwd={cwd} />
+    <DecisionCard
+      key={decision.requestId}
+      prompt={decision}
+      threadRef={threadRef}
+      cwd={cwd}
+      label={label}
+      onOpenFile={onOpenFile}
+      onAnswered={onAnswered}
+    />
   );
 }
 
@@ -62,6 +88,9 @@ function DecisionCard({
   prompt,
   threadRef,
   cwd,
+  label,
+  onOpenFile,
+  onAnswered,
 }: {
   prompt: {
     readonly requestId: RuntimeRequestId;
@@ -74,6 +103,9 @@ function DecisionCard({
   };
   threadRef: ScopedThreadRef;
   cwd: string | undefined;
+  label?: string | undefined;
+  onOpenFile?: ((path: string) => void) | undefined;
+  onAnswered?: ((text: string) => void) | undefined;
 }) {
   const canOperate = useEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope);
   const respond = useOrchestrationCommand(threadEnvironment.respondToUserInput, {
@@ -84,11 +116,12 @@ function DecisionCard({
   const { environmentId, threadId } = threadRef;
   const { requestId } = prompt;
   const loaded = useDecisionAttachment(threadRef, requestId, question?.question);
-  const attachment = useCardAttachment(loaded?.attachment, threadRef);
+  const attachment = useCardAttachment(loaded?.attachment, threadRef, onOpenFile);
   if (question === undefined) return null;
   return (
     <DecisionCardView
       header={question.header}
+      label={label}
       body={
         <ChatMarkdown
           text={withoutAttachmentCopy(question.question, loaded?.fallback)}
@@ -101,15 +134,17 @@ function DecisionCard({
       actions={attachment.actions}
       options={question.options}
       canOperate={canOperate}
-      onSend={async (text) =>
-        failureOf(
+      onSend={async (text) => {
+        const failure = failureOf(
           await respond({
             environmentId,
             input: { threadId, requestId, answers: { [question.id]: text } },
           }),
           m(msg("Failed to submit user input.")),
-        )
-      }
+        );
+        if (failure === undefined) onAnswered?.(text);
+        return failure;
+      }}
       onDismiss={async () =>
         failureOf(
           await dismiss({ environmentId, input: { threadId, requestId } }),
@@ -125,7 +160,7 @@ function DecisionCard({
  * amendment). Until it arrives, or from a server without the route, the card shows the question
  * text whole, attachment copy included.
  */
-function useDecisionAttachment(
+export function useDecisionAttachment(
   threadRef: ScopedThreadRef,
   requestId: string,
   questionText: string | undefined,
@@ -175,6 +210,7 @@ const isWithdrawn = (failure: Failure | undefined) => failure?.message.includes(
  */
 export function DecisionCardView({
   header,
+  label,
   body,
   attachment,
   actions,
@@ -184,6 +220,8 @@ export function DecisionCardView({
   onDismiss,
 }: {
   header: string;
+  /** A short accent label in front of the question, such as "Next action". */
+  label?: string | undefined;
   body: ReactNode;
   /** The thing being decided, below the question and its options (`CardAttachmentView`). */
   attachment?: ReactNode;
@@ -253,6 +291,7 @@ export function DecisionCardView({
       </ComposerBanner.Row>
       <ComposerBanner.Scroll>
         <ComposerBanner.Body className="space-y-2 px-3 pb-2">
+          {label !== undefined && <NextActionLabel>{label}</NextActionLabel>}
           {body}
           {options.length > 0 && (
             <div className="flex flex-wrap gap-2">
@@ -312,4 +351,9 @@ export function DecisionCardView({
       {attachment && <div className="px-3 pb-2">{attachment}</div>}
     </ComposerBanner.Root>
   );
+}
+
+/** The accent label in front of an ask's question, on the Work page's rows and its card. */
+export function NextActionLabel({ children }: { children: ReactNode }) {
+  return <span className="font-medium text-info-foreground text-xs">{children}</span>;
 }

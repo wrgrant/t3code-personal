@@ -1,6 +1,6 @@
 import { useGT } from "gt-react";
 
-import type { WorkItemStatus } from "../workItems/workItemsClient";
+import type { WorkItemNeeds, WorkItemStatus } from "../workItems/workItemsClient";
 
 export const STATUS_BADGE_VARIANT: Record<
   WorkItemStatus,
@@ -23,4 +23,10 @@ export function useStatusLabels(): Record<WorkItemStatus, string> {
     done: gt`done`,
     dropped: gt`dropped`,
   };
+}
+
+/** The kinds of ask, as the Waiting tab's sub-filters and each row's tag name them. */
+export function useNeedsLabels(): Record<WorkItemNeeds, string> {
+  const gt = useGT();
+  return { input: gt`Input`, review: gt`Review`, go: gt`Go`, do: gt`Do` };
 }

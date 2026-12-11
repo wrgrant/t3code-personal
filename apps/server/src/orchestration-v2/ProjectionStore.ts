@@ -158,6 +158,7 @@ import {
   type TurnFoldCandidateRun,
 } from "./threadHistoryPaging.ts";
 import { routineSpan } from "@t3tools/shared/observability";
+import { isDecisionRequestId } from "../personal/workItems/schemas.ts";
 
 export class ProjectionStoreApplyEventError extends Schema.TaggedError<ProjectionStoreApplyEventError>()(
   "ProjectionStoreApplyEventError",
@@ -2086,7 +2087,8 @@ export function threadShellFromProjection(
   const liveRunIds = new Set(runs.filter(isActivityRunForShell).map((run) => run.id));
   let pendingRuntimeRequest = pendingRuntimeRequestSummary(
     projection.runtimeRequests
-      .filter((request) => request.status === "pending")
+      // why: a work-item card waits silently on the Work page (personal/workItems), never as attention.
+      .filter((request) => request.status === "pending" && !isDecisionRequestId(request.id))
       .toSorted(
         (left, right) =>
           Number(left.kind === "user_input") - Number(right.kind === "user_input") ||
@@ -10589,6 +10591,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 FROM orchestration_v2_projection_runtime_requests request
                 WHERE request.thread_id = t.thread_id
                   AND request.status = 'pending'
+                  AND request.runtime_request_id NOT LIKE 'decision:%'
                 ORDER BY (request.kind = 'user_input') ASC,
                   request.created_at DESC, request.runtime_request_id DESC
                 LIMIT 1
