@@ -160,7 +160,7 @@ describe("Work page", () => {
     await using _screen = await renderPage("/work?status=waiting");
     const kinds = page.getByRole("group", { name: "Kind of ask" });
     await expect.element(kinds.getByRole("button", { name: "All waiting 3" })).toBeVisible();
-    await expect.element(kinds.getByRole("button", { name: "Do 1" })).toBeVisible();
+    await expect.element(kinds.getByRole("button", { name: "Next action 1" })).toBeVisible();
     await expect.element(kinds.getByRole("button", { name: "Review 1" })).toBeVisible();
     await expect.element(kinds.getByRole("button", { name: "Input 0" })).toBeVisible();
     await expect.element(kinds.getByRole("button", { name: "Go 0" })).toBeVisible();
@@ -181,7 +181,8 @@ describe("Work page", () => {
       "Add the A record @ → 192.0.2.10 in Namecheap (Advanced DNS)",
     );
     await expect.element(dns.getByLabelText("Has an attachment")).toBeVisible();
-    await expect.element(dns.getByText("Do", { exact: true })).toBeVisible();
+    // The kind tag: a "do" ask reads "Next action", like the label before its question.
+    await expect.element(dns.getByText("Next action", { exact: true }).last()).toBeVisible();
 
     await kinds.getByRole("button", { name: "Review 1" }).click();
     await expect.poll(() => asks.all().length).toBe(1);

@@ -213,20 +213,13 @@ function ThreadRowContext({
 
 function CommandPaletteResultContent({
   item,
-  descriptionBelow,
 }: {
   item: CommandPaletteActionItem | CommandPaletteSubmenuItem;
   descriptionBelow?: boolean;
 }) {
   const { title } = item;
-  const inlineDescription =
-    item.description &&
-    !item.threadContentMatch &&
-    !item.matchHint &&
-    !(descriptionBelow ?? item.descriptionBelow)
-      ? item.description
-      : null;
-  const description = inlineDescription ? null : item.threadContentMatch ? (
+  // personal: upstream's inline description repeats a thread's project on every row; keep descriptions below.
+  const description = item.threadContentMatch ? (
     <ThreadSearchMatchExcerpt match={item.threadContentMatch} />
   ) : item.matchHint ? (
     <SearchMatchHintLine hint={item.matchHint} />
@@ -267,11 +260,6 @@ function CommandPaletteResultContent({
             item.titleLeadingContent
           )}
           {titleText}
-          {inlineDescription ? (
-            <span className="min-w-0 max-w-[45%] shrink-0 truncate text-muted-foreground/70 text-xs">
-              {inlineDescription}
-            </span>
-          ) : null}
           {description ? <ThreadRowContext item={item} /> : null}
         </>
       }

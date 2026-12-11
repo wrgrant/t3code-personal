@@ -200,9 +200,9 @@
       "why": "The palette's groups, key handling and placeholder are computed inline in this component, so each passes through one personal filter or handler call."
     },
     "apps/web/src/components/CommandPaletteResults.tsx": {
-      "lines": 67,
+      "lines": 81,
       "feature": ["commandPalette", "messageSearch"],
-      "why": "Palette rows render here; the activity hint is one element per row."
+      "why": "Palette rows render here; the activity hint is one element per row. Upstream's inline description is removed here because it repeats a thread's project on every row."
     },
     "apps/web/src/components/CommandPaletteThreadItems.tsx": {
       "lines": 100,

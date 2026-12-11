@@ -28,5 +28,5 @@ export function useStatusLabels(): Record<WorkItemStatus, string> {
 /** The kinds of ask, as the Waiting tab's sub-filters and each row's tag name them. */
 export function useNeedsLabels(): Record<WorkItemNeeds, string> {
   const gt = useGT();
-  return { input: gt`Input`, review: gt`Review`, go: gt`Go`, do: gt`Do` };
+  return { input: gt`Input`, review: gt`Review`, go: gt`Go`, do: gt`Next action` };
 }
