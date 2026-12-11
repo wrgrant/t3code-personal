@@ -1,0 +1,17 @@
+[
+  "apps/server/src/personal/workItems/WorkItems.test.ts",
+  "apps/server/src/personal/workItems/cardAttachments.test.ts",
+  "apps/server/src/personal/workItems/decisions.test.ts",
+  "apps/server/src/personal/workItems/handlers.test.ts",
+  "apps/web/src/personal/agents/AgentsShelf.browser.test.tsx",
+  "apps/web/src/personal/commandPalette/CommandPalette.browser.test.tsx",
+  "apps/web/src/personal/environmentRequest.test.ts",
+  "apps/web/src/personal/peek/ThreadPeekDialog.browser.test.tsx",
+  "apps/web/src/personal/quickThread/QuickThreadDialog.browser.test.tsx",
+  "apps/web/src/personal/settleWhenDone/settleWhenDoneStore.test.ts",
+  "apps/web/src/personal/sidebar/QuietSidebar.browser.test.tsx",
+  "apps/web/src/personal/threadTools/defaultTools.test.ts",
+  "apps/web/src/personal/updateSwap/updateSwapState.test.ts",
+  "apps/web/src/personal/watch/watchStore.test.ts",
+  "apps/web/src/personal/work/WorkPage.browser.test.tsx"
+]

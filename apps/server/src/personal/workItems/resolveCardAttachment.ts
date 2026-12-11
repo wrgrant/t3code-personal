@@ -84,6 +84,7 @@ export const resolveCardAttachment = Effect.fn("CardAttachments.resolve")(functi
     }
     yield* fileSystem.makeDirectory(config.attachmentsDir, { recursive: true }).pipe(
       Effect.andThen(fileSystem.writeFile(filePath, bytes)),
+      Effect.tapError((cause) => Effect.logWarning("Couldn't store a card attachment", cause)),
       Effect.mapError(
         () =>
           new OrchestratorMcpFailure({

@@ -716,13 +716,14 @@ The guard that keeps this doc and the footprint honest.
 - **Hooks:** `.vite-hooks/pre-commit` runs `footprint.ts --staged`; `.vite-hooks/post-checkout`
   prints a two-line pointer to the Maintenance budget on a branch checkout or `git worktree add`;
   `AGENTS.md` opens with the same pointer; `README.md` opens with the unofficial-fork notice
-  upstream's trademark policy requires; `knip.jsonc` lists fork-only entry points.
+  upstream's trademark policy requires; `knip.jsonc` lists fork-only entry points; `vite.config.ts` adds the fork's older mock-based tests
+  (`scripts/personal/legacy-mock-soup.json`) to upstream's no-mock allowlist, which shrinks as they move to Story.
   An upstream export that only upstream's replaced UI calls keeps its code and gets a one-line
   `/** @public … */` tag, so Knip passes without deleting upstream code a sync would bring back.
 - **Why there:** every commit and checkout passes through the hooks, agents read `AGENTS.md`
   first, and Knip has no include file.
 
-Files: `scripts/personal/`, `.vite-hooks/pre-commit`, `.vite-hooks/post-checkout`, `AGENTS.md`, `knip.jsonc`, `README.md`
+Files: `scripts/personal/`, `.vite-hooks/pre-commit`, `.vite-hooks/post-checkout`, `AGENTS.md`, `knip.jsonc`, `README.md`, `vite.config.ts`
 
 ## Maintenance budget
 
