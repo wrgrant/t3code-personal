@@ -1,8 +1,8 @@
-// Personal fork: checks a built "T3 Personal.app" in isolation (README: personalApp): cold click,
-// pairing, a second launch, and a relaunch after Quit with the server stopped.
+// Personal fork: checks a built "T3 Personal.app" in isolation (README: personalApp).
 //   node apps/desktop/scripts/personal/signed-app-check.mjs --app "<path>/T3 Personal.app" --out <dir>
 // Never `open` the bundle here: LaunchServices would apply its real LSEnvironment.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodeNet from "node:net";
@@ -112,13 +112,23 @@ try {
       },
     }),
   );
-  // The server's launchd job, written but not loaded: a cold start after login or a crash.
+  // The desktop secret the server tool shares with the job and the window.
+  const secretFile = NodePath.join(dir, "desktop-secret");
+  NodeFS.writeFileSync(secretFile, `${NodeCrypto.randomBytes(32).toString("hex")}\n`, {
+    mode: 0o600,
+  });
+  // The server's launchd job as the tool writes it, but not loaded: a cold start after login or a crash.
   const plist = NodePath.join(dir, `${label}.plist`);
-  const env = Object.entries({ PATH: baseEnv.PATH, HOME: home, T3CODE_TELEMETRY_ENABLED: "false" })
+  const env = Object.entries({
+    PATH: baseEnv.PATH,
+    HOME: home,
+    T3CODE_TELEMETRY_ENABLED: "false",
+    T3_PERSONAL_SERVER_SECRET_FILE: secretFile,
+  })
     .map(([key, value]) => `<key>${key}</key><string>${value}</string>`)
     .join("");
-  const programArgs = [process.execPath, serverBin, "serve", "--base-dir", serverHome]
-    .concat(["--port", String(serverPort), "--host", "127.0.0.1"])
+  const programArgs = [process.execPath, serverBin, "--mode", "desktop", "--base-dir", serverHome]
+    .concat(["--port", String(serverPort), "--host", "127.0.0.1", "--no-browser"])
     .map((value) => `<string>${value}</string>`)
     .join("");
   NodeFS.writeFileSync(
@@ -137,7 +147,7 @@ try {
 `,
   );
 
-  const launchApp = async (name) => {
+  const launchApp = async (name, { attach = true, clientHome: appHome = clientHome } = {}) => {
     const cdpPort = await freePort();
     const log = NodeFS.openSync(NodePath.join(dir, `${name}.log`), "a");
     const child = NodeChildProcess.spawn(
@@ -147,12 +157,14 @@ try {
         env: {
           ...baseEnv,
           HOME: home,
-          T3CODE_HOME: clientHome,
+          T3CODE_HOME: appHome,
           T3CODE_DISABLE_AUTO_UPDATE: "true",
-          T3_PERSONAL_USER_DATA_DIR: NodePath.join(clientHome, "userdata/electron"),
+          T3_PERSONAL_USER_DATA_DIR: NodePath.join(appHome, "userdata/electron"),
           T3_PERSONAL_SERVER_JOB: label,
           T3_PERSONAL_SERVER_URL: serverUrl,
           T3_PERSONAL_SERVER_PLIST: plist,
+          // A build before the attach had no secret in its LSEnvironment.
+          ...(attach ? { T3_PERSONAL_SERVER_SECRET_FILE: secretFile } : {}),
         },
         stdio: ["ignore", log, log],
       },
@@ -177,24 +189,62 @@ try {
     );
   };
 
-  // 1. Cold click: no server, job not loaded.
+  // What an attached app runs: never a server, only the backend placeholder.
+  const appProcesses = (pid) => {
+    const rows = NodeChildProcess.execFileSync("/bin/ps", ["-axo", "pid=,ppid=,command="], {
+      encoding: "utf8",
+    })
+      .split("\n")
+      .map((line) => line.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/))
+      .filter(Boolean)
+      .map(([, child, parent, command]) => ({ pid: Number(child), ppid: Number(parent), command }));
+    const tree = new Set([pid]);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const row of rows) {
+        if (tree.has(row.ppid) && !tree.has(row.pid)) {
+          tree.add(row.pid);
+          grew = true;
+        }
+      }
+    }
+    return rows.filter((row) => tree.has(row.pid) && row.pid !== pid);
+  };
+  const assertAttached = async (page, child, name) => {
+    const local = await page.evaluate(() =>
+      window.desktopBridge.getLocalEnvironmentBootstraps().find((entry) => entry.id === "primary"),
+    );
+    if (local?.httpBaseUrl !== `${serverUrl}/` || !local.bootstrapToken) {
+      throw new Error(`${name}: Local is not the launchd server: ${JSON.stringify(local)}`);
+    }
+    const processes = appProcesses(child.pid);
+    const servers = processes.filter(
+      (row) => row.command.includes("bin.mjs") || row.command.includes("--bootstrap-fd"),
+    );
+    if (servers.length > 0) {
+      throw new Error(`${name}: the app started a server: ${servers.map((row) => row.command)}`);
+    }
+    if (!processes.some((row) => row.command.includes("const parent = process.ppid"))) {
+      throw new Error(`${name}: no backend placeholder under the app`);
+    }
+    if (jobPid() === undefined) throw new Error(`${name}: the launchd job isn't running`);
+    return `Local = ${local.httpBaseUrl} (bearer token issued), job pid ${jobPid()}, app runs no server (${processes.length} helper processes)`;
+  };
+
+  // 1. The old setup, before the attach: no secret, local environment off, server off.
   if (await healthy()) throw new Error("the check's server answered before the app started");
   const started = Date.now();
-  const first = await launchApp("app-cold");
+  const first = await launchApp("app-paired", { attach: false });
   await waitFor(healthy, "the app to start the server job", 120_000);
   const serverUp = Date.now() - started;
   const page = await openWindow(first.cdpPort);
   await page.getByText("This computer is off").waitFor({ timeout: 60_000 });
   const windowUp = Date.now() - started;
   results.push(
-    `Cold click: the app bootstrapped ${label} (pid ${jobPid()}); server healthy after ${serverUp} ms, window after ${windowUp} ms`,
+    `Old setup, cold click: the app bootstrapped ${label} (pid ${jobPid()}); server healthy after ${serverUp} ms, window after ${windowUp} ms`,
   );
 
-  // Pair it the way William's window is paired, then show a project in the sidebar.
-  const pairingUrl = await waitFor(
-    async () => NodeFS.readFileSync(serverLog, "utf8").match(/Pairing URL: (\S+)/)?.[1],
-    "the server's pairing URL",
-  );
+  // Pair it the way William's window was paired, then show a project in the sidebar.
   const serverCli = (cliArgs) =>
     NodeChildProcess.execFileSync(
       process.execPath,
@@ -220,6 +270,7 @@ try {
       return undefined;
     }
   }, "the replay provider");
+  const pairingUrl = serverCli(["pair"]).match(/Pairing URL: (\S+)/)[1];
   await page.getByText("Open Environments", { exact: true }).click();
   await page.getByText("Add environment", { exact: true }).first().click();
   await page.getByPlaceholder("backend.example.com").fill(pairingUrl);
@@ -227,27 +278,58 @@ try {
   await page.getByText("1 machine").waitFor({ timeout: 30_000 });
   await page.goto("t3code://app/#/");
   await page.getByText("Cold click reaches the server").first().waitFor({ timeout: 30_000 });
-  const sidebarShot = NodePath.join(outDir, "signed-app-sidebar.png");
+  const sidebarShot = NodePath.join(outDir, "1-old-setup-paired.png");
   await page.screenshot({ path: sidebarShot });
-  results.push(`Paired through the UI; sidebar shows the server's thread (${sidebarShot})`);
+  results.push(
+    `Old setup: paired through the UI; sidebar shows the server's thread (${sidebarShot})`,
+  );
 
-  // 2. A click while it runs: the second launch hands over to the running app and exits.
+  // 2. The first attached launch on that profile: Local is the job, the paired connection is gone.
+  await browser.close().catch(() => {});
+  first.child.kill("SIGTERM");
+  await waitFor(
+    async () => first.child.exitCode !== null || first.child.signalCode !== null,
+    "the paired app to quit",
+  );
+  const adopted = await launchApp("app-adopted");
+  const adoptedPage = await openWindow(adopted.cdpPort);
+  await adoptedPage.getByText("Cold click reaches the server").first().waitFor({ timeout: 60_000 });
+  const settings = JSON.parse(
+    NodeFS.readFileSync(NodePath.join(clientHome, "userdata/desktop-settings.json"), "utf8"),
+  );
+  if (settings.localEnvironmentEnabled === false) throw new Error("Local is still off");
+  if (!NodeFS.existsSync(NodePath.join(clientHome, "userdata/personal-local-attached"))) {
+    throw new Error("no adoption marker");
+  }
+  const adoptedShot = NodePath.join(outDir, "2-attached-adopted.png");
+  await adoptedPage.screenshot({ path: adoptedShot });
+  results.push(
+    `First attached launch: ${await assertAttached(adoptedPage, adopted.child, "adopted")}; Local turned on; thread visible (${adoptedShot})`,
+  );
+  await adoptedPage.goto("t3code://app/#/settings/connections").catch(() => {});
+  await sleep(3_000);
+  const environmentsShot = NodePath.join(outDir, "2b-attached-environments.png");
+  await adoptedPage.screenshot({ path: environmentsShot });
+  results.push(`Environments after adoption (${environmentsShot})`);
+  await adoptedPage.goto("t3code://app/#/");
+
+  // 3. A click while it runs: the second launch hands over to the running app and exits.
   const second = await launchApp("app-second");
   const secondExit = await waitFor(
     async () => (second.child.exitCode === null ? undefined : { code: second.child.exitCode }),
     "the second launch to exit",
     30_000,
   );
-  if (first.child.exitCode !== null) throw new Error("the running app quit on a second launch");
+  if (adopted.child.exitCode !== null) throw new Error("the running app quit on a second launch");
   results.push(
     `Click while running: second launch exited ${secondExit.code}; the first kept running`,
   );
 
-  // 3. Quit, with the server stopped too, then a cold click again.
+  // 4. Quit, with the server stopped too, then a cold click again.
   await browser.close().catch(() => {});
-  first.child.kill("SIGTERM");
+  adopted.child.kill("SIGTERM");
   await waitFor(
-    async () => first.child.exitCode !== null || first.child.signalCode !== null,
+    async () => adopted.child.exitCode !== null || adopted.child.signalCode !== null,
     "the app to quit",
   );
   launchctl("kill", "SIGTERM", `gui/${uid}/${label}`);
@@ -260,10 +342,36 @@ try {
     .getByText("Cold click reaches the server")
     .first()
     .waitFor({ timeout: 60_000 });
-  const relaunchShot = NodePath.join(outDir, "signed-app-cold-relaunch.png");
+  const relaunchShot = NodePath.join(outDir, "3-cold-relaunch.png");
   await relaunchPage.screenshot({ path: relaunchShot });
   results.push(
-    `After Quit and a stopped server: the app kickstarted the job and its window came back paired after ${Date.now() - restarted} ms (${relaunchShot})`,
+    `After Quit and a stopped server: the app kickstarted the job and Local came back after ${Date.now() - restarted} ms; ${await assertAttached(relaunchPage, third.child, "relaunch")} (${relaunchShot})`,
+  );
+
+  // 5. A fresh profile and a cold Dock click: Local is the server, no pairing step.
+  await browser.close().catch(() => {});
+  third.child.kill("SIGTERM");
+  await waitFor(
+    async () => third.child.exitCode !== null || third.child.signalCode !== null,
+    "the app to quit",
+  );
+  launchctl("kill", "SIGTERM", `gui/${uid}/${label}`);
+  await waitFor(async () => !(await healthy()), "the server to stop");
+  const freshHome = NodePath.join(dir, "fresh-client-home");
+  const freshStarted = Date.now();
+  const fresh = await launchApp("app-fresh", { clientHome: freshHome });
+  await waitFor(healthy, "the fresh app to kickstart the server job", 120_000);
+  const freshPage = await openWindow(fresh.cdpPort);
+  await freshPage.getByText("Cold click reaches the server").first().waitFor({ timeout: 60_000 });
+  for (const prompt of ["This computer is off", "Add environment"]) {
+    if (await freshPage.getByText(prompt, { exact: true }).count()) {
+      throw new Error(`fresh profile shows "${prompt}"`);
+    }
+  }
+  const freshShot = NodePath.join(outDir, "4-fresh-profile-local.png");
+  await freshPage.screenshot({ path: freshShot });
+  results.push(
+    `Fresh profile, cold click: thread visible after ${Date.now() - freshStarted} ms with no pairing; ${await assertAttached(freshPage, fresh.child, "fresh")} (${freshShot})`,
   );
 
   for (const line of results) console.log(line);
