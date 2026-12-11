@@ -1,5 +1,6 @@
 // Personal fork: checks a built "T3 Personal.app" in isolation (README: personalApp).
 //   node apps/desktop/scripts/personal/signed-app-check.mjs --app "<path>/T3 Personal.app" --out <dir>
+//     [--require-full-disk-access]  (fail unless an agent can list ~/Library/Mail, once T3 Personal has it)
 // Never `open` the bundle here: LaunchServices would apply its real LSEnvironment.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
@@ -67,15 +68,31 @@ const serverBin = NodePath.join(repoRoot, "apps/server/dist/bin.mjs");
 const serverLog = NodePath.join(dir, "server.log");
 const home = NodePath.join(dir, "home");
 const clientHome = NodePath.join(dir, "client-home");
-const executable = NodePath.join(
-  app,
-  "Contents/MacOS",
+const infoValue = (key) =>
   NodeChildProcess.execFileSync(
     "/usr/libexec/PlistBuddy",
-    ["-c", "Print :CFBundleExecutable", NodePath.join(app, "Contents/Info.plist")],
+    ["-c", `Print :${key}`, NodePath.join(app, "Contents/Info.plist")],
     { encoding: "utf8" },
-  ).trim(),
+  ).trim();
+const executable = NodePath.join(app, "Contents/MacOS", infoValue("CFBundleExecutable"));
+const bundleId = infoValue("CFBundleIdentifier");
+// The server tool's slot runtime: a symlink to the app's binary, run as Node by the job.
+const serverNode = NodePath.join(dir, ".server-node");
+NodeFS.symlinkSync(executable, serverNode);
+// Every agent the server spawns tries a Full Disk Access read first: existence and permission
+// only, never contents, at the real home (the job's HOME is the check's).
+const agentProbeLog = NodePath.join(dir, "agent-probe.jsonl");
+const agentProbe = NodePath.join(dir, "agent-probe.mjs");
+NodeFS.writeFileSync(
+  agentProbe,
+  `import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+let result = "listed";
+try { NodeFS.readdirSync(NodeOS.userInfo().homedir + "/Library/Mail"); } catch (error) { result = error.code ?? String(error); }
+NodeFS.appendFileSync(${JSON.stringify(agentProbeLog)}, JSON.stringify({ pid: process.pid, ppid: process.ppid, result }) + "\\n");
+`,
 );
+const requireFullDiskAccess = args.includes("--require-full-disk-access");
 
 const apps = [];
 let browser;
@@ -106,7 +123,9 @@ try {
           config: {
             source: "local",
             commandPath: process.execPath,
-            commandArgs: [NodePath.join(repoRoot, "apps/server/scripts/dev-replay-agent.ts")],
+            commandArgs: ["--import", NodeURL.pathToFileURL(agentProbe).href].concat(
+              NodePath.join(repoRoot, "apps/server/scripts/dev-replay-agent.ts"),
+            ),
           },
         },
       },
@@ -122,12 +141,13 @@ try {
   const env = Object.entries({
     PATH: baseEnv.PATH,
     HOME: home,
+    ELECTRON_RUN_AS_NODE: "1",
     T3CODE_TELEMETRY_ENABLED: "false",
     T3_PERSONAL_SERVER_SECRET_FILE: secretFile,
   })
     .map(([key, value]) => `<key>${key}</key><string>${value}</string>`)
     .join("");
-  const programArgs = [process.execPath, serverBin, "--mode", "desktop", "--base-dir", serverHome]
+  const programArgs = [serverNode, serverBin, "--mode", "desktop", "--base-dir", serverHome]
     .concat(["--port", String(serverPort), "--host", "127.0.0.1", "--no-browser"])
     .map((value) => `<string>${value}</string>`)
     .join("");
@@ -210,6 +230,30 @@ try {
     }
     return rows.filter((row) => tree.has(row.pid) && row.pid !== pid);
   };
+  const ancestors = (pid) => {
+    const parents = new Map(
+      NodeChildProcess.execFileSync("/bin/ps", ["-axo", "pid=,ppid="], { encoding: "utf8" })
+        .split("\n")
+        .map((line) => line.trim().split(/\s+/).map(Number))
+        .filter(([child]) => child > 0),
+    );
+    const chain = [];
+    for (let at = parents.get(pid); at && at > 1; at = parents.get(at)) chain.push(at);
+    return chain;
+  };
+  // Which code identity tccd charged an agent's Full Disk Access request to, and its answer.
+  const tccAttribution = (since, pid) => {
+    const lines = NodeChildProcess.execFileSync(
+      "/usr/bin/log",
+      ["show", "--start", since, "--info", "--style", "compact", "--predicate"].concat(
+        'process == "tccd" AND eventMessage BEGINSWITH "Handling access request to kTCCServiceSystemPolicyAllFiles"',
+      ),
+      { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+    ).split("\n");
+    const line = lines.find((entry) => entry.includes(`, pid=${pid},`));
+    const match = line?.match(/Resp:\{TCCDProcess: identifier=([^,]+),.*Auth Right: ([^,]+),/);
+    return match ? { identifier: match[1], right: match[2] } : undefined;
+  };
   const assertAttached = async (page, child, name) => {
     const local = await page.evaluate(() =>
       window.desktopBridge.getLocalEnvironmentBootstraps().find((entry) => entry.id === "primary"),
@@ -234,6 +278,9 @@ try {
   // 1. The old setup, before the attach: no secret, local environment off, server off.
   if (await healthy()) throw new Error("the check's server answered before the app started");
   const started = Date.now();
+  const logSince = new Date(started - 1_000)
+    .toLocaleString("sv-SE", { hour12: false })
+    .slice(0, 19);
   const first = await launchApp("app-paired", { attach: false });
   await waitFor(healthy, "the app to start the server job", 120_000);
   const serverUp = Date.now() - started;
@@ -270,6 +317,44 @@ try {
       return undefined;
     }
   }, "the replay provider");
+  // The server runs as the app, and macOS charges the agents it spawns to the app's grants.
+  const serverPid = Number(jobPid());
+  const serverImage = NodeChildProcess.execFileSync(
+    "/usr/sbin/lsof",
+    ["-a", "-p", String(serverPid), "-d", "txt", "-Fn"],
+    { encoding: "utf8" },
+  )
+    .split("\n")
+    .find((line) => line.startsWith("n"))
+    ?.slice(1);
+  if (NodeFS.realpathSync(serverImage ?? "") !== NodeFS.realpathSync(executable)) {
+    throw new Error(`the server job runs ${serverImage}, not ${executable}`);
+  }
+  const agent = await waitFor(
+    async () =>
+      NodeFS.readFileSync(agentProbeLog, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .find((entry) => entry.ppid === serverPid || ancestors(entry.pid).includes(serverPid)),
+    "an agent the server spawned to probe Full Disk Access",
+  );
+  const tcc = await waitFor(
+    async () => tccAttribution(logSince, serverPid),
+    "tccd's record of the agent's Full Disk Access request",
+    30_000,
+  );
+  if (tcc.identifier !== bundleId) {
+    throw new Error(`tccd charged the agent's request to ${tcc.identifier}, not ${bundleId}`);
+  }
+  const granted = agent.result === "listed";
+  if (requireFullDiskAccess && !granted) {
+    throw new Error(`the agent couldn't list ~/Library/Mail (${agent.result}); tccd: ${tcc.right}`);
+  }
+  results.push(
+    `Privacy: the server job (pid ${serverPid}) runs ${executable} as Node; an agent it spawned (pid ${agent.pid}) asked for ~/Library/Mail and tccd charged it to ${tcc.identifier} (${tcc.right}): Full Disk Access ${granted ? "granted, the agent listed it" : `not granted to ${bundleId}, ${agent.result}`}`,
+  );
+
   const pairingUrl = serverCli(["pair"]).match(/Pairing URL: (\S+)/)[1];
   await page.getByText("Open Environments", { exact: true }).click();
   await page.getByText("Add environment", { exact: true }).first().click();

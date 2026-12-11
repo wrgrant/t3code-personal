@@ -845,6 +845,14 @@ answering and opens the window once it is healthy.
   the single-instance lock to it. `startLocalBackend` is where the desktop decides whether and how
   it runs a local environment. `DesktopBackendConfiguration.ts` makes the primary's start config and
   the secret its tokens derive from, and the server learns its secret only in `cli/config.ts`.
+- **Privacy grants reach agents:** the server tool runs the launchd job with the slot's signed app
+  binary as Node (`<slot>/.server-node` links to `.personal-app/T3 Personal.app/Contents/MacOS/T3
+  Personal`, and the plist sets `ELECTRON_RUN_AS_NODE=1`), the way upstream's packaged app runs its
+  backend, on the slot's own `apps/server/dist/bin.mjs`. A launchd job is its own responsible
+  process and the server never disclaims responsibility for what it spawns, so tccd charges the
+  server and every agent under it to `local.t3-personal.app`: the grants William gives T3 Personal
+  apply to agents, and a plain-node job's agents are charged to `node` instead. The slot's
+  `node_modules` load under Electron's Node because the server's native modules are N-API.
 - **Builds and the swap:** the vault's `t3_personal_server.py build` runs the packager into
   `<slot>/.personal-app/` (about a minute, on top of the server build) and passes the environment;
   its `restart` installs the app in `~/Applications/T3 Personal.app` once the new server is
@@ -858,8 +866,11 @@ answering and opens the window once it is healthy.
   attached launch adopting it (Local shows the thread, the paired connection is gone), a second
   launch handing over to the running app, a relaunch after Quit with the server stopped, and a
   fresh profile's cold click landing in Local with the thread and no pairing. Each attached launch
-  checks that the app started no server of its own. It never `open`s the bundle: LaunchServices
-  would apply the real `LSEnvironment`.
+  checks that the app started no server of its own. The job runs the app's binary as Node, as the
+  server tool's does, and every agent the server spawns tries to list `~/Library/Mail` first
+  (permission only); the check asserts tccd charged that request to the app's bundle id and
+  reports whether Full Disk Access was granted (`--require-full-disk-access` fails without it).
+  It never `open`s the bundle: LaunchServices would apply the real `LSEnvironment`.
 
 Files: `apps/desktop/src/personal/`, `apps/desktop/src/app/DesktopApp.ts`, `apps/desktop/src/app/DesktopUserData.ts`, `apps/desktop/src/backend/DesktopBackendConfiguration.ts`, `apps/server/src/personal/attachedDesktop.ts`, `apps/server/src/cli/config.ts`, `scripts/build-desktop-artifact.ts`
 
