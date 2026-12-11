@@ -203,7 +203,70 @@ then the working dot (`sectionAttention` in `agentShelf.logic.ts`).
   schedulers report with `bin/t3-items next-wake` (Work items below). The route also returns the
   latest reported wake that has passed, unless over 24 hours ago, for the missed-wake mark.
 
-Files: `apps/server/src/personal/agentRoles.ts`, `apps/web/src/personal/agents/`, `apps/server/src/server.ts`, `apps/web/src/components/Sidebar.tsx`
+Files: `apps/server/src/personal/agentRoles.ts`, `apps/web/src/personal/agents/`, `packages/shared/src/personal/`, `apps/server/src/server.ts`, `apps/web/src/components/Sidebar.tsx`
+
+### `mobileAgents`
+
+The phone's thread list splits like the desktop sidebar: the agent threads leave the list for a
+quiet "Agents" section above it. Rows show the name, a dot while the agent works, and a dim wake
+time only when it sleeps more than 2 hours, or a flagged time when it missed a wake. No counts.
+While a search runs, agents stay in the list so search finds them.
+
+- **Hooks:** `features/home/HomeScreen.tsx` passes its threads through `useAgentSplit` before
+  `useThreadListV2`, and renders `<AgentsSection>` at the end of the list header.
+- **Why there:** HomeScreen builds the list's input and header inline, and filtering the input
+  moves agents out of every shelf without touching the shelves, as on desktop.
+- **Data:** the server's `/api/personal/agent-roles` route is the only list of agents, read over
+  the phone's own connection (`apps/mobile/src/personal/environmentRoute.ts`, the twin of
+  `apps/web/src/personal/environmentRequest.ts`) every minute and on foreground; each agent's wakes
+  come from the work-items route with `nextWake=1`. Ordering and the row note are shared with the
+  web shelf in `packages/shared/src/personal/agentRows.ts`, which the web's `agentShelf.logic.ts`
+  re-exports. A stock server answers 404, and the section stays empty. The phone's Hermes has no
+  `Array.prototype.toSorted`, so shared code copies with spread and sorts.
+
+Files: `apps/mobile/src/personal/agents/`, `apps/mobile/src/personal/environmentRoute.ts`, `packages/shared/src/personal/`, `packages/shared/package.json`, `apps/mobile/src/features/home/HomeScreen.tsx`
+
+### `mobileModelPicker`
+
+The phone's model sheet opens on one short list: the server's pinned models (Favorites), then the
+models of the threads William used most recently, at most six, each with its provider's icon and
+instance badge. The thread's current model always shows. A tap applies the model and closes the
+sheet. Effort (as a grid of choices) and boolean options such as Fast Mode sit in a card below.
+"All models" pushes upstream's full catalog, which keeps search, pinning, hidden models and
+runtime.
+
+- **Hooks:** `features/threads/ThreadSettingsSheet.tsx` adds the `PersonalQuickModels` route to
+  its picker stack with `quickModelsScreen(...)` and opens on it while `QUICK_MODEL_PICKER`
+  (`apps/mobile/src/personal/modelPicker/index.tsx`, always `true`) is set.
+- **Why there:** the picker stack and its session (staging, favorites, option changes) are private
+  to that file. The fork passes the session's context object to its screen, so it reuses
+  upstream's model application instead of copying it and doesn't import the sheet back.
+- **Recent models** come from the threads' own `modelSelection`, newest message first, so there is
+  no list of its own to keep (`quickModels.ts`, unit-tested).
+
+Files: `apps/mobile/src/personal/modelPicker/`, `apps/mobile/src/features/threads/ThreadSettingsSheet.tsx`
+
+### `mobileDecisionCard`
+
+The phone matches desktop when an agent puts a work-item decision card on a thread: the card sits
+above the composer (question, options, a one-line answer, dismiss) and the composer stays free, so
+William can send ordinary messages and leave the decision open. The card answers and dismisses
+through the thread's own runtime-request commands. A message sent meanwhile neither answers nor
+dismisses it, since a decision card is a message-mode question that doesn't block the thread.
+An agent's own ask-user question still takes the composer over for its answer, on the phone and on
+desktop, and approvals still gate the turn.
+
+- **Hooks:** `state/use-selected-thread-requests.ts` passes the thread's pending questions through
+  `withoutDecisionCards` before it picks the one that owns the composer, as the web's
+  `usePendingThreadRequests.ts` does; `features/threads/ThreadDetailScreen.tsx` renders
+  `<DecisionCard />` beside the child-approval cards.
+- **Why there:** the phone picks the composer-owning question in that hook and nowhere else, and
+  the panels above the composer are inline JSX in the screen.
+- **Shared rule:** `packages/shared/src/personal/decisionCards.ts` (`isDecisionCard`,
+  `withoutDecisionCards`), which the web's `personal/workItems/decisionCards.ts` re-exports. The
+  phone card shows the question text whole; the desktop's attachment preview is not on the phone.
+
+Files: `apps/mobile/src/personal/decisionCard/`, `packages/shared/src/personal/`, `packages/shared/package.json`, `apps/mobile/src/state/use-selected-thread-requests.ts`, `apps/mobile/src/features/threads/ThreadDetailScreen.tsx`
 
 ### `agentSoul`
 

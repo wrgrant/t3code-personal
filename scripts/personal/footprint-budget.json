@@ -325,9 +325,19 @@
       "why": "McpProviderSessionTools is the one value the server hands each adapter, so the optional nativeBlocks field carries the per-thread blocks to it; CODEX_DIRECT_ONLY_T3_TOOLS is the one list that puts a T3 tool on Codex's direct registration, which is how thread_tools (and its off line) and vault_search reach a Codex model that defers MCP tools."
     },
     "packages/shared/package.json": {
-      "lines": 4,
-      "feature": "messageSearch",
-      "why": "Exports the shared personal module so web and server import one ranking."
+      "lines": 12,
+      "feature": ["messageSearch", "mobileAgents", "mobileDecisionCard"],
+      "why": "Exports the shared personal modules so web, server and phone import one ranking, one agent-row model and one decision-card rule."
+    },
+    "apps/mobile/src/state/use-selected-thread-requests.ts": {
+      "lines": 5,
+      "feature": "mobileDecisionCard",
+      "why": "The phone derives the question that takes over the composer here; leaving decision cards out of its input keeps the composer free without copying the request hook."
+    },
+    "apps/mobile/src/features/threads/ThreadDetailScreen.tsx": {
+      "lines": 2,
+      "feature": "mobileDecisionCard",
+      "why": "The panels above the composer are inline JSX in this screen, so the decision card mounts beside the child-approval cards with one element."
     },
     "apps/server/src/scheduledTasks/ScheduledTaskService.ts": {
       "lines": 2,
@@ -383,6 +393,16 @@
       "lines": 5,
       "feature": "workPage",
       "why": "The list of utility pages (Back in the sidebar, return to the last thread on leaving) is a hard-coded check here, so the Work page has to be named in it."
+    },
+    "apps/mobile/src/features/home/HomeScreen.tsx": {
+      "lines": 10,
+      "feature": "mobileAgents",
+      "why": "HomeScreen builds the thread list's input and header inline, so agents are filtered from the input and the Agents section mounts in the header there."
+    },
+    "apps/mobile/src/features/threads/ThreadSettingsSheet.tsx": {
+      "lines": 5,
+      "feature": "mobileModelPicker",
+      "why": "The model sheet's picker stack and session context are private to this file, so the quick list's route registers there behind QUICK_MODEL_PICKER."
     }
   }
 }

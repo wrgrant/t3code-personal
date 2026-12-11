@@ -336,6 +336,14 @@
       "types": "./src/personal/messageSearchRecency.ts",
       "import": "./src/personal/messageSearchRecency.ts"
     },
+    "./personal/agentRows": {
+      "types": "./src/personal/agentRows.ts",
+      "import": "./src/personal/agentRows.ts"
+    },
+    "./personal/decisionCards": {
+      "types": "./src/personal/decisionCards.ts",
+      "import": "./src/personal/decisionCards.ts"
+    },
     "./threadPullRequests": {
       "types": "./src/threadPullRequests.ts",
       "import": "./src/threadPullRequests.ts"
