@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- a synchronous side store, kept apart from T3's database.
+// oxlint-disable effecttsgo/node-builtin-import -- a synchronous side store, kept apart from T3's database.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";

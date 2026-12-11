@@ -2,7 +2,7 @@
  * Copies a decision card's local page or image into the attachment store under the thread, so the
  * card keeps showing what was asked about even if the file changes or moves.
  */
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- pure path string handling for attachment names; no file access.
 import * as NodePath from "node:path";
 
 import { OrchestratorMcpFailure, type ThreadId } from "@t3tools/contracts";

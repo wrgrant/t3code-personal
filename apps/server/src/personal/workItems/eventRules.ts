@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off -- plain functions over the store, like rules.ts.
+// oxlint-disable effecttsgo/global-date -- plain functions over the store, like rules.ts.
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import type { WorkItemWakeReason } from "./schemas.ts";
 

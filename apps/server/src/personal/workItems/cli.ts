@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off -- a bare-node CLI for tools outside T3.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- a bare-node CLI for tools outside T3.
 // Work items for code outside T3: the server's file and rules, no server call. The running server
 // sends the wakes this queues. Usage and output: apps/web/src/personal/README.md, Work items.
 import * as NodeFS from "node:fs";

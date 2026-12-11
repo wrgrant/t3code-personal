@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - A pre-commit check; synchronous git calls keep it under a second.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- A pre-commit check; synchronous git calls keep it under a second.
 // Measures the fork's upstream footprint: every line this fork changes in a file upstream owns is
 // a future rebase conflict. Fork features live in `personal/` folders and reach upstream files only
 // through small hooks (apps/web/src/personal/README.md, "Maintenance budget"). This script holds

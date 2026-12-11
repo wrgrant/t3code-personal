@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- a fire-and-forget hook command with a hard timeout.
+// oxlint-disable effecttsgo/node-builtin-import -- a fire-and-forget hook command with a hard timeout.
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 

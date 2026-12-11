@@ -41,7 +41,7 @@ class RemoteEnvironmentAuthorization extends Context.Service<
       readonly httpAuthorization: DpopAuthorization;
     }>;
   }
-  // @effect-diagnostics-next-line deterministicKeys:off
+  // oxlint-disable-next-line effecttsgo/deterministic-keys -- the key must match the real service tag this test stands in for.
 >()("@t3tools/client-runtime/authorization/service/RemoteEnvironmentAuthorization") {}
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-nightly");

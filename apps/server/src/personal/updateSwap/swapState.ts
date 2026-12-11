@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off -- reads the server tool's slot files and its swap log.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- reads the server tool's slot files and its swap log.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 

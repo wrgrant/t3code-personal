@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off -- runs the server tool's restart, outside Effect's process layer on purpose.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- runs the server tool's restart, outside Effect's process layer on purpose.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

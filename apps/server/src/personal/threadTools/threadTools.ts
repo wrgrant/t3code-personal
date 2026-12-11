@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - a small synchronous JSON file read where sessions open.
+// oxlint-disable effecttsgo/node-builtin-import -- a small synchronous JSON file read where sessions open.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

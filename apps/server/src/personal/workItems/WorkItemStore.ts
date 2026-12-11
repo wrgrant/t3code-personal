@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- a synchronous side store, kept apart from T3's database.
 import * as NodeSqlite from "node:sqlite";
 
 import { WORK_ITEM_NEEDS, type WorkItemNeeds } from "./needs.ts";
@@ -410,7 +409,7 @@ export class WorkItemStore {
   }
 
   add(input: WorkItemInput, now: number): WorkItem {
-    // @effect-diagnostics-next-line cryptoRandomUUID:off -- a plain synchronous class, outside Effect.
+    // oxlint-disable-next-line effecttsgo/crypto-random-uuid -- a plain synchronous class, outside Effect.
     const id = `wi_${globalThis.crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
     const next = this.#db
       .prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM work_items WHERE owner_thread_id = ?")

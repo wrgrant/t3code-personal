@@ -3,7 +3,7 @@
  * question text ends with a markdown copy (`attachmentFallback`) for clients that render only the
  * question, such as the phone; the web card strips it. Pure, so the orchestrator hooks import it.
  */
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- pure path string handling for attachment names; no file access.
 import * as NodePath from "node:path";
 
 import { parseAttachmentFileExtension } from "../../attachmentStore.ts";

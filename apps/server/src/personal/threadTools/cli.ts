@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off globalFetch:off -- a bare-node CLI for tools outside T3.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch -- a bare-node CLI for tools outside T3.
 // Thread tools for code outside T3, such as ea-jobs: tool sets, the switches a new thread starts
 // with, and an idle thread's switches through the running server. Usage: README, threadTools.
 import * as NodeFS from "node:fs";

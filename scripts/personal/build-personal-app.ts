@@ -3,6 +3,7 @@
 // an unsigned mac bundle; this adds the launch environment and signs it with hardened runtime.
 //   node scripts/personal/build-personal-app.ts --out-dir <dir> [--env KEY=VALUE ...]
 //     [--bundle-id local.t3-personal.app] [--name "T3 Personal"] [--identity "<codesign identity>"]
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- a bare-node build script run by the server tool, outside T3.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";

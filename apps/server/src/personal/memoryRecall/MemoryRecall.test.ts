@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- a fake vault-search daemon on a real socket.
+// oxlint-disable effecttsgo/node-builtin-import -- a fake vault-search daemon on a real socket.
 import * as NodeHttp from "node:http";
 
 import { assert, describe, it } from "@effect/vitest";

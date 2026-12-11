@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- runs footprint.ts against a throwaway git repo on disk.
 // Runs footprint.ts in a throwaway git repo whose origin/main is the first commit, so each case
 // controls exactly which upstream files changed and what the budget and README say.
 import * as NodeChildProcess from "node:child_process";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- the test writes fixture files and reads them back.
+// oxlint-disable effecttsgo/node-builtin-import -- the test writes fixture files and reads them back.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

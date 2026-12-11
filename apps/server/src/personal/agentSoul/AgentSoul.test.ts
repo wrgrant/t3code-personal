@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- a real git vault and state folder, like the live server's.
+// oxlint-disable effecttsgo/node-builtin-import -- a real git vault and state folder, like the live server's.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

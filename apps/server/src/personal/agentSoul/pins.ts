@@ -52,7 +52,7 @@ export class SoulPins {
     initial: Pins,
     reader: SoulReader,
     save: (pins: Pins) => void,
-    // @effect-diagnostics-next-line globalDate:off -- a plain class outside Effect; only a timestamp for the dialog.
+    // oxlint-disable-next-line effecttsgo/global-date -- a plain class outside Effect; only a timestamp for the dialog.
     now: () => string = () => new Date().toISOString(),
   ) {
     this.pins = { ...initial };

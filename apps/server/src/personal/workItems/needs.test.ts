@@ -140,6 +140,7 @@ describe("a Later answer", () => {
   });
 
   it("comes back at 9:00 the next morning", () => {
+    // oxlint-disable-next-line effecttsgo/global-date -- checks local wall-clock hours.
     const at = new Date(Rules.laterRevisitAt(new Date(2026, 11, 10, 22, 15).getTime()));
     expect([at.getDate(), at.getHours(), at.getMinutes()]).toEqual([11, 9, 0]);
   });

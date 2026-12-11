@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - the store is a plain file; the test reads it back.
+// oxlint-disable effecttsgo/node-builtin-import -- the store is a plain file; the test reads it back.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

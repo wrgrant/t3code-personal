@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - launchctl is a host command with no Effect wrapper here.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch, effecttsgo/global-timers, effecttsgo/global-date -- the Dock-click start probes and kickstarts the server job through a plain injectable host, so tests can fake it.
 // Personal fork: William's window is a signed, packaged app (scripts/personal/build-personal-app.ts).
 // It runs with its local environment off and reaches the fork server's launchd job as a saved
 // connection. The build writes these variables into the bundle's Info.plist (LSEnvironment), so a

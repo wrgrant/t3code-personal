@@ -75,15 +75,9 @@ export function recordClaudeInit<E>(
       return;
     }
     lastMeasureAt = now;
-    yield* contextUsage.pipe(
-      Effect.flatMap((usage) =>
-        Effect.map(DateTime.now, (at) =>
-          recordSizes(sizesFromContextUsage(usage, DateTime.formatIso(at))),
-        ),
-      ),
-      Effect.ignore,
-      Effect.forkDetach,
-    );
+    yield* Effect.zipWith(contextUsage, DateTime.now, (usage, at) =>
+      recordSizes(sizesFromContextUsage(usage, DateTime.formatIso(at))),
+    ).pipe(Effect.ignore, Effect.forkDetach);
   });
 }
 

@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- the test deletes an item behind the store's back.
 import * as NodeSqlite from "node:sqlite";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -1063,7 +1062,7 @@ describe("t3_record_answer: an answer William gave in chat, recorded on the card
       commandId: CommandId.make(`alder-record-${messageId ?? "latest"}`),
     });
 
-  const refusal = <A, R>(effect: Effect.Effect<A, unknown, R>) =>
+  const refusal = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     Effect.flip(effect).pipe(Effect.map((error) => (error as { message?: string }).message ?? ""));
 
   it.effect(

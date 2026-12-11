@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off -- plain functions shared with the shelf route and the CLI.
+// oxlint-disable effecttsgo/global-date -- plain functions shared with the shelf route and the CLI.
 /**
  * A thread's true next wake: the earliest of its open items' `wakeAt`, the T3 scheduled tasks bound
  * to it, and the wakes outside schedulers report with `bin/t3-items next-wake`. Plain functions,

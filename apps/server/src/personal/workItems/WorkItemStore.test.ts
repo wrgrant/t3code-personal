@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- a real file proves restarts keep items.
+// oxlint-disable effecttsgo/node-builtin-import -- a real file proves restarts keep items.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

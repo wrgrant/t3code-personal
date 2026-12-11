@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- reads the head of a vault note on this machine.
+// oxlint-disable effecttsgo/node-builtin-import -- reads the head of a vault note on this machine.
 import * as NodeFS from "node:fs";
 
 const HEAD_BYTES = 2_048;

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - a small synchronous JSON file beside the profile.
+// oxlint-disable effecttsgo/node-builtin-import -- a small synchronous JSON file beside the profile.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

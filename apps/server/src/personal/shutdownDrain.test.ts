@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalFetch:off globalFetchInEffect:off -- a real Node HTTP server and client.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch-in-effect -- a real Node HTTP server and client.
 import * as NodeHttp from "node:http";
 
 import { NodeHttpServer } from "@effect/platform-node";

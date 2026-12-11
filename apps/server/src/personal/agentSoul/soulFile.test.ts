@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- a real git repository with real symlinks, like the vault.
+// oxlint-disable effecttsgo/node-builtin-import -- a real git repository with real symlinks, like the vault.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

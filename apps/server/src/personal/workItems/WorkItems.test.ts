@@ -1,4 +1,4 @@
-// @effect-diagnostics processEnvInEffect:off -- the test sets the hook command the server reads.
+// oxlint-disable effecttsgo/process-env-in-effect -- the test sets the hook command the server reads.
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,

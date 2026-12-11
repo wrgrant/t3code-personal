@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- plain git and file reads behind a never-throwing Promise API.
+// oxlint-disable effecttsgo/node-builtin-import -- plain git and file reads behind a never-throwing Promise API.
 /**
  * Reads an agent's SOUL.md from the vault: the committed version is what agents run on, and the
  * working file only tells William an edit is pending. Every failure is a status, never a throw,

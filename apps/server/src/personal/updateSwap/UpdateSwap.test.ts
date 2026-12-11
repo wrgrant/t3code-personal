@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off -- real slot files and symlinks, like the server tool's.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- real slot files and symlinks, like the server tool's.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

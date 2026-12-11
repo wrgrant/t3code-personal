@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- a synchronous pins file beside T3's state, like the work-item store.
+// oxlint-disable effecttsgo/node-builtin-import -- a synchronous pins file beside T3's state, like the work-item store.
 /**
  * Each agent thread's SOUL.md, handed to its provider with T3's runtime instructions through
  * `withThreadInstructions`, which ProviderSessionManager calls on every turn, resume and compaction.

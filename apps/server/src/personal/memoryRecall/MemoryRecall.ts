@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- the store's path, beside T3's state.
+// oxlint-disable effecttsgo/node-builtin-import -- the store's path, beside T3's state.
 import * as NodePath from "node:path";
 
 import {

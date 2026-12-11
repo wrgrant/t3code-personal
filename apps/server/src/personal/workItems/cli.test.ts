@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- runs the CLI the way ea-jobs does, as a node process.
+// oxlint-disable effecttsgo/node-builtin-import -- runs the CLI the way ea-jobs does, as a node process.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

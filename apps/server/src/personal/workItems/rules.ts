@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off -- plain functions shared with the bare-node CLI.
+// oxlint-disable effecttsgo/global-date -- plain functions shared with the bare-node CLI.
 import type { WorkItemDecisionRef, WorkItemWakeReason } from "./schemas.ts";
 import {
   type DecisionCard,
