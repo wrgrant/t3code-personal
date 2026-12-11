@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off -- Wake times arrive as ISO strings and render in the viewer's zone via Intl, for web and phone UI.
+// oxlint-disable effecttsgo/global-date -- Wake times arrive as ISO strings and render in the viewer's zone via Intl, for web and phone UI.
 /**
  * Agent rows, shared by the web shelf (`apps/web/src/personal/agents/`) and the phone's Agents
  * section (`apps/mobile/src/personal/agents/`). The server's `/api/personal/agent-roles` route owns
