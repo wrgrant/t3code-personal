@@ -590,7 +590,7 @@ child.on("exit", (code) => process.exit(code ?? 0));
   const kinds = page.getByRole("group", { name: "Kind of ask" });
   await kinds.getByRole("button", { name: "All waiting 3" }).waitFor({ timeout: 30_000 });
   await kinds.getByRole("button", { name: "Review 2" }).waitFor({ timeout: 10_000 });
-  await kinds.getByRole("button", { name: "Do 1" }).waitFor({ timeout: 10_000 });
+  await kinds.getByRole("button", { name: "Next action 1" }).waitFor({ timeout: 10_000 });
   const inboxShots = [];
   const shoot = async (name) => {
     for (const scheme of ["light", "dark"]) {
