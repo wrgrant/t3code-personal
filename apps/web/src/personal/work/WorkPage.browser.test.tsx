@@ -285,6 +285,28 @@ describe("Work page", () => {
     await expect.element(detail.getByText("Answered W20: Done")).toBeVisible();
   });
 
+  it("sends a not-done answer as given, and opening a card's link sends nothing", async () => {
+    seed();
+    mocks.respond.mockClear();
+    await using _screen = await renderPage("/work?status=waiting");
+    // "Not yet" on a do card goes to the server as his words; the server keeps the item waiting.
+    await page.getByRole("option", { name: "W20 Point the site at the new host" }).click();
+    const detail = page.getByTestId("work-detail");
+    await detail.getByRole("button", { name: "Not yet" }).click();
+    expect(mocks.respond).toHaveBeenCalledWith({
+      environmentId,
+      input: { threadId: "thread-a", requestId: DNS_REQUEST, answers: { decision: "Not yet" } },
+    });
+
+    // The next ask opens. Looking at what its card links answers nothing.
+    mocks.respond.mockClear();
+    await expect.element(detail.getByRole("heading", { name: /Winter newsletter/ })).toBeVisible();
+    await detail.getByRole("button", { name: "Open Brief" }).click();
+    await expect.element(page.getByTestId("rendered-markdown")).toBeVisible();
+    expect(mocks.respond).not.toHaveBeenCalled();
+    await expect.element(detail.getByRole("button", { name: "Approve" })).toBeEnabled();
+  });
+
   it("keeps the answer in the pane when no other ask is left", async () => {
     seed();
     await using _screen = await renderPage("/work?status=waiting&needs=do");

@@ -199,6 +199,73 @@ describe("work items CLI", () => {
     }
   });
 
+  it("answer follows a card answer's rules: Later and unfinished keep it waiting, Done settles", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "work-items-cli-"));
+    const db = NodePath.join(dir, "items.sqlite");
+    cli(
+      db,
+      "add",
+      "--thread",
+      "david",
+      "--title",
+      "Send drafts",
+      "--requester",
+      "kart",
+      "--no-wake",
+    );
+    // A scratch store puts the item in waiting through a card, as ea-jobs' fixture needs.
+    const ask = () =>
+      cli(db, "ask", "W1", "--thread", "david", "--needs", "do", "--question", "Send the drafts");
+    const asked = ask();
+    assert.deepInclude(asked.json, { status: "waiting on William", needs: "do" });
+    assert.lengthOf(cli(db, "decisions").json.cards, 1);
+
+    const later = cli(db, "answer", "W1", "--thread", "david", "--answer", "Later, in 2 hours");
+    assert.deepInclude(later.json, { status: "waiting on William", outcome: "later" });
+    assert.equal(later.json.answer.text, "Later, in 2 hours");
+    assert.equal(Date.parse(later.json.wakeAt) - Date.parse(later.json.answer.at), 7_200_000);
+    // The card closed as answered, for the server to take down with his words as its row.
+    const store = new WorkItemStore(db);
+    const card = store.latestCard(asked.json.id)!;
+    assert.deepInclude(card, {
+      state: "answered",
+      reason: 'Answered: "Later, in 2 hours"',
+      pendingClose: true,
+    });
+    store.close();
+
+    ask();
+    const pause = cli(db, "answer", "W1", "--thread", "david", "--answer", "pause");
+    assert.deepInclude(pause.json, { status: "waiting on William", outcome: "unfinished" });
+    ask();
+    assert.equal(
+      cli(db, "answer", "W1", "--thread", "david", "--answer", "What drafts?").json.outcome,
+      "clarify",
+    );
+    ask();
+    const done = cli(db, "answer", "W1", "--thread", "david", "--answer", "Done");
+    assert.deepInclude(done.json, { status: "done", outcome: "settled" });
+    const reopened = new WorkItemStore(db);
+    assert.deepEqual(
+      reopened.queuedWakes().map((wake) => wake.threadId),
+      ["kart"],
+    );
+    reopened.close();
+    assert.notStrictEqual(
+      cli(db, "answer", "W1", "--thread", "david", "--answer", "Done").status,
+      0,
+    );
+  });
+
+  it("ask refuses a store beside T3's state, where no thread would show the card", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "work-items-cli-"));
+    const db = NodePath.join(dir, "items.sqlite");
+    new NodeSqlite.DatabaseSync(NodePath.join(dir, "statev2.sqlite")).close();
+    const result = cli(db, "ask", "W1", "--thread", "david", "--question", "Ship it?");
+    assert.notStrictEqual(result.status, 0);
+    assert.include(result.error.message, "scratch store");
+  });
+
   it("next-wake records one wake per thread and source, replaces it, and clears it", () => {
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "work-items-cli-next-"));
     const db = NodePath.join(dir, "items.sqlite");

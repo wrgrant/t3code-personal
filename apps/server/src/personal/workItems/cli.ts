@@ -10,7 +10,12 @@ import * as NodeUtil from "node:util";
 
 import * as Rules from "./rules.ts";
 import * as ThreadIds from "./threadIds.ts";
-import { WORK_ITEM_STATUSES, type WorkItemLinks, WorkItemStore } from "./WorkItemStore.ts";
+import {
+  WORK_ITEM_NEEDS,
+  WORK_ITEM_STATUSES,
+  type WorkItemLinks,
+  WorkItemStore,
+} from "./WorkItemStore.ts";
 
 const USAGE = `Usage: bin/t3-items <command> [options]
 
@@ -28,6 +33,15 @@ Commands:
           Withdraws the item's open decision card; the running server takes it down within
           seconds. With no open card it prints {"withdrawn": false, ...} and exits 0.
   decisions [--thread <id>]   Open decision cards, with question, raisedAt, expiresAt and age.
+  answer  <ref|id> [--thread <id>] --answer <his words>
+          Records William's answer given outside T3 (the legacy decision queue), by the rules a
+          card answer follows: Later keeps the item waiting and wakes the owner at the revisit
+          time; a question back, or anything but Done or a cancellation on a "do" item, keeps it
+          waiting; anything else settles it as done, waking the requester with his words. An open
+          card closes as answered. Prints the item and {"outcome": later|clarify|unfinished|settled}.
+  ask     <ref|id> --thread <id> --question <text> [--needs input|review|go|do] [--due <date>]
+          Puts an item in "waiting on William" through a card, for a scratch store only (tests and
+          fixtures): the CLI can't show a card in a thread, so it refuses beside T3's state.
   next-wake --thread <id> --source <name> --at <iso> [--label <text>]
           Says when this scheduler will next wake the thread, for the Agents shelf. Replaces the
           thread's earlier report from the same source; a report over 24 h past is ignored.
@@ -122,6 +136,10 @@ const run = (argv: ReadonlyArray<string>) => {
           at: { type: "string" },
           label: { type: "string" },
           clear: { type: "boolean" },
+          answer: { type: "string" },
+          question: { type: "string" },
+          needs: { type: "string" },
+          due: { type: "string" },
           help: { type: "boolean", short: "h" },
         },
       });
@@ -131,6 +149,12 @@ const run = (argv: ReadonlyArray<string>) => {
   })();
   const dbPath = values.db ?? defaultDbPath();
   const resolve = threadResolver(dbPath);
+  if (positionals[0] === "ask" && resolve !== undefined) {
+    failWith(
+      "invalid_request",
+      "ask raises a card no thread shows, so it runs only on a scratch store. Ask through t3_request_decision.",
+    );
+  }
   /** The stored id of a live thread, the input when none matches (`required` fails instead). */
   const threadId = (input: string | undefined, required = false) => {
     if (input === undefined || resolve === undefined) return input;
@@ -240,6 +264,37 @@ const run = (argv: ReadonlyArray<string>) => {
         if (!target) usage("withdraw needs an item id or ref.");
         const result = unwrap(Rules.withdrawCard(store, owner, target!, values.reason, now));
         out({ withdrawn: result.withdrawn, message: result.message });
+        return;
+      }
+      case "answer": {
+        if (!target) usage("answer needs an item id or ref.");
+        if (!values.answer?.trim()) usage("answer needs --answer <his words>.");
+        const result = unwrap(Rules.answerFromCli(store, owner, target!, values.answer!, now));
+        out({ ...Rules.presentItem(result.item), outcome: result.outcome.kind });
+        return;
+      }
+      case "ask": {
+        if (!target) usage("ask needs an item id or ref.");
+        if (!owner) usage("ask needs --thread <ownerThreadId>.");
+        if (!values.question?.trim()) usage("ask needs --question <text>.");
+        if (values.needs !== undefined && !Rules.isNeeds(values.needs)) {
+          usage(`--needs must be one of: ${WORK_ITEM_NEEDS.join(", ")}`);
+        }
+        const due = unwrap(Rules.parseDue(values.due));
+        const item = unwrap(
+          Rules.askFromCli(
+            store,
+            owner!,
+            target!,
+            {
+              needs: values.needs as Rules.Ask["needs"],
+              due: due ?? undefined,
+              question: values.question!.trim(),
+            },
+            now,
+          ),
+        );
+        out(Rules.presentItem(item));
         return;
       }
       case "decisions": {

@@ -13,10 +13,14 @@ export const WorkItemDecisionRef = Schema.Struct({
 });
 export type WorkItemDecisionRef = typeof WorkItemDecisionRef.Type;
 
-/** The replay-safe effect that closes the decided revision once its answer has committed. */
+/**
+ * The replay-safe effect that settles the decided revision once its answer has committed, with
+ * William's words to record on the item (absent on an effect queued before answers were recorded).
+ */
 export const DecisionCloseRequest = Schema.Struct({
   type: Schema.Literal("decision.close"),
   decision: WorkItemDecisionRef,
+  answer: Schema.optional(Schema.String),
 });
 
 export const WorkItemWakeReason = Schema.Union([

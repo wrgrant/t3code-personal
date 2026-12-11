@@ -417,20 +417,18 @@ export const answer = Effect.fn("WorkItems.answer")(function* (
   if (item.revision !== decision.revision) {
     return { ...followUp, text: `${changedItemNote(item)}\n\n${text}` };
   }
-  // Putting the ask off never closes the item: it stays waiting, and its owner wakes to re-ask.
-  if (Rules.isLaterAnswer(answer)) {
-    const at = yield* WorkItems.deferAsk(command.threadId, item.id);
-    const when = DateTime.formatIso(DateTime.makeUnsafe(at));
-    return {
-      ...followUp,
-      text: `${text}\n\n${item.ref} stays open and waiting on William; it wakes you at ${when} to ask again.`,
-    };
+  // Later, a question back, or an unfinished do step keeps the item waiting (`Rules.answerOutcome`).
+  const outcome = yield* WorkItems.answerOutcome(answer, item.needs);
+  const held = Rules.heldAnswerNote(item.ref, outcome);
+  if (held !== undefined) {
+    yield* WorkItems.holdAsk(command.threadId, item.id, answer, outcome);
+    return { ...followUp, text: `${text}\n\n${held}` };
   }
   const close: PendingOrchestrationEffectV2 = {
     id: `effect:${command.commandId}:decision.close:${command.requestId}`,
     commandId: command.commandId,
     threadId: command.threadId,
-    request: { type: "decision.close", decision },
+    request: { type: "decision.close", decision, answer },
   };
   yield* Ref.update(effects, (existing) => [...existing, close]);
   return { ...followUp, text };

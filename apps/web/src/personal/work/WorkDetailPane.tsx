@@ -33,14 +33,14 @@ export function WorkDetailPane(props: {
   /** The ask answered just before this one was selected, shown once above it. */
   previous?: { readonly ref: string; readonly answer: string } | undefined;
   onOpenThread: () => void;
-  /** After an answer is sent; the item closes on the server soon after. */
+  /** After an answer is sent; the server settles the item or keeps it waiting (`answerOutcome`). */
   onAnswered: (answer: string) => void;
   onClose: () => void;
 }) {
   const { item } = props;
   const gt = useGT();
   const threadRef = scopeThreadRef(item.environmentId, ThreadId.make(item.ownerThreadId));
-  // The card as selected: answering closes the item and drops it from the index, but the pane
+  // The card as selected: answering closes the card (and settles the item, or not), but the pane
   // keeps the answer and the file it was about.
   const [card] = useState(item.card);
   // The card's first linked file opens with it; William can open another or close it.

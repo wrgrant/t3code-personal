@@ -46,10 +46,17 @@ export interface WorkItem {
   readonly note: string | null;
   /** Epoch ms. */
   readonly wakeAt: number | null;
+  /** William's latest answer to a card on this item, in his words, and when (epoch ms). */
+  readonly answer: WorkItemAnswer | null;
   readonly wakeVersion: number;
   readonly revision: number;
   readonly createdAt: number;
   readonly updatedAt: number;
+}
+
+export interface WorkItemAnswer {
+  readonly text: string;
+  readonly at: number;
 }
 
 export interface WorkItemInput {
@@ -77,6 +84,8 @@ export interface WorkItemPatch {
   readonly note?: string | null | undefined;
   /** `null` clears it. */
   readonly wakeAt?: number | null | undefined;
+  /** William's answer to the item's card (`rules.ts` `settleAnswer`). */
+  readonly answer?: WorkItemAnswer | undefined;
 }
 
 /**
@@ -221,6 +230,8 @@ interface Row {
   readonly links: string;
   readonly note: string | null;
   readonly wake_at: number | null;
+  readonly answer: string | null;
+  readonly answered_at: number | null;
   readonly wake_version: number;
   readonly revision: number;
   readonly created_at: number;
@@ -335,6 +346,10 @@ const toItem = (row: Row): WorkItem => ({
   links: toLinks(row.links),
   note: row.note,
   wakeAt: row.wake_at,
+  answer:
+    row.answer === null || row.answer === undefined
+      ? null
+      : { text: row.answer, at: row.answered_at ?? row.updated_at },
   wakeVersion: row.wake_version,
   revision: row.revision,
   createdAt: row.created_at,
@@ -389,10 +404,20 @@ export class WorkItemStore {
       ) {
         this.#db.exec("ALTER TABLE work_items ADD COLUMN due TEXT");
       }
+      if (
+        !this.#db
+          .prepare("SELECT 1 FROM pragma_table_info('work_items') WHERE name = 'answer'")
+          .get()
+      ) {
+        this.#db.exec("ALTER TABLE work_items ADD COLUMN answer TEXT");
+        this.#db.exec("ALTER TABLE work_items ADD COLUMN answered_at INTEGER");
+      }
     });
   }
 
+  /** Runs `run` in one transaction; a nested call joins the open one. */
   transaction<A>(run: () => A): A {
+    if (this.#db.isTransaction) return run();
     this.#db.exec("BEGIN IMMEDIATE");
     try {
       const result = run();
@@ -473,7 +498,7 @@ export class WorkItemStore {
     this.#db
       .prepare(
         `UPDATE work_items SET title = ?, status = ?, needs = ?, due = ?, links = ?, note = ?, wake_at = ?,
-           wake_version = wake_version + ?, revision = revision + 1, updated_at = ?
+           answer = ?, answered_at = ?, wake_version = wake_version + ?, revision = revision + 1, updated_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -484,6 +509,8 @@ export class WorkItemStore {
         JSON.stringify(links),
         patch.note === undefined ? current.note : patch.note,
         patch.wakeAt === undefined ? current.wakeAt : patch.wakeAt,
+        (patch.answer ?? current.answer)?.text ?? null,
+        (patch.answer ?? current.answer)?.at ?? null,
         patch.wakeAt === undefined ? 0 : 1,
         now,
         id,
@@ -600,26 +627,29 @@ export class WorkItemStore {
   }
 
   /**
-   * William answered or dismissed the card. A withdrawn card refuses the answer and is returned,
-   * so the caller can say why; otherwise undefined (including a card this store never saw).
-   * `reason` goes on the history event, such as where an answer given in chat came from.
+   * William answered or dismissed the card; a withdrawn card refuses it and is returned, else
+   * undefined. `reason` goes on the history event. `pendingClose`: answered outside the thread
+   * (the CLI), so the server takes the card down with `reason` as its row.
    */
   respondToCard(
     requestId: string,
     state: "answered" | "dismissed",
     now: number,
     reason: string | null = null,
+    options?: { readonly pendingClose: boolean },
   ): DecisionCard | undefined {
     const card = this.card(requestId);
     if (card === undefined) return undefined;
     if (WITHDRAWN_STATES.has(card.state)) return card;
     if (card.state === state) return undefined;
+    const pendingClose = options?.pendingClose === true ? 1 : 0;
     this.#db
       .prepare(
-        `UPDATE decision_cards SET state = ?, closed_at = ?, updated_at = ?, ${APPEND_HISTORY}
+        `UPDATE decision_cards SET state = ?, closed_at = ?, updated_at = ?, pending_close = ?,
+           reason = CASE WHEN ? = 1 THEN ? ELSE reason END, ${APPEND_HISTORY}
          WHERE request_id = ?`,
       )
-      .run(state, now, now, now, state, reason, requestId);
+      .run(state, now, now, pendingClose, pendingClose, reason, now, state, reason, requestId);
     return undefined;
   }
 

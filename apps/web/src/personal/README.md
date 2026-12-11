@@ -325,8 +325,26 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
   `t3_request_decision` takes `needs` (`input`, `review`, `go`, `do`; `rules.ts` `askOnItem`) and an
   optional `due` date, and sets them with the status in the same write; `review` and `do` cards
   must carry an attachment (`checkAsk`). `item_add`, `item_update` and the CLI refuse that status
-  directly. An answer like "Later" or "Not now" (`isLaterAnswer`) keeps the item open and waiting
-  and sets a wake for 9am the next day, so the owner asks again; any other answer closes it.
+  directly.
+
+- **What an answer does to its item** (`rules.ts` `answerOutcome`, one rule on every path: the
+  card in the chat, the Work page, `t3_record_answer`, and `bin/t3-items answer`):
+
+  | Answer                                                                     | Item                                                                                    |
+  | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+  | Later, Not now, Remind me… (`isLaterAnswer`)                               | Stays waiting; wakes the owner at the time the answer names, else 9:00 the next morning |
+  | A question back: ends in "?", or "More context…" (`isClarification`)       | Stays waiting; the owner answers and asks again                                         |
+  | On a `do` card, anything but Done or a cancellation ("pause", "tonight")   | Stays waiting; a time the answer names becomes the owner's wake                         |
+  | Anything else, Done ("Mark done"), or a cancellation ("Cancel", "Drop it") | Done                                                                                    |
+
+  The answer goes on the item (`answer`, shown by `item_list` and the CLI) either way, and on the
+  requester's done wake and the owner's revisit wake (`William answered "…"`), so the first wake
+  carries his words. An answer that keeps the item waiting moves it to a new revision, so asking
+  again raises a new card. Revisit times (`revisitAtFrom`) read an ISO time, "in 2 hours",
+  "tonight", "tomorrow afternoon", a weekday, "next week" or "this weekend", in the server's local
+  time. Opening a card's link or attachment sends nothing. `bin/t3-items answer` closes the open
+  card as answered for the server to take down (`Answered: "…"`); `bin/t3-items ask` raises a card
+  on a scratch store only, for fixtures.
 
 - **Answers given in chat:** William often answers an ask in a chat (usually David's) rather than
   on the card. `t3_record_answer` (item id, or ref in the caller's thread; his answer; the message

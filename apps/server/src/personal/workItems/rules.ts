@@ -254,13 +254,41 @@ export const askOnItem = (
     return { ok: true, value: applyPatch(store, item, { status: WAITING, needs, due }, now) };
   });
 
-/** An answer that puts the ask off ("Later", "Not now", "Snooze"…): it never closes the item. */
+/*
+ * One rule for every answer path (chat card, Work page, `t3_record_answer`, `bin/t3-items answer`):
+ * Later, a question back, or an unfinished `do` step keeps the item waiting; anything else settles
+ * it. The answer goes on the item (`WorkItem.answer`) either way. See `answerOutcome`.
+ */
+
+/** An answer that puts the ask off ("Later", "Not now", "Remind me tomorrow"…). */
 export const isLaterAnswer = (text: string) =>
-  /^(?:later|snooze|not now|not yet|remind me later|ask (?:me )?(?:again )?later)\b/iu.test(
+  /^(?:later|snooze|not now|not yet|remind me|ask (?:me )?(?:again|later)|check back|revisit|defer|postpone)\b/iu.test(
     text.trim(),
   );
 
-/** When a put-off ask comes back: 9:00 the next morning, the server's local time. */
+/** A question back rather than an answer: it ends in "?" or says it wants more first. */
+export const isClarification = (text: string) => {
+  const trimmed = text.trim();
+  return (
+    trimmed.endsWith("?") ||
+    /^(?:question|clarify|clarification|more (?:context|info|detail)|need more)\b/iu.test(trimmed)
+  );
+};
+
+/** A step reported done: "Done", "Did it", "Finished", or an option such as "Mark done". */
+export const isDoneAnswer = (text: string) =>
+  /\b(?:done|did it|finished|completed)\b/iu.test(text) &&
+  !/(?:\bnot\b|n't\b|\b(?:almost|nearly|half|never|once|when|after|until|before|if)\b)[^.!;]*\b(?:done|finished|completed)\b/iu.test(
+    text,
+  );
+
+/** A deliberate cancellation: "Cancel", "Drop it", "Never mind", "Won't do", "Skip it". */
+export const isCancelAnswer = (text: string) =>
+  /^(?:cancel|drop(?: it| this)?|never ?mind|won'?t do|not doing (?:it|this)|skip (?:it|this)|abandon|forget (?:it|this))\b/iu.test(
+    text.trim(),
+  );
+
+/** The default revisit for a put-off ask: 9:00 the next morning, the server's local time. */
 export const laterRevisitAt = (now: number) => {
   const next = new Date(now);
   next.setDate(next.getDate() + 1);
@@ -268,36 +296,265 @@ export const laterRevisitAt = (now: number) => {
   return next.getTime();
 };
 
+const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+const PART_HOURS: Record<string, number> = {
+  morning: 9,
+  afternoon: 13,
+  evening: 19,
+  tonight: 19,
+  night: 19,
+};
+const UNIT_MS: Record<string, number> = { m: 60_000, h: 3_600_000, d: 86_400_000 };
+
+const atHour = (day: Date, hours: number, minutes = 0) => {
+  const at = new Date(day);
+  at.setHours(hours, minutes, 0, 0);
+  return at;
+};
+
 /**
- * William put the ask off: the item stays open and waiting, and its owner wakes at the revisit time
- * to ask again. Returns that time.
+ * The time an answer names for coming back, in the server's local time, or undefined when it names
+ * none: an ISO date or time; "in 2 hours", "30m"; "tonight", "this afternoon"; "tomorrow",
+ * "Monday", "next week", "this weekend" (9:00, or the part of day or clock time given with them);
+ * a clock time alone ("3pm", "15:30") is today, or tomorrow once it has passed.
  */
-export const deferAsk = (store: WorkItemStore, threadId: string, itemId: string, now: number) =>
+export const revisitAtFrom = (text: string, now: number): number | undefined => {
+  const words = text.toLowerCase();
+  const iso =
+    /\b\d{4}-\d{2}-\d{2}(?:[t ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:z|[+-]\d{2}:?\d{2})?)?\b/iu.exec(
+      text,
+    );
+  if (iso !== null) {
+    const dateOnly = iso[0].length === 10;
+    const ms = dateOnly ? atHour(new Date(`${iso[0]}T00:00:00`), 9).getTime() : Date.parse(iso[0]);
+    if (!Number.isNaN(ms) && ms > now) return ms;
+  }
+  const span = /\b(?:in\s+)?(\d+(?:\.\d+)?)\s*(m|min|mins|minutes?|h|hrs?|hours?|d|days?)\b/u.exec(
+    words,
+  );
+  if (
+    span !== null &&
+    !/\b(?:am|pm)\b/u.test(words.slice(span.index, span.index + span[0].length + 3))
+  ) {
+    return now + Number(span[1]) * UNIT_MS[span[2]![0]!]!;
+  }
+  const clock =
+    /\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b|\b(?:at\s+)?(\d{1,2}):(\d{2})\b/u.exec(words);
+  const clockTime =
+    clock === null
+      ? undefined
+      : clock[3] !== undefined
+        ? { h: (Number(clock[1]) % 12) + (clock[3] === "pm" ? 12 : 0), m: Number(clock[2] ?? 0) }
+        : { h: Number(clock[4]), m: Number(clock[5]) };
+  const part = /\b(morning|afternoon|evening|tonight|night)\b/u.exec(words)?.[1];
+  const today = new Date(now);
+  let day: Date | undefined;
+  if (/\btomorrow\b/u.test(words)) {
+    day = new Date(today);
+    day.setDate(day.getDate() + 1);
+  } else if (/\bnext week\b/u.test(words)) {
+    day = new Date(today);
+    day.setDate(day.getDate() + ((8 - day.getDay()) % 7 || 7));
+  } else if (/\b(?:this )?weekend\b/u.test(words)) {
+    day = new Date(today);
+    day.setDate(day.getDate() + ((6 - day.getDay()) % 7 || 7));
+  } else {
+    const weekday = WEEKDAYS.findIndex((name) => new RegExp(`\\b${name}\\b`, "u").test(words));
+    if (weekday >= 0) {
+      day = new Date(today);
+      day.setDate(day.getDate() + ((weekday - day.getDay() + 7) % 7 || 7));
+    }
+  }
+  if (day !== undefined) {
+    return atHour(day, clockTime?.h ?? PART_HOURS[part ?? "morning"]!, clockTime?.m ?? 0).getTime();
+  }
+  if (clockTime !== undefined || part !== undefined) {
+    const at = atHour(today, clockTime?.h ?? PART_HOURS[part!]!, clockTime?.m ?? 0);
+    if (at.getTime() > now) return at.getTime();
+    // A part of the day already under way comes back in an hour; a clock time passed, tomorrow.
+    if (clockTime === undefined) return now + UNIT_MS.h!;
+    at.setDate(at.getDate() + 1);
+    return at.getTime();
+  }
+  return undefined;
+};
+
+export type AnswerOutcome =
+  /** Put off: the owner wakes at `revisitAt` to ask again. */
+  | { readonly kind: "later"; readonly revisitAt: number }
+  /** A question back: the owner answers it and asks again. */
+  | { readonly kind: "clarify" }
+  /** A `do` step not done yet; it wakes the owner at `revisitAt` when the answer names a time. */
+  | { readonly kind: "unfinished"; readonly revisitAt: number | undefined }
+  /** Decided, done, or cancelled: the item closes as done. */
+  | { readonly kind: "settled" };
+
+/** What an answer to a card on an item that needs `needs` does to the item. */
+export const answerOutcome = (
+  answer: string,
+  needs: WorkItemNeeds | null | undefined,
+  now: number,
+): AnswerOutcome => {
+  if (isLaterAnswer(answer)) {
+    return { kind: "later", revisitAt: revisitAtFrom(answer, now) ?? laterRevisitAt(now) };
+  }
+  if (isClarification(answer)) return { kind: "clarify" };
+  if (needs === "do" && !isDoneAnswer(answer) && !isCancelAnswer(answer)) {
+    return { kind: "unfinished", revisitAt: revisitAtFrom(answer, now) };
+  }
+  return { kind: "settled" };
+};
+
+/** The sentence the owner reads under an answer that keeps the item waiting. */
+export const heldAnswerNote = (ref: string, outcome: AnswerOutcome) => {
+  const when = (at: number) => new Date(at).toISOString();
+  switch (outcome.kind) {
+    case "later":
+      return `${ref} stays open and waiting on William; it wakes you at ${when(outcome.revisitAt)} to ask again.`;
+    case "clarify":
+      return `${ref} stays open and waiting on William: this is a question back, not an answer. Answer it, then ask again with t3_request_decision.`;
+    case "unfinished":
+      return `${ref} stays open and waiting on William: on a do card only Done (or a cancellation) settles it${
+        outcome.revisitAt === undefined
+          ? ". Ask again when it's worth checking."
+          : `; it wakes you at ${when(outcome.revisitAt)} to check.`
+      }`;
+    case "settled":
+      return undefined;
+  }
+};
+
+/**
+ * An answer that keeps the item waiting (`answerOutcome` other than settled): the answer goes on
+ * the item, and a revisit time becomes its wake. The patch moves the item to a new revision, so
+ * asking again raises a new card. Returns the item, or undefined when it is not open here.
+ */
+export const holdAsk = (
+  store: WorkItemStore,
+  threadId: string,
+  itemId: string,
+  answer: string,
+  outcome: AnswerOutcome,
+  now: number,
+) =>
   store.transaction(() => {
     const item = decisionItem(store, threadId, itemId);
-    const at = laterRevisitAt(now);
-    if (item !== undefined) applyPatch(store, item, { wakeAt: at }, now);
-    return at;
+    if (item === undefined) return undefined;
+    const revisitAt =
+      outcome.kind === "later" || outcome.kind === "unfinished" ? outcome.revisitAt : undefined;
+    return applyPatch(
+      store,
+      item,
+      {
+        answer: { text: answer, at: now },
+        ...(revisitAt === undefined ? {} : { wakeAt: revisitAt }),
+      },
+      now,
+    );
   });
 
+/**
+ * Settles the decided revision as done with William's answer on it, so the requester's done wake
+ * and the owner's item list both carry his words.
+ */
 export const closeDecision = (
   store: WorkItemStore,
   threadId: string,
   decision: WorkItemDecisionRef,
+  answer: string | undefined,
   now: number,
 ) =>
   store.transaction(() => {
     const item = decisionItem(store, threadId, decision.itemId);
-    if (item?.revision === decision.revision) applyPatch(store, item, { status: "done" }, now);
+    if (item?.revision === decision.revision) {
+      applyPatch(
+        store,
+        item,
+        { status: "done", ...(answer === undefined ? {} : { answer: { text: answer, at: now } }) },
+        now,
+      );
+    }
   });
 
-/** The quiet row a thread shows when its card is taken down unanswered. */
+/** A card's runtime request id (`schemas.ts` `decisionRequestId`; this file stays bare-node). */
+const cardRequestId = (item: Pick<WorkItem, "id" | "revision">) =>
+  `decision:${item.id}:${item.revision}`;
+
+/**
+ * Raises a card on an item from the CLI, which cannot show it in a thread: for scratch stores and
+ * fixtures only (the CLI refuses it beside T3's state). Files the item as waiting, as
+ * `t3_request_decision` does.
+ */
+export const askFromCli = (
+  store: WorkItemStore,
+  threadId: string,
+  idOrRef: string,
+  ask: Ask & { readonly question: string },
+  now: number,
+): RuleResult<WorkItem> =>
+  store.transaction(() => {
+    const asked = askOnItem(store, threadId, idOrRef, ask, now);
+    if (!asked.ok) return asked;
+    store.raiseCard(
+      {
+        requestId: cardRequestId(asked.value),
+        itemId: asked.value.id,
+        threadId,
+        revision: asked.value.revision,
+        question: ask.question,
+      },
+      now,
+    );
+    return asked;
+  });
+
+/**
+ * Records William's answer from outside a thread (the legacy decision queue, through the CLI) by
+ * the rules a card answer follows: the open card closes as answered, for the server to take down
+ * with the answer as its row, and the item settles or keeps waiting by `answerOutcome`.
+ */
+export const answerFromCli = (
+  store: WorkItemStore,
+  ownerThreadId: string | undefined,
+  idOrRef: string,
+  answer: string,
+  now: number,
+): RuleResult<{ readonly item: WorkItem; readonly outcome: AnswerOutcome }> =>
+  store.transaction(() => {
+    const words = answer.trim();
+    if (words === "") return fail("invalid_request", "Give William's answer.");
+    const item = store.find(idOrRef, ownerThreadId);
+    if (item === undefined || !isOpenStatus(item.status)) {
+      return fail("invalid_request", `No open work item ${idOrRef}.`);
+    }
+    const card = store.openCards({ itemId: item.id })[0];
+    if (card !== undefined) {
+      store.respondToCard(card.requestId, "answered", now, `Answered: ${quoteAnswer(words)}`, {
+        pendingClose: true,
+      });
+    }
+    const outcome = answerOutcome(words, item.needs, now);
+    const after =
+      outcome.kind === "settled"
+        ? applyPatch(store, item, { status: "done", answer: { text: words, at: now } }, now)
+        : holdAsk(store, item.ownerThreadId, item.id, words, outcome, now)!;
+    return { ok: true, value: { item: after, outcome } };
+  });
+
+const quoteAnswer = (words: string) => {
+  const flat = words.replace(/\s+/gu, " ").trim();
+  return `"${Array.from(flat).length > 200 ? `${Array.from(flat).slice(0, 199).join("").trimEnd()}…` : flat}"`;
+};
+
+/** The quiet row a thread shows when its card is taken down unanswered, or answered outside it. */
 export const withdrawnRow = (card: Pick<DecisionCard, "state" | "reason">) =>
-  card.state === "superseded"
-    ? "Replaced by a newer card"
-    : card.reason
-      ? `Withdrawn: ${card.reason}`
-      : "Card withdrawn";
+  card.state === "answered"
+    ? (card.reason ?? "Answered")
+    : card.state === "superseded"
+      ? "Replaced by a newer card"
+      : card.reason
+        ? `Withdrawn: ${card.reason}`
+        : "Card withdrawn";
 
 /** What a late answer to a card taken down unanswered gets back. */
 export const withdrawnAnswer = (card: Pick<DecisionCard, "state" | "reason">) =>
@@ -473,5 +730,8 @@ export const presentItem = (item: WorkItem) => ({
   },
   ...(item.note ? { note: item.note } : {}),
   ...(item.wakeAt === null ? {} : { wakeAt: new Date(item.wakeAt).toISOString() }),
+  ...(item.answer === null
+    ? {}
+    : { answer: { text: item.answer.text, at: new Date(item.answer.at).toISOString() } }),
   updatedAt: new Date(item.updatedAt).toISOString(),
 });

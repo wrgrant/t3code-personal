@@ -56,6 +56,7 @@ import * as VcsDriverRegistry from "../../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import * as WorkItemHooks from "./orchestratorHooks.ts";
 import { attachmentFallback } from "./cardAttachments.ts";
+import { formatWakeLine } from "./format.ts";
 import * as Rules from "./rules.ts";
 import {
   decisionOpenPayload,
@@ -591,31 +592,158 @@ it.effect("a card on an item files it as waiting on William, in one call", () =>
   );
 });
 
-it.effect("a Later answer keeps the item open and waiting, with a time to ask again", () => {
-  const threadId = ThreadId.make("cedar-later");
+// 14:00 on Friday Dec 11 2026, local time, for the revisit parser, which reads local wall time.
+// oxlint-disable-next-line effecttsgo/global-date -- the parser reads local wall time
+const FRIDAY_2PM = new Date(2026, 11, 11, 14, 0, 0).getTime();
+const localAt = (dayOffset: number, hours: number, minutes = 0) =>
+  // oxlint-disable-next-line effecttsgo/global-date -- the parser reads local wall time
+  new Date(2026, 11, 11 + dayOffset, hours, minutes, 0).getTime();
+
+it("reads the revisit time an answer names, and what each answer does", () => {
+  const at = (text: string) => Rules.revisitAtFrom(text, FRIDAY_2PM);
+  assert.equal(at("Later, Monday 3pm"), localAt(3, 15));
+  assert.equal(at("later tonight"), localAt(0, 19));
+  assert.equal(at("remind me tomorrow afternoon"), localAt(1, 13));
+  assert.equal(at("Later: in 2 hours"), FRIDAY_2PM + 2 * 3_600_000);
+  assert.equal(at("not now, 10am"), localAt(1, 10));
+  assert.equal(at("next week"), localAt(3, 9));
+  assert.equal(at("this weekend"), localAt(1, 9));
+  assert.equal(at("Later 2026-12-20"), localAt(9, 9));
+  assert.equal(at("snooze until 2026-12-14T16:00:00Z"), Date.parse("2026-12-14T16:00:00Z"));
+  assert.isUndefined(at("Later"));
+  // Plain Later comes back at 9:00 the next morning.
+  assert.deepEqual(Rules.answerOutcome("Later", "input", FRIDAY_2PM), {
+    kind: "later",
+    revisitAt: localAt(1, 9),
+  });
+  const kinds = (needs: "input" | "do", ...answers: string[]) =>
+    answers.map((answer) => Rules.answerOutcome(answer, needs, FRIDAY_2PM).kind);
+  assert.deepEqual(kinds("do", "Done", "Mark done", "did it", "Cancel", "drop it", "never mind"), [
+    "settled",
+    "settled",
+    "settled",
+    "settled",
+    "settled",
+    "settled",
+  ]);
+  assert.deepEqual(
+    kinds("do", "pause", "tonight", "not done yet", "almost done", "reconnect", "Which drafts?"),
+    ["unfinished", "unfinished", "unfinished", "unfinished", "unfinished", "clarify"],
+  );
+  assert.deepEqual(kinds("input", "pause", "Matte", "More context please", "What's the cost?"), [
+    "settled",
+    "settled",
+    "clarify",
+    "clarify",
+  ]);
+});
+
+/**
+ * In a fresh owner thread: raises a card that a project thread's item needs, answers it as the
+ * chat card and the Work page do (`runtime-request.respond`), runs the close effect, and returns
+ * the item, the owner's follow-up, and the wakes queued for the requester.
+ */
+const answerOnce = (key: string, needs: "input" | "review" | "go" | "do", words: string) => {
+  const threadId = ThreadId.make(`cedar-${key}`);
   return withThread(threadId, (store) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const item = store.add({ ownerThreadId: threadId, requester: "william", title: "DNS" }, 1);
-      yield* orchestrator.dispatch(
-        openCard(threadId, item.ref, "later", "Add the A record", undefined, { needs: "input" }),
+      const asked = store.add(
+        { ownerThreadId: threadId, requester: "kart-thread", title: `Ask ${key}` },
+        1,
       );
-      const asked = store.get(item.id)!;
-      const requestId = `decision:${item.id}:${asked.revision}`;
-      yield* orchestrator.dispatch(answerCard(threadId, requestId, "later", "Later"));
+      yield* orchestrator.dispatch(
+        openCard(threadId, asked.ref, key, "Send the drafts", undefined, { needs }),
+      );
+      const requestId = `decision:${asked.id}:${store.get(asked.id)!.revision}`;
+      yield* orchestrator.dispatch(answerCard(threadId, requestId, key, words));
       yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
-      const after = store.get(item.id)!;
-      assert.equal(after.status, WAITING);
-      assert.equal(after.needs, "input");
-      assert.isNotNull(after.wakeAt);
-      assert.isAbove(after.wakeAt!, 0);
-      assert.equal(store.card(requestId)?.state, "answered");
-      // The agent hears the answer and when it will be asked to come back.
       const reply = (yield* orchestrator.getThreadProjection(threadId)).messages.find(
         (message) => message.id === `async-answer:${requestId}`,
+      )?.text;
+      const item = store.get(asked.id)!;
+      const requesterWakes = store
+        .queuedWakes()
+        .filter((wake) => wake.threadId === "kart-thread")
+        .map((wake) => formatWakeLine({ item, reason: JSON.parse(wake.reason) }));
+      // Asking again after an answer that keeps the item waiting raises a new card.
+      if (item.status === WAITING) {
+        yield* orchestrator.dispatch(
+          openCard(threadId, item.ref, `${key}-again`, "Sent yet?", undefined, { needs }),
+        );
+      }
+      const reasked = store.openCards({ itemId: item.id })[0]?.revision;
+      return { item, reply: reply ?? "", requesterWakes, reasked, card: store.card(requestId) };
+    }),
+  );
+};
+
+describe("answers that keep the item waiting, and answers that settle it", () => {
+  it.effect("Later keeps it waiting with the revisit the answer names, or 9:00 tomorrow", () =>
+    Effect.gen(function* () {
+      // The test clock starts at 0.
+      const named = yield* answerOnce("later-named", "input", "Later, in 2 hours");
+      assert.deepEqual(
+        [named.item.status, named.item.needs, named.item.wakeAt, named.item.answer?.text],
+        [WAITING, "input", 2 * 3_600_000, "Later, in 2 hours"],
       );
-      assert.include(reply?.text ?? "", "Later");
-      assert.include(reply?.text ?? "", "stays open");
+      assert.equal(named.card?.state, "answered");
+      assert.include(named.reply, "stays open and waiting on William");
+      assert.include(named.reply, "1970-01-01T02:00:00.000Z");
+      assert.equal(named.reasked, named.item.revision);
+      // The requester isn't woken: the item never closed.
+      assert.deepEqual(named.requesterWakes, []);
+
+      const plain = yield* answerOnce("later-plain", "do", "Later");
+      assert.deepEqual([plain.item.status, plain.item.wakeAt], [WAITING, Rules.laterRevisitAt(0)]);
+    }),
+  );
+
+  it.effect("on a do card, anything but Done keeps it waiting and records the answer", () =>
+    Effect.gen(function* () {
+      const tonight = yield* answerOnce("tonight", "do", "tonight");
+      assert.deepEqual(
+        [tonight.item.status, tonight.item.answer?.text, tonight.item.wakeAt],
+        [WAITING, "tonight", Rules.revisitAtFrom("tonight", 0)],
+      );
+      assert.include(tonight.reply, "only Done");
+      assert.deepEqual(tonight.requesterWakes, []);
+
+      const pause = yield* answerOnce("pause", "do", "pause");
+      assert.deepEqual([pause.item.status, pause.item.wakeAt], [WAITING, null]);
+      // The same word on an input card is his decision, and settles it.
+      const input = yield* answerOnce("pause-input", "input", "pause");
+      assert.equal(input.item.status, "done");
+    }),
+  );
+
+  it.effect("a question back never completes the item", () =>
+    Effect.gen(function* () {
+      for (const needs of ["input", "do"] as const) {
+        const asked = yield* answerOnce(`clarify-${needs}`, needs, "Which drafts do you mean?");
+        assert.deepEqual(
+          [asked.item.status, asked.item.answer?.text],
+          [WAITING, "Which drafts do you mean?"],
+        );
+        assert.include(asked.reply, "question back");
+        assert.equal(asked.reasked, asked.item.revision);
+      }
+    }),
+  );
+
+  it.effect("Done or a cancellation settles it, with his words on the requester's first wake", () =>
+    Effect.gen(function* () {
+      for (const [key, words] of [
+        ["done", "Done, sent all 7"],
+        ["option", "Mark done"],
+        ["cancel", "Cancel, the coaches already replied"],
+      ] as const) {
+        const settled = yield* answerOnce(key, "do", words);
+        assert.equal(settled.reply, words);
+        assert.deepEqual([settled.item.status, settled.item.answer?.text], ["done", words]);
+        assert.lengthOf(settled.requesterWakes, 1);
+        assert.include(settled.requesterWakes[0], `William answered "${words}"`);
+      }
     }),
   );
 });
@@ -1137,6 +1265,61 @@ describe("t3_record_answer: an answer William gave in chat, recorded on the card
         assert.lengthOf(yield* pendingCards(ownerId), 1);
       }),
     ),
+  );
+
+  // One owner thread per answer: the test provider never starts the follow-up turn an answer queues.
+  const recordOnDo = (key: string, words: string) =>
+    withThread(ownerId, (store) =>
+      Effect.gen(function* () {
+        yield* openChat;
+        const item = store.add(
+          { ownerThreadId: ownerId, requester: "kart-thread", title: "Send drafts" },
+          1,
+        );
+        yield* (yield* Orchestrator.OrchestratorV2).dispatch(
+          openCard(ownerId, item.ref, `alder-do-${key}`, "Send the drafts", undefined, {
+            needs: "do",
+          }),
+        );
+        const requestId = `decision:${item.id}:${store.get(item.id)!.revision}`;
+        yield* TestClock.adjust("1 minute");
+        const messageId = yield* say(`do-${key}`, words);
+        yield* record(item.id, messageId, words);
+        yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+        const after = store.get(item.id)!;
+        return {
+          after,
+          card: store.card(requestId)!,
+          requesterWakes: store
+            .queuedWakes()
+            .filter((queued) => queued.threadId === "kart-thread")
+            .map((queued) => formatWakeLine({ item: after, reason: JSON.parse(queued.reason) })),
+        };
+      }),
+    );
+
+  it.effect(
+    "Later, a question back and an unfinished do step keep the item waiting; Done settles it",
+    () =>
+      Effect.gen(function* () {
+        for (const [key, words] of [
+          ["later", "Later, in 3 hours"],
+          ["clarify", "Which drafts?"],
+          ["pause", "pause"],
+        ] as const) {
+          const { after, card, requesterWakes } = yield* recordOnDo(key, words);
+          assert.deepEqual([key, after.status, after.answer?.text], [key, WAITING, words]);
+          assert.equal(card.state, "answered");
+          assert.deepEqual(requesterWakes, []);
+          // The clock moved one minute before he answered.
+          if (key === "later") assert.equal(after.wakeAt, 60_000 + 3 * 3_600_000);
+        }
+        const { after, requesterWakes } = yield* recordOnDo("done", "Done");
+        assert.deepEqual([after.status, after.answer?.text], ["done", "Done"]);
+        // His words reach the requester on its first wake.
+        assert.lengthOf(requesterWakes, 1);
+        assert.include(requesterWakes[0], 'William answered "Done"');
+      }),
   );
 
   it.effect("refuses a card already answered, and an item with no card", () =>

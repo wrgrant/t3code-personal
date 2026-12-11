@@ -15,6 +15,7 @@ const item = (overrides: Partial<WorkItem>): WorkItem => ({
   links: {},
   note: null,
   wakeAt: null,
+  answer: null,
   wakeVersion: 0,
   revision: 0,
   createdAt: 0,
@@ -69,5 +70,18 @@ describe("formatWakeDigest", () => {
     assert.include(digest, "Due W1 Login fix");
     assert.include(digest, "Done wi_1 Login fix");
     assert.notInclude(digest, "Ask about rollout");
+  });
+
+  it("carries William's answer on the revisit of a waiting ask, not on a stale one", () => {
+    const answer = { text: "Later, tonight", at: 1 };
+    const waiting = item({ status: "waiting on William", answer });
+    assert.include(
+      formatWakeDigest([{ item: waiting, reason: { kind: "due" } }]),
+      'Due W1 Login fix · William answered "Later, tonight"',
+    );
+    assert.notInclude(
+      formatWakeDigest([{ item: item({ answer }), reason: { kind: "due" } }]),
+      "William answered",
+    );
   });
 });

@@ -60,7 +60,28 @@ export const formatWakeLine = ({ item, reason }: Wake): string => {
           ? "Due"
           : "Assigned";
   const ref = reason.kind === "done" ? item.id : item.ref;
-  return `${label} ${ref} ${shortTitle}`;
+  return `${label} ${ref} ${shortTitle}${answerSuffix(item, reason)}`;
+};
+
+const ANSWER_LENGTH = 200;
+
+/**
+ * William's answer on a done or due wake, so the first wake after a card answer carries his words:
+ * the requester's done wake, and the owner's revisit of an ask still waiting (after Later).
+ */
+const answerSuffix = (item: WorkItem, reason: WorkItemWakeReason) => {
+  const current =
+    reason.kind === "done" || (reason.kind === "due" && item.status === "waiting on William");
+  if (item.answer === null || !current) return "";
+  const words = Array.from(item.answer.text.replace(/\s+/gu, " ").trim());
+  const quote =
+    words.length > ANSWER_LENGTH
+      ? `${words
+          .slice(0, ANSWER_LENGTH - 1)
+          .join("")
+          .trimEnd()}…`
+      : words.join("");
+  return ` · William answered "${quote}"`;
 };
 
 /** One event wakes with one line; anything more gets a short digest. */

@@ -5,13 +5,17 @@ import { OrchestrationEffectExecutionError } from "../../orchestration-v2/Effect
 import type { WorkItemDecisionRef } from "./schemas.ts";
 import * as WorkItems from "./WorkItems.ts";
 
-/** Runs the `decision.close` effect: marks the decided revision done, once. */
+/** Runs the `decision.close` effect: marks the decided revision done with the answer, once. */
 export const closeDecision = (effect: {
   readonly id: string;
   readonly threadId: string;
-  readonly request: { readonly type: "decision.close"; readonly decision: WorkItemDecisionRef };
+  readonly request: {
+    readonly type: "decision.close";
+    readonly decision: WorkItemDecisionRef;
+    readonly answer?: string | undefined;
+  };
 }) =>
-  WorkItems.closeDecision(effect.threadId, effect.request.decision).pipe(
+  WorkItems.closeDecision(effect.threadId, effect.request.decision, effect.request.answer).pipe(
     Effect.mapError(
       (cause) =>
         new OrchestrationEffectExecutionError({

@@ -43,6 +43,7 @@ import {
   type QueuedWake,
   type WorkItem,
   type WorkItemLinks,
+  type WorkItemNeeds,
   type WorkItemPatch,
   type WorkItemStatus,
   WorkItemStore,
@@ -478,22 +479,34 @@ export const findDecisionItem = Effect.fn("WorkItems.findDecisionItem")(function
   return item?.ownerThreadId === threadId ? item : undefined;
 });
 
-/** A Later answer: the item stays waiting and wakes its owner to ask again (`Rules.deferAsk`). */
-export const deferAsk = Effect.fn("WorkItems.deferAsk")(function* (
+/** What an answer does to its item (`Rules.answerOutcome`), at the current time. */
+export const answerOutcome = Effect.fn("WorkItems.answerOutcome")(function* (
+  answer: string,
+  needs: WorkItemNeeds | null,
+) {
+  return Rules.answerOutcome(answer, needs, yield* Clock.currentTimeMillis);
+});
+
+/** An answer that keeps the item waiting: recorded on it, with its revisit (`Rules.holdAsk`). */
+export const holdAsk = Effect.fn("WorkItems.holdAsk")(function* (
   threadId: string,
   itemId: string,
+  answer: string,
+  outcome: Rules.AnswerOutcome,
 ) {
   const store = yield* requireStore;
-  return Rules.deferAsk(store, threadId, itemId, yield* Clock.currentTimeMillis);
+  const now = yield* Clock.currentTimeMillis;
+  return Rules.holdAsk(store, threadId, itemId, answer, outcome, now);
 });
 
 export const closeDecision = Effect.fn("WorkItems.closeDecision")(function* (
   threadId: string,
   decision: WorkItemDecisionRef,
+  answer: string | undefined,
 ) {
   const store = yield* requireStore;
   const now = yield* Clock.currentTimeMillis;
-  yield* Effect.sync(() => Rules.closeDecision(store, threadId, decision, now));
+  yield* Effect.sync(() => Rules.closeDecision(store, threadId, decision, answer, now));
 });
 
 /*
