@@ -5,6 +5,7 @@ import {
 } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -46,6 +47,36 @@ type Souls = Readonly<Record<string, string>>;
 export const makeAgentRolesFile = Effect.fnUntraced(function* (filePath: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const empty = (): { roles: Roles; souls: Souls } => ({ roles: {}, souls: {} });
+  // Saving over a file we couldn't read would wipe every role, so it is moved aside first;
+  // if even that fails, nothing is saved until the next start.
+  let canSave = true;
+  const moveAside = Effect.fn("AgentRoles.moveAside")(
+    function* (cause: unknown) {
+      const stamp = DateTime.formatIso(yield* DateTime.now).replace(/[:.]/g, "-");
+      const aside = `${filePath}.corrupt-${stamp}`;
+      yield* fs.rename(filePath, aside);
+      yield* Effect.logWarning(
+        "Agent roles file was unreadable; moved it aside and started empty",
+        {
+          aside,
+          cause,
+        },
+      );
+    },
+    (effect, cause) =>
+      effect.pipe(
+        Effect.catchCause((renameCause) => {
+          canSave = false;
+          return Effect.logError("Agent roles file was unreadable and could not be moved aside", {
+            filePath,
+            cause,
+            renameCause,
+          });
+        }),
+        Effect.map(empty),
+      ),
+  );
   let { roles, souls } = yield* fs.readFileString(filePath).pipe(
     Effect.flatMap(decodeRoles),
     Effect.map((file): { roles: Roles; souls: Souls } => ({
@@ -56,10 +87,10 @@ export const makeAgentRolesFile = Effect.fnUntraced(function* (filePath: string)
         ),
       ),
     })),
-    // A missing or unreadable file starts empty.
-    Effect.orElseSucceed((): { roles: Roles; souls: Souls } => ({ roles: {}, souls: {} })),
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(empty())),
+    Effect.catch(moveAside),
   );
-  const save = Effect.suspend(() =>
+  const write = Effect.suspend(() =>
     encodeRoles(Object.keys(souls).length === 0 ? { roles } : { roles, soul: souls }),
   ).pipe(
     Effect.flatMap((contents) => writeFileStringAtomically({ filePath, contents })),
@@ -68,6 +99,11 @@ export const makeAgentRolesFile = Effect.fnUntraced(function* (filePath: string)
     Effect.catchCause((cause) =>
       Effect.logWarning("Agent roles could not save their file", { cause }),
     ),
+  );
+  const save = Effect.suspend(() =>
+    canSave
+      ? write
+      : Effect.logWarning("Agent roles are not saved; their old file is still in the way"),
   );
   const without = <V>(record: Readonly<Record<string, V>>, key: string) => {
     const { [key]: _previous, ...rest } = record;

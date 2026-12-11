@@ -26,7 +26,6 @@ describe("agent roles on the server", () => {
   it.effect("keeps each thread's role across restarts in its own file", () =>
     withFile((filePath) =>
       Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
         const first = yield* makeAgentRolesFile(filePath);
         yield* first.set("david", "inner");
         yield* first.set("studio", "inner");
@@ -36,19 +35,28 @@ describe("agent roles on the server", () => {
         yield* first.set("never-an-agent", null);
         const reopened = yield* makeAgentRolesFile(filePath);
         assert.deepStrictEqual(reopened.roles(), { david: "inner", studio: "area" });
-        yield* fs.writeFileString(filePath, "not json");
-        assert.deepStrictEqual((yield* makeAgentRolesFile(filePath)).roles(), {});
       }),
     ),
   );
 
-  it.effect("rejects a file with an unknown role instead of guessing", () =>
+  it.effect("moves an unreadable file aside instead of saving over it", () =>
     withFile((filePath) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        yield* fs.makeDirectory(filePath.replace(/\/[^/]+$/, ""), { recursive: true });
-        yield* fs.writeFileString(filePath, JSON.stringify({ roles: { a: "boss" } }));
-        assert.deepStrictEqual((yield* makeAgentRolesFile(filePath)).roles(), {});
+        const dir = filePath.replace(/\/[^/]+$/, "");
+        yield* fs.makeDirectory(dir, { recursive: true });
+        // Valid JSON with an unknown role fails decoding just like "not json" does.
+        const corrupt = JSON.stringify({ roles: { a: "boss" } });
+        yield* fs.writeFileString(filePath, corrupt);
+        const file = yield* makeAgentRolesFile(filePath);
+        assert.deepStrictEqual(file.roles(), {});
+        yield* file.set("david", "inner");
+        const asides = (yield* fs.readDirectory(dir)).filter((name) =>
+          name.startsWith("agent-roles.json.corrupt-"),
+        );
+        assert.strictEqual(asides.length, 1);
+        assert.strictEqual(yield* fs.readFileString(`${dir}/${asides[0]}`), corrupt);
+        assert.deepStrictEqual((yield* makeAgentRolesFile(filePath)).roles(), { david: "inner" });
       }),
     ),
   );
