@@ -97,7 +97,7 @@ function createDesktopClerkBridge(tokenDirectory: string, isDevelopment: boolean
   });
 }
 
-// Personal fork: matches devSupervisedLaunchFlag in apps/desktop/scripts/dev-electron.mjs.
+// Matches devSupervisedLaunchFlag in apps/desktop/scripts/dev-electron.mjs.
 const DEV_SUPERVISED_LAUNCH_FLAG = "--t3code-dev-supervised";
 
 /** @public */
@@ -243,8 +243,8 @@ export const make = Effect.gen(function* () {
         void runPromise(webLinks.receive(NodeURL.pathToFileURL(path).href));
       });
       handleSecondInstance = (argv) => {
-        // Personal fork: dev-electron.mjs tags its launches. One that lost the single-instance
-        // lock to a window still running must not pull that window forward.
+        // dev-electron.mjs tags its launches. One that lost the single-instance lock to a
+        // window still running must not pull that window forward.
         if (argv?.includes(DEV_SUPERVISED_LAUNCH_FLAG)) return;
         if (
           argv?.some(

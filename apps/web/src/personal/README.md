@@ -794,20 +794,17 @@ Files: `apps/server/src/personal/shutdownDrain.ts`, `apps/server/src/personal/re
 
 ### `devElectron`
 
-Dev Electron launches as its own responsible process, so macOS grants it the microphone, and an
-orphaned window can't cause respawn loops or steal focus.
+Dev Electron launches as its own responsible process, so macOS grants it the microphone.
+Upstream's `dev-electron.mjs` (#53920) stops orphaned dev apps, backs off quick exits and tags its
+launches, and its `DesktopClerk` ignores a tagged second instance; the fork only wraps the spawn.
 
-- **Hooks:** `apps/desktop/scripts/dev-electron.mjs` wraps its spawn in `withPersonalLaunch`
-  (`apps/desktop/scripts/personal/launch-command.mjs`), finds and ends orphaned dev apps, backs off
-  quick exits, and tags its launches; `DesktopClerk.ts` returns early on a tagged second instance
-  so it never pulls the running window forward. `electron-launcher.test.mjs` and
-  `DesktopClerk.test.ts` cover both.
-- **Why there:** `dev-electron.mjs` is what spawns, kills and respawns Electron, and the
-  second-instance focus lives in `DesktopClerk`. The orphan guard is inline in `dev-electron.mjs`
-  (most of its 196 lines) and is the next candidate to move behind a hook into
-  `scripts/personal/`.
+- **Hooks:** `apps/desktop/scripts/dev-electron.mjs` imports `withPersonalLaunch`
+  (`apps/desktop/scripts/personal/launch-command.mjs`) and wraps `resolveElectronLaunchCommand`'s
+  result in it, two lines.
+- **Why there:** `dev-electron.mjs` is what spawns Electron, and only the spawn can go through
+  `disclaim-spawn`.
 
-Files: `apps/desktop/scripts/personal/`, `apps/desktop/scripts/dev-electron.mjs`, `apps/desktop/scripts/electron-launcher.test.mjs`, `apps/desktop/src/app/DesktopClerk.ts`, `apps/desktop/src/app/DesktopClerk.test.ts`
+Files: `apps/desktop/scripts/personal/`, `apps/desktop/scripts/dev-electron.mjs`
 
 ### `personalApp`
 

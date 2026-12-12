@@ -86,14 +86,9 @@
       "why": "Agents read AGENTS.md first, so the pointer to the Maintenance budget sits at its top."
     },
     "apps/desktop/scripts/dev-electron.mjs": {
-      "lines": 196,
+      "lines": 3,
       "feature": "devElectron",
-      "why": "This script is what spawns dev Electron, so the responsible-process launch (microphone) and the orphan guard have to wrap that spawn."
-    },
-    "apps/desktop/scripts/electron-launcher.test.mjs": {
-      "lines": 5,
-      "feature": "devElectron",
-      "why": "Upstream's launcher test stubs the spawn dependencies, which now include the fork's launch wrapper and pgrep."
+      "why": "This script is what spawns dev Electron, so the responsible-process launch (microphone) has to wrap that spawn."
     },
     "apps/desktop/src/main.ts": {
       "lines": 1,
@@ -119,16 +114,6 @@
       "lines": 4,
       "feature": "personalApp",
       "why": "The server learns its desktop bootstrap secret only here, from the bootstrap fd; the launchd job reads it from the file the server tool shares instead, without a desktopBootstrapToken that would make it a desktop-supervised server."
-    },
-    "apps/desktop/src/app/DesktopClerk.test.ts": {
-      "lines": 42,
-      "feature": "devElectron",
-      "why": "Pins that a supervised dev relaunch never pulls the running window forward."
-    },
-    "apps/desktop/src/app/DesktopClerk.ts": {
-      "lines": 6,
-      "feature": "devElectron",
-      "why": "The second-instance handler that focuses the running window lives here, so a tagged dev launch must return before it."
     },
     "apps/desktop/src/app/DesktopUserData.ts": {
       "lines": 3,
