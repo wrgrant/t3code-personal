@@ -3,15 +3,18 @@ import { create } from "zustand";
 
 import { requestEnvironmentRoute } from "../environmentRequest";
 import { requestMicrophone } from "~/speech/requestMicrophone";
+import { type LocalSpeechItem, pcmToBase64, startLocalVoice } from "./localVoice";
+import { type VoiceCallEngine, useVoiceCallSettings } from "./voiceCallSettings";
 
 /**
- * The renderer's side of a voice call: the microphone, the WebRTC link to the voice layer, and
- * what the call bar shows. The server (apps/server/src/personal/voice/) holds the OpenAI key,
- * starts the session and relays to the thread; this module only carries audio and reads state.
- * It lives outside React so a call survives moving between threads.
+ * The renderer's side of a voice call: the microphone, the audio link to the voice layer (WebRTC
+ * for Codex and GPT-Live, utterances and played replies for the local engine), and what the call
+ * bar shows. The server (apps/server/src/personal/voice/) holds every credential and relays to the
+ * thread. It lives outside React so a call survives moving between threads.
  */
 const CALL_ROUTE = "/api/personal/voice/call";
 const HANGUP_ROUTE = "/api/personal/voice/hangup";
+const LOCAL_ROUTE = "/api/personal/voice/local";
 /** Speech heard or said within this long counts as "now" for the call bar. */
 const SPEECH_FRESH_MS = 1_200;
 
@@ -89,10 +92,10 @@ export function formatCallTime(ms: number): string {
 }
 
 interface Connection {
-  readonly peer: RTCPeerConnection;
   readonly microphone: MediaStream;
-  readonly audio: HTMLAudioElement;
   readonly environmentId: EnvironmentId;
+  /** Closes the audio link: the peer and its audio element, or the local voice. */
+  stop: () => void;
 }
 
 let connection: Connection | null = null;
@@ -127,9 +130,7 @@ function release() {
   connection = null;
   if (current === null) return;
   current.microphone.getTracks().forEach((track) => track.stop());
-  current.peer.close();
-  current.audio.srcObject = null;
-  current.audio.remove();
+  current.stop();
 }
 
 /** Waits for ICE gathering, so the offer the server forwards carries its candidates. */
@@ -153,12 +154,19 @@ interface DataEvent {
   readonly reason?: string;
 }
 
+/** The voice is talking or William is heard; GPT-Live and Codex (quicksilver) name these differently. */
+const VOICE_EVENTS = new Set([
+  "session.output_transcript.delta",
+  "output_transcript.added",
+  "turn.delta",
+]);
+const HEARD_EVENTS = new Set(["session.input_transcript.delta", "input_transcript.added"]);
+
 function onDataEvent(event: DataEvent) {
   const now = Date.now();
-  if (event.type === "session.output_transcript.delta")
-    useVoiceCallStore.setState({ voiceAt: now });
-  else if (event.type === "session.input_transcript.delta")
-    useVoiceCallStore.setState({ heardAt: now });
+  if (event.type === undefined) return;
+  if (VOICE_EVENTS.has(event.type)) useVoiceCallStore.setState({ voiceAt: now });
+  else if (HEARD_EVENTS.has(event.type)) useVoiceCallStore.setState({ heardAt: now });
   else if (event.type === "session.closed") end(event.reason ?? "closed");
 }
 
@@ -172,46 +180,122 @@ function callError(error: unknown): CallError {
   return { kind: "start" };
 }
 
+interface StartedCall {
+  readonly callId: string;
+  readonly sdp: string;
+}
+
+function requestStart(threadRef: ScopedThreadRef, engine: VoiceCallEngine, sdp: string) {
+  return transport.request(threadRef.environmentId, CALL_ROUTE, {
+    method: "POST",
+    body: JSON.stringify({ threadId: threadRef.threadId, sdp, engine }),
+    timeoutMs: 20_000,
+  }) as Promise<StartedCall>;
+}
+
+/** Codex and GPT-Live: audio both ways over WebRTC, their events on the `oai-events` channel. */
+async function startPeerCall(
+  threadRef: ScopedThreadRef,
+  microphone: MediaStream,
+  engine: VoiceCallEngine,
+) {
+  const peer = transport.createPeer();
+  const audio = document.createElement("audio");
+  audio.autoplay = true;
+  audio.dataset.voiceCallAudio = "";
+  document.body.append(audio);
+  connection = {
+    microphone,
+    environmentId: threadRef.environmentId,
+    stop: () => {
+      peer.close();
+      audio.srcObject = null;
+      audio.remove();
+    },
+  };
+  const current = connection;
+  peer.addEventListener("track", (event) => {
+    audio.srcObject = event.streams[0] ?? new MediaStream([event.track]);
+  });
+  for (const track of microphone.getAudioTracks()) peer.addTrack(track, microphone);
+  // The events channel must exist before the offer.
+  const channel = peer.createDataChannel("oai-events");
+  channel.addEventListener("message", (message) => {
+    try {
+      onDataEvent(JSON.parse(String(message.data)) as DataEvent);
+    } catch {
+      // A malformed event changes nothing on the call bar.
+    }
+  });
+  peer.addEventListener("connectionstatechange", () => {
+    if (peer.connectionState === "failed") end("connection-lost");
+  });
+  await peer.setLocalDescription(await peer.createOffer());
+  await gathered(peer);
+  const answer = await requestStart(threadRef, engine, peer.localDescription?.sdp ?? "");
+  if (connection !== current) return;
+  await peer.setRemoteDescription({ type: "answer", sdp: answer.sdp });
+  useVoiceCallStore.setState({ phase: "live", callId: answer.callId, startedAt: Date.now() });
+}
+
+/** The local engine: the server hears posted utterances and the replies play here. */
+async function startLocalCall(threadRef: ScopedThreadRef, microphone: MediaStream) {
+  const environmentId = threadRef.environmentId;
+  connection = { microphone, environmentId, stop: () => undefined };
+  const current = connection;
+  const answer = await requestStart(threadRef, "local", "");
+  if (connection !== current) return;
+  const call = `callId=${encodeURIComponent(answer.callId)}`;
+  const voice = await startLocalVoice({
+    microphone,
+    routes: {
+      hear: async (pcm) => {
+        if (useVoiceCallStore.getState().muted) return;
+        await transport.request(environmentId, `${LOCAL_ROUTE}/hear?${call}`, {
+          method: "POST",
+          body: JSON.stringify({ callId: answer.callId, pcm: pcmToBase64(pcm) }),
+          timeoutMs: 30_000,
+        });
+      },
+      speech: async (after) =>
+        (
+          (await transport.request(
+            environmentId,
+            `${LOCAL_ROUTE}/speech?${call}&after=${after}`,
+          )) as {
+            items: ReadonlyArray<LocalSpeechItem>;
+          }
+        ).items,
+      audio: async (id) =>
+        (
+          (await transport.request(environmentId, `${LOCAL_ROUTE}/audio?${call}&id=${id}`, {
+            timeoutMs: 30_000,
+          })) as { mp3?: string }
+        ).mp3 ?? null,
+    },
+    onHeard: () => useVoiceCallStore.setState({ heardAt: Date.now() }),
+    onSpeaking: () => useVoiceCallStore.setState({ voiceAt: Date.now() }),
+    onError: () => undefined,
+  });
+  if (connection !== current) {
+    voice.stop();
+    return;
+  }
+  current.stop = voice.stop;
+  useVoiceCallStore.setState({ phase: "live", callId: answer.callId, startedAt: Date.now() });
+}
+
 /** Starts a call on a thread. Resolves once the call is live or has failed. */
 export async function startCall(threadRef: ScopedThreadRef): Promise<void> {
   if (useVoiceCallStore.getState().phase === "connecting") return;
   if (useVoiceCallStore.getState().phase === "live") await hangUp();
   const { inlineBars } = useVoiceCallStore.getState();
   useVoiceCallStore.setState({ ...idle, inlineBars, phase: "connecting", threadRef });
+  const engine = useVoiceCallSettings.getState().engine;
   try {
     const microphone = await transport.microphone();
-    const peer = transport.createPeer();
-    const audio = document.createElement("audio");
-    audio.autoplay = true;
-    audio.dataset.voiceCallAudio = "";
-    document.body.append(audio);
-    connection = { peer, microphone, audio, environmentId: threadRef.environmentId };
-    peer.addEventListener("track", (event) => {
-      audio.srcObject = event.streams[0] ?? new MediaStream([event.track]);
-    });
-    for (const track of microphone.getAudioTracks()) peer.addTrack(track, microphone);
-    // GPT-Live's events channel must exist before the offer.
-    const channel = peer.createDataChannel("oai-events");
-    channel.addEventListener("message", (message) => {
-      try {
-        onDataEvent(JSON.parse(String(message.data)) as DataEvent);
-      } catch {
-        // A malformed event changes nothing on the call bar.
-      }
-    });
-    peer.addEventListener("connectionstatechange", () => {
-      if (peer.connectionState === "failed") end("connection-lost");
-    });
-    await peer.setLocalDescription(await peer.createOffer());
-    await gathered(peer);
-    const answer = (await transport.request(threadRef.environmentId, CALL_ROUTE, {
-      method: "POST",
-      body: JSON.stringify({ threadId: threadRef.threadId, sdp: peer.localDescription?.sdp }),
-      timeoutMs: 20_000,
-    })) as { callId: string; sdp: string };
-    if (connection?.peer !== peer) return;
-    await peer.setRemoteDescription({ type: "answer", sdp: answer.sdp });
-    useVoiceCallStore.setState({ phase: "live", callId: answer.callId, startedAt: Date.now() });
+    if (engine === "local") await startLocalCall(threadRef, microphone);
+    else await startPeerCall(threadRef, microphone, engine);
   } catch (error) {
     release();
     useVoiceCallStore.setState((state) => ({

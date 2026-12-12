@@ -766,11 +766,21 @@ option's number or label answers a question. Anything unclear is asked again, ne
     answer, never a token. The voice model is told to say only a short acknowledgement; each final
     user transcript becomes the request, and any turn the voice starts on its throwaway thread is
     interrupted.
+  - **On this computer** ($0, nothing leaves the machine): the renderer finds each utterance
+    with energy voice-activity detection over the shared PCM worklet (`utteranceDetector.ts`) and
+    posts its 16 kHz PCM to `/api/personal/voice/local/hear`; the server transcribes it with the
+    speech service's model (Parakeet). What the voice says is listed at `/local/speech` and
+    synthesized by the local read-aloud model (Kokoro, else the first installed one) at
+    `/local/audio`; the renderer plays it and stops the moment William talks over it (barge-in).
+    Speech must be louder while the voice plays, and an utterance made mostly of the voice's own
+    recent words is dropped as echo (`localEngine.ts`).
   - **OpenAI API key** (fallback, needs the OpenAI speech key in Settings › Speech): GPT-Live
     (`gpt-live-1.1`) in client-delegation mode (`engine.ts`). Its delegation event carries no
     words, so the broker builds each request from the input transcript up to the delegation's
     offset, waiting up to 0.9 s for the last words (`callSession.ts`). Replayed events are
     deduplicated by `event_id`.
+  - Settings › Personal › Voice calls picks the engine per window (`voiceCallSettings.ts`); no
+    key is asked for unless the API-key engine is chosen.
   - Every command id derives from the call and delegation ids, so a replay never sends twice.
     `VoiceEngine` (`engine.ts`) is the seam: an engine that knows the words sets `text` on its
     delegation event and the broker skips the transcript step. Small talk ("thanks", "okay") is
@@ -785,11 +795,13 @@ option's number or label answers a question. Anything unclear is asked again, ne
   his own messages. The call lives outside React (`voiceCallStore.ts`), so it survives moving
   between threads; off its thread the bar floats at the bottom of the window.
 - **Hooks:** server: `apps/server/src/personal/voice/VoiceCall.ts` adds one Layer in `server.ts`
-  and serves `/api/personal/voice/call` (POST start, GET state) and `/api/personal/voice/hangup`;
+  and serves `/api/personal/voice/call` (POST start, GET state), `/api/personal/voice/hangup` and
+  the local engine's `/api/personal/voice/local/*`;
   it subscribes to `streamDomainEvents` and sends `message.dispatch`, `run.interrupt` and
   `runtime-request.respond`, the commands the composer and approval cards send. Web:
   `PersonalComposerControls` renders `VoiceCallControl`; `PersonalHost` mounts `VoiceCallHost`
-  (server state every 1.5 s, the floating bar). No new upstream lines.
+  (server state every 1.5 s, the floating bar); `PersonalSettingsPanel` shows `VoiceCallSection`.
+  No new upstream lines.
 - **Why there:** the server holds the Codex login and the key and sees every thread event, so the
   renderer never sees a credential and the relay keeps working whichever window is open.
 
@@ -799,7 +811,7 @@ Files: `apps/server/src/personal/voice/`, `apps/web/src/personal/voice/`, `apps/
 
 Settings › Personal holds the fork's own settings: Default tools (each server's default, its
 size, and the total for the servers on in every new thread), the composer's vim mode, the
-Agents shelf's wake times, watch pressure and memory recall. New fork settings with a switch go here.
+Agents shelf's wake times, watch pressure, memory recall and the voice call engine. New fork settings with a switch go here.
 
 - **Hooks:** `routes/_chat.settings.personal.tsx` mounts `PersonalSettingsPanel`
   (`personal/settings/`), and `routeTree.gen.ts` lists it (generated: regenerate on a conflict);

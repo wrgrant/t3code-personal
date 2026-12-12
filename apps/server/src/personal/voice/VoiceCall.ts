@@ -1,6 +1,7 @@
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
   ThreadId,
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
@@ -25,6 +26,9 @@ import { makeCodexEngine } from "./codexEngine.ts";
 import { makeGptLiveEngine, VoiceEngineError } from "./engine.ts";
 import { CodexInstallation } from "../../provider/CodexInstallation.ts";
 import { initialRelayState, type RelayState } from "./relay.ts";
+import { type LocalVoiceSession, makeLocalEngine } from "./localEngine.ts";
+import * as LocalSpeechSynthesis from "../../speech/LocalSpeechSynthesis.ts";
+import * as SpeechService from "../../speech/SpeechService.ts";
 
 /**
  * Voice call mode's server: the broker with real dependencies and its routes. The OpenAI key is
@@ -33,6 +37,12 @@ import { initialRelayState, type RelayState } from "./relay.ts";
  */
 const CALL_ROUTE = "/api/personal/voice/call";
 const HANGUP_ROUTE = "/api/personal/voice/hangup";
+const LOCAL_HEAR_ROUTE = "/api/personal/voice/local/hear";
+const LOCAL_SPEECH_ROUTE = "/api/personal/voice/local/speech";
+const LOCAL_AUDIO_ROUTE = "/api/personal/voice/local/audio";
+/** The local voice: Kokoro when installed, else the first installed local read-aloud model. */
+const LOCAL_VOICE_MODEL = "kokoro-82m";
+const LOCAL_VOICE = "af_heart";
 
 const StartBody = Schema.Struct({
   threadId: Schema.String,
@@ -40,6 +50,8 @@ const StartBody = Schema.Struct({
   engine: Schema.optional(Schema.Literals(VOICE_ENGINES)),
 });
 const HangupBody = Schema.Struct({ callId: Schema.String });
+/** One utterance: 16 kHz mono Float32 PCM, base64. */
+const HearBody = Schema.Struct({ callId: Schema.String, pcm: Schema.String });
 
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
@@ -79,9 +91,41 @@ const make = Effect.gen(function* () {
       }),
     );
 
+  const speech = yield* SpeechService.SpeechService;
+  const synthesis = yield* LocalSpeechSynthesis.LocalSpeechSynthesis;
+  const local = makeLocalEngine({
+    transcribe: (pcm) =>
+      speech
+        .transcribe(pcm, DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS)
+        .pipe(Effect.mapError((error) => ({ message: error.message }))),
+    synthesize: Effect.fn("synthesize")(function* (text: string) {
+      const catalog = yield* synthesis.catalog;
+      const installed = catalog.models.filter((model) => model.install?.state === "installed");
+      const model =
+        installed.find((entry) => entry.id === LOCAL_VOICE_MODEL) ?? installed.at(0) ?? null;
+      if (model === null)
+        return yield* Effect.fail({ message: "Install a local voice in Settings › Speech." });
+      const voice = model.voices.includes(LOCAL_VOICE) ? LOCAL_VOICE : (model.voices[0] ?? "");
+      const parts = yield* synthesis
+        .stream({ text, model: model.id, voice, speed: 1.1, language: "en" })
+        .pipe(
+          Stream.filter((part): part is Uint8Array => part instanceof Uint8Array),
+          Stream.runCollect,
+          Effect.mapError((error) => ({ message: error.message })),
+        );
+      const mp3 = new Uint8Array(parts.reduce((size, part) => size + part.byteLength, 0));
+      let offset = 0;
+      for (const part of parts) {
+        mp3.set(part, offset);
+        offset += part.byteLength;
+      }
+      return mp3;
+    }),
+  });
+
   const http = yield* HttpClient.HttpClient;
   const codex = yield* CodexInstallation;
-  return makeVoiceBroker({
+  const broker = makeVoiceBroker({
     engines: {
       codex: makeCodexEngine(
         codex.resolve().pipe(
@@ -91,6 +135,7 @@ const make = Effect.gen(function* () {
           ),
         ),
       ),
+      local: local.engine,
       openai: makeGptLiveEngine(http),
     },
     apiKey,
@@ -122,6 +167,7 @@ const make = Effect.gen(function* () {
         Effect.catchCause((cause) => Effect.logWarning("Voice call record not saved", { cause })),
       ),
   });
+  return { broker, localSession: local.session };
 });
 
 const failure = (error: VoiceCallError) => {
@@ -147,6 +193,90 @@ const failure = (error: VoiceCallError) => {
       return HttpServerResponse.jsonUnsafe({ error: error.message }, { status: 502 });
   }
 };
+
+const searchParam = (url: string, name: string) =>
+  new URL(url, "http://local").searchParams.get(name) ?? "";
+
+/** The local engine's session for a call, or a 404. */
+const localRoute = (
+  localSession: (callId: string) => LocalVoiceSession | undefined,
+  method: "GET" | "POST",
+  route: HttpRouter.PathInput,
+  scope: typeof AuthOrchestrationReadScope | typeof AuthOrchestrationOperateScope,
+  handle: (
+    session: LocalVoiceSession,
+    request: HttpServerRequest.HttpServerRequest,
+  ) => Effect.Effect<HttpServerResponse.HttpServerResponse>,
+) =>
+  HttpRouter.add(
+    method,
+    route,
+    Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(scope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const session = localSession(searchParam(request.url, "callId"));
+      if (session === undefined) return HttpServerResponse.text("Not Found", { status: 404 });
+      return yield* handle(session, request);
+    }),
+  );
+
+const localRoutes = (localSession: (callId: string) => LocalVoiceSession | undefined) =>
+  Layer.mergeAll(
+    localRoute(
+      localSession,
+      "POST",
+      LOCAL_HEAR_ROUTE,
+      AuthOrchestrationOperateScope,
+      (session, request) =>
+        Effect.gen(function* () {
+          const body = yield* request.json.pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(HearBody)),
+            Effect.option,
+          );
+          if (body._tag === "None") return HttpServerResponse.text("Bad Request", { status: 400 });
+          const heard = yield* session
+            .hear(Uint8Array.from(Buffer.from(body.value.pcm, "base64")))
+            .pipe(Effect.result);
+          if (heard._tag === "Failure")
+            return HttpServerResponse.jsonUnsafe({ error: heard.failure.message }, { status: 502 });
+          return HttpServerResponse.jsonUnsafe({
+            text: heard.success ?? "",
+            echo: heard.success === null,
+          });
+        }),
+    ),
+    localRoute(
+      localSession,
+      "GET",
+      LOCAL_SPEECH_ROUTE,
+      AuthOrchestrationReadScope,
+      (session, request) =>
+        Effect.succeed(
+          HttpServerResponse.jsonUnsafe({
+            items: session.speech(Number(searchParam(request.url, "after")) || 0),
+          }),
+        ),
+    ),
+    localRoute(
+      localSession,
+      "GET",
+      LOCAL_AUDIO_ROUTE,
+      AuthOrchestrationReadScope,
+      (session, request) =>
+        session.audio(Number(searchParam(request.url, "id"))).pipe(
+          Effect.map((mp3) =>
+            mp3 === null
+              ? HttpServerResponse.text("Not Found", { status: 404 })
+              : HttpServerResponse.jsonUnsafe({ mp3: Buffer.from(mp3).toString("base64") }),
+          ),
+          Effect.catch((error) =>
+            Effect.succeed(
+              HttpServerResponse.jsonUnsafe({ error: error.message }, { status: 502 }),
+            ),
+          ),
+        ),
+    ),
+  );
 
 const routes = (broker: VoiceBroker) =>
   Layer.mergeAll(
@@ -177,7 +307,7 @@ const routes = (broker: VoiceBroker) =>
       Effect.gen(function* () {
         yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
         const request = yield* HttpServerRequest.HttpServerRequest;
-        const callId = new URL(request.url, "http://local").searchParams.get("callId") ?? "";
+        const callId = searchParam(request.url, "callId");
         const snapshot = yield* broker.get(callId);
         return snapshot === null
           ? HttpServerResponse.text("Not Found", { status: 404 })
@@ -204,8 +334,8 @@ const routes = (broker: VoiceBroker) =>
 /** The broker and its routes; a server shutdown hangs up a running call. */
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
-    const broker = yield* make;
+    const { broker, localSession } = yield* make;
     yield* Effect.addFinalizer(() => broker.hangupAll);
-    return routes(broker);
+    return Layer.merge(routes(broker), localRoutes(localSession));
   }),
 ).pipe(Layer.provide(ProjectionStore.layer));

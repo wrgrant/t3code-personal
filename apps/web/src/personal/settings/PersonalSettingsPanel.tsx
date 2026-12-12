@@ -10,6 +10,7 @@ import { useShowAgentWakeTimes } from "../agents/agentWakesStore";
 import { useComposerVimStore } from "../composerVim/composerVimStore";
 import { MemoryRecallSection } from "../memoryRecall/MemoryRecallSection";
 import { DefaultToolsSection } from "../threadTools/DefaultToolsSection";
+import { VoiceCallSection } from "../voice/VoiceCallSection";
 import { WatchPressureSection } from "../watch/WatchPressureSection";
 
 /** Settings › Personal: the fork's own settings. */
@@ -54,6 +55,7 @@ export function PersonalSettingsPanel() {
         />
       </SettingsSection>
       <WatchPressureSection />
+      <VoiceCallSection />
     </SettingsPageContainer>
   );
 }

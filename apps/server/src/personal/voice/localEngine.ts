@@ -1,0 +1,133 @@
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+
+import type { VoiceEngine, VoiceEngineEvent, VoiceEngineSession } from "./engine.ts";
+
+/**
+ * The on-device engine, $0: the renderer detects each utterance and posts its 16 kHz PCM; the
+ * speech service transcribes it (Parakeet). What the voice says is synthesized locally (Kokoro)
+ * when the renderer asks, and the renderer stops playback when William talks over it.
+ */
+
+export const LOCAL_VOICE_NAME = "local";
+
+export interface LocalSpeechItem {
+  readonly id: number;
+  readonly text: string;
+}
+
+export interface LocalVoiceSession extends VoiceEngineSession {
+  /** Transcribes one utterance and hands it to the call; null when it was the voice's own echo. */
+  readonly hear: (pcm: Uint8Array) => Effect.Effect<string | null, LocalVoiceError>;
+  /** What the voice has said after `after`, oldest first. */
+  readonly speech: (after: number) => ReadonlyArray<LocalSpeechItem>;
+  /** One item's audio as MP3. */
+  readonly audio: (id: number) => Effect.Effect<Uint8Array | null, LocalVoiceError>;
+}
+
+export interface LocalVoiceError {
+  readonly message: string;
+}
+
+export interface LocalEngineDeps {
+  readonly transcribe: (pcm: Uint8Array) => Effect.Effect<string, LocalVoiceError>;
+  readonly synthesize: (text: string) => Effect.Effect<Uint8Array, LocalVoiceError>;
+}
+
+/** Spoken items kept for the renderer to fetch; older ones are long played or skipped. */
+const KEEP_ITEMS = 20;
+/** An utterance this much made of the voice's recent words is its own echo from the speakers. */
+const ECHO_OVERLAP = 0.7;
+const ECHO_WINDOW_ITEMS = 3;
+
+const words = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .split(/\s+/)
+    .filter((word) => word !== "");
+
+/** Whether `heard` is mostly words the voice just said, as when the mic picks up the speakers. */
+export function isEcho(heard: string, recent: ReadonlyArray<string>): boolean {
+  const heardWords = words(heard);
+  if (heardWords.length < 2) return false;
+  const said = new Set(recent.flatMap(words));
+  const overlap = heardWords.filter((word) => said.has(word)).length;
+  return overlap / heardWords.length >= ECHO_OVERLAP;
+}
+
+export function makeLocalEngine(deps: LocalEngineDeps) {
+  const sessions = new Map<string, LocalVoiceSession>();
+  let started = 0;
+  const engine: VoiceEngine = {
+    name: LOCAL_VOICE_NAME,
+    needsApiKey: false,
+    start: () =>
+      Effect.map(Clock.currentTimeMillis, (now) => {
+        const id = `local-${now}-${++started}`;
+        let onEvent: ((event: VoiceEngineEvent, eventId: string | undefined) => void) | null = null;
+        let items: Array<LocalSpeechItem> = [];
+        let nextItem = 0;
+        let utterances = 0;
+        const audio = new Map<number, Uint8Array>();
+        const say = (text: string) => {
+          const trimmed = text.trim();
+          if (trimmed === "") return;
+          const item = { id: ++nextItem, text: trimmed };
+          items = [...items, item].slice(-KEEP_ITEMS);
+          onEvent?.({ type: "output-transcript", delta: ` ${trimmed}` }, undefined);
+        };
+        const session: LocalVoiceSession = {
+          id,
+          sdpAnswer: "",
+          attach: (handler) =>
+            Effect.sync(() => {
+              onEvent = handler;
+            }),
+          say,
+          // The local voice says only what it is given, so it needs no steering.
+          instruct: () => undefined,
+          close: () => {
+            onEvent = null;
+            sessions.delete(id);
+          },
+          hear: (pcm) =>
+            deps.transcribe(pcm).pipe(
+              Effect.map((text) => {
+                const heard = text.trim();
+                if (heard === "") return "";
+                const recent = items.slice(-ECHO_WINDOW_ITEMS).map((item) => item.text);
+                if (isEcho(heard, recent)) return null;
+                onEvent?.(
+                  { type: "input-transcript", delta: ` ${heard}`, startMs: 0, endMs: 0 },
+                  undefined,
+                );
+                onEvent?.(
+                  { type: "delegation", id: `utt-${++utterances}`, offsetMs: 0, text: heard },
+                  undefined,
+                );
+                return heard;
+              }),
+            ),
+          speech: (after) => items.filter((item) => item.id > after),
+          audio: (itemId) => {
+            const item = items.find((entry) => entry.id === itemId);
+            if (item === undefined) return Effect.succeed(null);
+            const cached = audio.get(itemId);
+            if (cached !== undefined) return Effect.succeed(cached);
+            return deps.synthesize(item.text).pipe(
+              Effect.tap((mp3) =>
+                Effect.sync(() => {
+                  audio.set(itemId, mp3);
+                  for (const key of audio.keys()) if (key <= itemId - KEEP_ITEMS) audio.delete(key);
+                }),
+              ),
+            );
+          },
+        };
+        sessions.set(id, session);
+        return session;
+      }),
+  };
+  return { engine, session: (callId: string) => sessions.get(callId) };
+}
