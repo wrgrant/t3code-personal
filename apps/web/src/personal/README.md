@@ -52,8 +52,11 @@ The single mount point for every personal overlay, dialog and watcher in the web
 - **Hooks:** `routes/__root.tsx` imports and renders `<PersonalHost />` (two lines).
 - **Why there:** the root route renders in every window, so one mount reaches every screen and
   later features mount inside `PersonalHost.tsx` with no upstream edit.
+- **The composer's mount:** `chat/ComposerControlsBar.tsx` renders `<PersonalComposerControls />`
+  in the footer row beside the model picker; every fork composer control (thread tools, the call
+  button) mounts inside it.
 
-Files: `apps/web/src/personal/PersonalHost.tsx`, `apps/web/src/routes/__root.tsx`
+Files: `apps/web/src/personal/PersonalHost.tsx`, `apps/web/src/personal/PersonalComposerControls.tsx`, `apps/web/src/routes/__root.tsx`, `apps/web/src/components/chat/ComposerControlsBar.tsx`
 
 ### `quickThread`
 
@@ -666,8 +669,8 @@ its id. Code outside T3 uses `bin/t3-tools`: `overrides --set email --on slack` 
 --token-file <path>` sets an idle thread's switches through `POST /api/personal/thread-tools/thread`
 (operate scope); `sets`, `define-set` and `servers` read and edit the file.
 
-- **Hooks:** web: `chat/ComposerControlsBar.tsx` mounts `ThreadToolsMenu` beside the model
-  picker; the palette's "Thread tools…" submenu and "Default tools…" item (which opens Settings ›
+- **Hooks:** web: `chat/ComposerControlsBar.tsx` mounts `PersonalComposerControls`, which renders
+  `ThreadToolsMenu` beside the model picker; the palette's "Thread tools…" submenu and "Default tools…" item (which opens Settings ›
   Personal) come through `CommandPalette.tsx`. Server: `server.ts` adds `ThreadToolsHttp.layer` (routes and the
   self-service follower);
   `mcp/resolveAgentTools.ts` calls `withThreadNativeBlocks` (blocks, and T3-managed servers
@@ -755,11 +758,69 @@ mid-thread with the `vault_search` tool, and find other threads' open items with
 
 Files: `apps/server/src/personal/memoryRecall/`, `apps/server/src/personal/workItems/`, `apps/web/src/personal/memoryRecall/`, `apps/web/src/personal/settings/`, `apps/server/src/server.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/mcp/McpToolExposure.ts`, `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts`, `packages/provider-core/src/server/mcpSession.ts`, `apps/web/src/components/chat/TimelineUserMessageRow.tsx`
 
+### `voiceCall`
+
+Talk to a thread. A call hands what William says to the thread's own agent as a normal message,
+so it works with every provider, and speaks back short summaries: the agent's reply, "still
+working" every 90 s, an approval or question read out with its options, a failed or stopped run.
+"Stop" or "cancel that" interrupts a working agent; "yes" or "no" answers a pending approval; an
+option's number or label answers a question. Anything unclear is asked again, never guessed.
+
+- **Voice layers (engines):** Settings › Personal picks one, in this order:
+  - **Codex subscription** (default, no API key): the server spawns `codex app-server` with
+    William's existing Codex login and starts `thread/realtime/start` on a throwaway ephemeral
+    thread (`codexEngine.ts`). On a ChatGPT login only WebRTC with realtime `version: "v3"` works
+    (websocket needs an API key; v2 and the unversioned call are refused by the AVAS backend). The
+    renderer holds the WebRTC audio; the server passes the SDP offer through and returns the
+    answer, never a token. The voice model is told to say only a short acknowledgement; each final
+    user transcript becomes the request, and any turn the voice starts on its throwaway thread is
+    interrupted.
+  - **On this computer** ($0, nothing leaves the machine): the renderer finds each utterance
+    with energy voice-activity detection over the shared PCM worklet (`utteranceDetector.ts`) and
+    posts its 16 kHz PCM to `/api/personal/voice/local/hear`; the server transcribes it with the
+    speech service's model (Parakeet). What the voice says is listed at `/local/speech` and
+    synthesized by the local read-aloud model (Kokoro, else the first installed one) at
+    `/local/audio`; the renderer plays it and stops the moment William talks over it (barge-in).
+    Speech must be louder while the voice plays, and an utterance made mostly of the voice's own
+    recent words is dropped as echo (`localEngine.ts`).
+  - **OpenAI API key** (fallback, needs the OpenAI speech key in Settings › Voice): GPT-Live
+    (`gpt-live-1.1`) in client-delegation mode (`engine.ts`). Its delegation event carries no
+    words, so the broker builds each request from the input transcript up to the delegation's
+    offset, waiting up to 0.9 s for the last words (`callSession.ts`). Replayed events are
+    deduplicated by `event_id`.
+  - Settings › Personal › Voice calls picks the engine per window (`voiceCallSettings.ts`); no
+    key is asked for unless the API-key engine is chosen.
+  - Every command id derives from the call and delegation ids, so a replay never sends twice.
+    `VoiceEngine` (`engine.ts`) is the seam: an engine that knows the words sets `text` on its
+    delegation event and the broker skips the transcript step. Small talk ("thanks", "okay") is
+    not sent to the thread.
+- **Cost guard:** one call at a time; three minutes with no speech either way and no agent at work
+  hangs up; 30 minutes is the ceiling. The call bar shows the running minutes. Each ended call's
+  transcript and reason are kept in `<stateDir>/personal/voice-calls/<callId>.json`.
+- **The call bar:** the composer's phone button starts a call; while it runs, the button becomes
+  the bar: who has the floor (Listening, Speaking, Agent working, Your answer when a request
+  waits, Muted), the running time, mute and hang up. The status opens the call's transcript (what
+  you said, what the voice said, what the call did). What William says also lands in the thread as
+  his own messages. The call lives outside React (`voiceCallStore.ts`), so it survives moving
+  between threads; off its thread the bar floats at the bottom of the window.
+- **Hooks:** server: `apps/server/src/personal/voice/VoiceCall.ts` adds one Layer in `server.ts`
+  and serves `/api/personal/voice/call` (POST start, GET state), `/api/personal/voice/hangup` and
+  the local engine's `/api/personal/voice/local/*`;
+  it subscribes to `streamDomainEvents` and sends `message.dispatch`, `run.interrupt` and
+  `runtime-request.respond`, the commands the composer and approval cards send. Web:
+  `PersonalComposerControls` renders `VoiceCallControl`; `PersonalHost` mounts `VoiceCallHost`
+  (server state every 1.5 s, the floating bar); `PersonalSettingsPanel` shows `VoiceCallSection`.
+  No new upstream lines.
+- **Why there:** the server holds the Codex login and the key and sees every thread event, so the
+  renderer never sees a credential and the relay keeps working whichever window is open.
+
+Files: `apps/server/src/personal/voice/`, `apps/web/src/personal/voice/`, `apps/server/src/server.ts`
+
 ### `personalSettings`
 
 Settings › Personal holds the fork's own settings: Default tools (each server's default, its
 size, and the total for the servers on in every new thread), the composer's vim mode, the
-Agents shelf's wake times, watch pressure and memory recall. New fork settings with a switch go here.
+Agents shelf's wake times, watch pressure, memory recall and the voice call engine. New fork settings with a switch go here.
 
 - **Hooks:** `routes/_chat.settings.personal.tsx` mounts `PersonalSettingsPanel`
   (`personal/settings/`), and `routeTree.gen.ts` lists it (generated: regenerate on a conflict);

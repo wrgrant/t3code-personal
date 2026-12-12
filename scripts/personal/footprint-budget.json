@@ -231,7 +231,7 @@
       "why": "Upstream's lane test reads its spawns after a TestClock step, but each command first resolves its repository on the real file system, so on a loaded Mac the spawns arrive late; it now waits for the six it expects. Candidate upstream fix."
     },
     "apps/server/src/server.ts": {
-      "lines": 21,
+      "lines": 23,
       "feature": [
         "workItems",
         "settleWhenDone",
@@ -240,7 +240,8 @@
         "threadTools",
         "agentsShelf",
         "restartSafety",
-        "memoryRecall"
+        "memoryRecall",
+        "voiceCall"
       ],
       "why": "server.ts composes every route and core layer, so each fork server feature adds its Layer here with one line, and the restart drain taps the served routes' scope."
     },
@@ -326,8 +327,8 @@
     },
     "apps/web/src/components/chat/ComposerControlsBar.tsx": {
       "lines": 9,
-      "feature": "threadTools",
-      "why": "The model picker's bar is the only control row beside the composer."
+      "feature": ["personalHost", "threadTools"],
+      "why": "The model picker's bar is the only control row beside the composer, so PersonalComposerControls mounts every fork composer control there."
     },
     "apps/web/src/components/chat/usePendingThreadRequests.ts": {
       "lines": 3,

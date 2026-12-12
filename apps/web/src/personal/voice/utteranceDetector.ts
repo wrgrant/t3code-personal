@@ -1,0 +1,90 @@
+/** Voice-activity detection for the local engine, over the shared PCM worklet's chunks. */
+
+/** Chunks are 100 ms at 16 kHz, from the shared PCM worklet. Speech must last this long to start an utterance, and this much silence ends one. */
+const START_CHUNKS = 2;
+const END_CHUNKS = 8;
+const PRE_ROLL_CHUNKS = 3;
+const MIN_SPEECH_CHUNKS = 4;
+const MAX_UTTERANCE_CHUNKS = 300;
+/** Loudness over the room's noise floor that counts as speech; louder while the voice plays. */
+const FLOOR_FACTOR = 3;
+const MIN_THRESHOLD = 0.012;
+const PLAYING_FACTOR = 2.5;
+
+function rms(chunk: Float32Array): number {
+  let energy = 0;
+  for (const sample of chunk) energy += sample * sample;
+  return Math.sqrt(energy / Math.max(1, chunk.length));
+}
+
+export interface UtteranceDetector {
+  /** Feeds one 100 ms chunk. */
+  readonly push: (chunk: Float32Array) => void;
+  /** Whether the voice is playing; speech must then be louder, so its echo doesn't cut in. */
+  readonly setPlaying: (playing: boolean) => void;
+}
+
+/** Energy-based voice-activity detection with an adaptive noise floor. */
+export function createUtteranceDetector(handlers: {
+  readonly onSpeechStart: () => void;
+  readonly onUtterance: (pcm: Float32Array) => void;
+}): UtteranceDetector {
+  let floor = MIN_THRESHOLD / FLOOR_FACTOR;
+  let playing = false;
+  let loud = 0;
+  let quiet = 0;
+  let speechChunks = 0;
+  let inSpeech = false;
+  let recent: Array<Float32Array> = [];
+  let utterance: Array<Float32Array> = [];
+
+  const finish = () => {
+    const chunks = utterance;
+    const spoken = speechChunks;
+    inSpeech = false;
+    utterance = [];
+    speechChunks = 0;
+    quiet = 0;
+    if (spoken < MIN_SPEECH_CHUNKS) return;
+    const pcm = new Float32Array(chunks.reduce((size, chunk) => size + chunk.length, 0));
+    let offset = 0;
+    for (const chunk of chunks) {
+      pcm.set(chunk, offset);
+      offset += chunk.length;
+    }
+    handlers.onUtterance(pcm);
+  };
+
+  return {
+    setPlaying: (next) => {
+      playing = next;
+    },
+    push: (chunk) => {
+      const level = rms(chunk);
+      const threshold =
+        Math.max(MIN_THRESHOLD, floor * FLOOR_FACTOR) * (playing ? PLAYING_FACTOR : 1);
+      const speech = level >= threshold;
+      // The floor follows quiet chunks quickly and loud ones barely, so speech doesn't raise it.
+      if (!speech) floor += (level - floor) * (level < floor ? 0.3 : 0.05);
+      if (!inSpeech) {
+        recent = [...recent, chunk].slice(-PRE_ROLL_CHUNKS - START_CHUNKS);
+        loud = speech ? loud + 1 : 0;
+        if (loud >= START_CHUNKS) {
+          inSpeech = true;
+          utterance = recent;
+          speechChunks = loud;
+          recent = [];
+          loud = 0;
+          handlers.onSpeechStart();
+        }
+        return;
+      }
+      utterance.push(chunk);
+      if (speech) {
+        speechChunks++;
+        quiet = 0;
+      } else quiet++;
+      if (quiet >= END_CHUNKS || utterance.length >= MAX_UTTERANCE_CHUNKS) finish();
+    },
+  };
+}
