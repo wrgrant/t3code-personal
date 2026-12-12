@@ -79,8 +79,16 @@ The quiet sidebar: plainer rows, a working dot, Pinned and Active shelves drawn 
 - **Why there:** the sidebar's layout is inline JSX with no slots, so the guarded swap keeps
   upstream's markup beside the fork's; the shelf variant extends upstream's header rather than
   copying it.
+- **Hidden work shows on its row:** a row, and an Agents shelf row, shows working while a
+  delegated task, subagent, side chat or workflow step under it (at any depth) has a running turn.
+  When only that hidden work runs, the dot is a ring and reads "Subagent working".
+- **Core edits:** `client-runtime` `threadShell.ts` adds those ancestors to `remoteWorkAtom`, the
+  set upstream already uses to mark a parent working while its task on a linked environment runs,
+  so the rows, shelves, inbox and phone all read one flag (`remoteWorking`); `models.ts` corrects
+  that field's comment. A web-only hook would need one per surface, and the counts and sections
+  would disagree with the rows.
 
-Files: `apps/web/src/personal/sidebar/`, `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/Sidebar.logic.ts`, `apps/web/src/components/sidebar/SidebarThreadRow.tsx`, `apps/web/src/components/sidebar/SidebarThreadHeader.tsx`, `apps/web/src/components/sidebar/SidebarChrome.tsx`, `apps/web/src/components/sidebar/SidebarListMarkers.tsx`, `apps/web/src/components/ui/collapsible-section-header.tsx`, `apps/web/src/components/ThreadStatusIndicators.tsx`, `apps/web/test/fakeEnvironment.ts`, `apps/web/src/components/Sidebar.browser.test.tsx`, `apps/web/src/components/Sidebar.search.browser.test.tsx`
+Files: `apps/web/src/personal/sidebar/`, `packages/client-runtime/src/state/threadShell.ts`, `packages/client-runtime/src/state/models.ts`, `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/Sidebar.logic.ts`, `apps/web/src/components/sidebar/SidebarThreadRow.tsx`, `apps/web/src/components/sidebar/SidebarThreadHeader.tsx`, `apps/web/src/components/sidebar/SidebarChrome.tsx`, `apps/web/src/components/sidebar/SidebarListMarkers.tsx`, `apps/web/src/components/ui/collapsible-section-header.tsx`, `apps/web/src/components/ThreadStatusIndicators.tsx`, `apps/web/test/fakeEnvironment.ts`, `apps/web/src/components/Sidebar.browser.test.tsx`, `apps/web/src/components/Sidebar.search.browser.test.tsx`
 
 ### `commandPalette`
 
@@ -764,8 +772,9 @@ Files: `apps/web/src/personal/settings/`, `apps/web/src/routes/_chat.settings.pe
 
 ### `updateSwap`
 
-An "Update ready" banner swaps in the staged fork build with one click. Details: Update swap
-below.
+An "Update ready" banner swaps in the staged fork build with one click. Its "N agents running"
+opens the list of threads with a turn running, hidden workers and archived threads included, each
+named with the listed thread it runs under. Details: Update swap below.
 
 - **Hooks:** `PersonalHost` mounts `UpdateSwapBanner`; `server.ts` adds `UpdateSwapHttp.layer` to
   the routes.

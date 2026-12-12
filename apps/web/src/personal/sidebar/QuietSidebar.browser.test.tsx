@@ -13,7 +13,9 @@ import { AppRoot } from "~/AppRoot";
 import "~/components/ChatView";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
+import { useAgentRolesStore } from "../agents/agentRolesStore";
 import {
+  ENVIRONMENT_ID,
   installFakeEnvironment,
   threadWithHistory,
   type FakeDriver,
@@ -177,4 +179,72 @@ it("keeps age and action columns aligned when quiet rows need input", async () =
   await userEvent.hover(settledRow);
   expect(getComputedStyle(unsettler.element()).opacity).toBe("1");
   expect(bounds(settledRow, "action").right).toBe(settledRight);
+});
+
+/** A task the thread delegated (delegate_task or an app-owned subagent): it has no row of its own. */
+function delegatedTask(name: string, parent: FakeThread, running: boolean): FakeThread {
+  return {
+    ...threadWithHistory(name, 1),
+    shell: {
+      lineage: {
+        rootThreadId: parent.id,
+        parentThreadId: parent.id,
+        relationshipToParent: "subagent",
+      },
+      createdBy: "agent",
+      status: running ? "running" : "completed",
+    },
+  };
+}
+
+it("shows a row as working while a delegated task under it, at any depth, is running", async () => {
+  await page.viewport(1400, 900);
+  const parent = threadWithHistory("delegating-parent", 1);
+  const grandparent = threadWithHistory("delegating-grandparent", 1);
+  const middle = delegatedTask("middle-task", grandparent, false);
+  const agent = threadWithHistory("area-agent", 1);
+  const idle = threadWithHistory("idle-parent", 1);
+  using _environment = installFakeEnvironment([
+    parent,
+    delegatedTask("worker", parent, true),
+    grandparent,
+    middle,
+    delegatedTask("nested-worker", middle, true),
+    agent,
+    delegatedTask("agent-worker", agent, true),
+    idle,
+    delegatedTask("finished-worker", idle, false),
+  ]);
+  useAgentRolesStore.setState({ roles: { [`${ENVIRONMENT_ID}:${agent.id}`]: "inner" } });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    boringSidebarEnabled: true,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(createMemoryHistory({ initialEntries: ["/"] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  const rowOf = (thread: FakeThread) =>
+    page.getByTestId("sidebar-row-folder").filter({ hasText: thread.title });
+  const delegatedDot = (row: ReturnType<typeof rowOf>) =>
+    row.getByRole("img", { name: "Subagent working" });
+
+  await expect.element(delegatedDot(rowOf(parent))).toBeVisible();
+  await expect.element(delegatedDot(rowOf(grandparent))).toBeVisible();
+  expect(
+    delegatedDot(rowOf(parent))
+      .element()
+      .querySelector("[data-working-dot]")!
+      .getAttribute("data-working-dot"),
+  ).toBe("delegated");
+  await expect.element(rowOf(idle)).toBeVisible();
+  expect(delegatedDot(rowOf(idle)).query()).toBeNull();
+  // Delegated tasks have no rows of their own.
+  expect(page.getByText("Thread worker", { exact: true }).query()).toBeNull();
+
+  const agentRow = page.getByRole("list", { name: "Agents" }).getByText(agent.title);
+  await expect.element(agentRow).toBeVisible();
+  const agentItem = agentRow.element().closest("[data-agent-row]")!;
+  expect(agentItem.querySelector('[aria-label="Subagent working"]')).not.toBeNull();
+  useAgentRolesStore.setState({ roles: {} });
 });

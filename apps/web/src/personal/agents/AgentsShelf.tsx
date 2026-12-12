@@ -274,6 +274,7 @@ function AgentRow(props: {
                 status={null}
                 jumpHint={null}
                 workingLabel={working ? gt({ context: "thread status" })`Working` : null}
+                workingDelegated={thread.remoteWorking === true}
                 unread={unread}
                 action={null}
               />

@@ -5,7 +5,9 @@ vi.mock("../environmentRequest", () => ({
   requestFirstAnswering: async () => null,
 }));
 
-import { bannerView, pollDelayMs, type UpdateStatus } from "./updateSwapState";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+
+import { bannerView, pollDelayMs, runningThreads, type UpdateStatus } from "./updateSwapState";
 
 const NEW = "a".repeat(40);
 const LIVE = "b".repeat(40);
@@ -69,5 +71,43 @@ describe("update banner state", () => {
       message: "did not come up healthy",
       rolledBack: true,
     });
+  });
+});
+
+describe("runningThreads", () => {
+  const shell = (
+    id: string,
+    options: { parent?: string; running?: boolean; archived?: boolean } = {},
+  ): EnvironmentThreadShell => {
+    const lineage = {
+      rootThreadId: options.parent ?? id,
+      parentThreadId: options.parent ?? null,
+      relationshipToParent: options.parent === undefined ? null : "subagent",
+    };
+    return {
+      environmentId: "env",
+      id,
+      title: `Thread ${id}`,
+      lineage,
+      archivedAt: options.archived ? "2026-12-12T00:00:00.000Z" : null,
+      runtime: { status: options.running ? "running" : "completed" },
+      blockedOnThreadWait: false,
+    } as unknown as EnvironmentThreadShell;
+  };
+
+  it("lists hidden workers under their listed ancestor, so a worker of an archived thread is reachable", () => {
+    const running = runningThreads([
+      shell("archived-parent", { archived: true }),
+      shell("child", { parent: "archived-parent" }),
+      shell("grandchild", { parent: "child", running: true }),
+      shell("top", { running: true }),
+      shell("idle"),
+    ]);
+    expect(
+      running.map(({ thread, under, archived }) => ({ id: thread.id, under, archived })),
+    ).toEqual([
+      { id: "grandchild", under: "Thread archived-parent", archived: true },
+      { id: "top", under: null, archived: false },
+    ]);
   });
 });

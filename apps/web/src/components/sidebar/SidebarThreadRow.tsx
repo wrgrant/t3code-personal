@@ -1964,6 +1964,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 }
                 jumpHint={jumpHintLabel ? <JumpHintBadge label={jumpHintLabel} /> : null}
                 workingLabel={topStatus?.icon === "working" ? topStatus.label : null}
+                workingDelegated={thread.remoteWorking === true}
                 unread={variantAction === "settle" && topStatus?.icon === "done"}
                 action={
                   canTriageThread &&

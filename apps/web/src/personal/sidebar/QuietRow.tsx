@@ -20,11 +20,16 @@ import { WatchMark, WatchPressureWash } from "~/personal/watch/WatchMark";
 import { useIsWatched } from "~/personal/watch/watchStore";
 import { formatRelativeTime } from "~/timestampFormat";
 
-export function ThreadWorkingDot() {
+/** `delegated`: only work it handed off (a subagent or delegated task) is running, drawn as a ring. */
+export function ThreadWorkingDot(props: { delegated?: boolean }) {
   return (
     <span
       aria-hidden
-      className="inline-block size-1.5 rounded-full bg-info motion-safe:animate-status-pulse"
+      data-working-dot={props.delegated ? "delegated" : "own"}
+      className={cn(
+        "inline-block size-1.5 rounded-full motion-safe:animate-status-pulse",
+        props.delegated ? "border border-info" : "bg-info",
+      )}
     />
   );
 }
@@ -54,6 +59,8 @@ export function QuietRowTrailing(props: {
   status: { label: string; icon: ReactNode } | null;
   jumpHint: ReactNode;
   workingLabel: string | null;
+  /** The working state comes only from a subagent or delegated task, not the thread's own turn. */
+  workingDelegated?: boolean;
   unread: boolean;
   action: {
     kind: QuietRowActionKind;
@@ -76,6 +83,10 @@ export function QuietRowTrailing(props: {
         ? AlarmClockOffIcon
         : CheckIcon;
   const working = props.workingLabel !== null;
+  const workingLabel =
+    working && props.workingDelegated
+      ? gt({ context: "thread status" })`Subagent working`
+      : props.workingLabel;
   const settlesWhenDone = useSettleWhenDoneStore((state) => props.threadKey in state.armed);
   const watched = useIsWatched(props.threadKey);
   const hideOnHover = action
@@ -141,7 +152,7 @@ export function QuietRowTrailing(props: {
             {working || (props.unread && !watched) ? (
               <span
                 role={working ? "img" : undefined}
-                aria-label={props.workingLabel ?? undefined}
+                aria-label={workingLabel ?? undefined}
                 aria-hidden={!working || undefined}
                 data-sidebar-unread={working ? undefined : ""}
                 className={cn(
@@ -150,7 +161,7 @@ export function QuietRowTrailing(props: {
                   hideOnHover,
                 )}
               >
-                {working ? <ThreadWorkingDot /> : null}
+                {working ? <ThreadWorkingDot delegated={props.workingDelegated === true} /> : null}
               </span>
             ) : null}
             {action ? (

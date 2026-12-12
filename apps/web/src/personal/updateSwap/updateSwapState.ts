@@ -1,4 +1,6 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { type EnvironmentId, isListedThreadLineage } from "@t3tools/contracts";
 
 import { requestEnvironmentRoute, requestFirstAnswering } from "../environmentRequest";
 
@@ -90,3 +92,32 @@ export const pollDelayMs = (view: BannerView): number =>
 export const isSwapInFlight = (view: BannerView): boolean => view.kind === "swapping";
 
 export const shortSha = (sha: string) => sha.slice(0, 7);
+
+export interface RunningThread {
+  readonly thread: EnvironmentThreadShell;
+  /** The listed ancestor's title when the thread has no sidebar row of its own. */
+  readonly under: string | null;
+  readonly archived: boolean;
+}
+
+/** Every thread with a turn of its own at work, hidden children and archived threads included. */
+export function runningThreads(
+  shells: ReadonlyArray<EnvironmentThreadShell>,
+): ReadonlyArray<RunningThread> {
+  const byKey = new Map(shells.map((shell) => [`${shell.environmentId}:${shell.id}`, shell]));
+  const running: RunningThread[] = [];
+  for (const thread of shells) {
+    if (!threadRuntimeIsActive(thread.runtime) || thread.blockedOnThreadWait === true) continue;
+    let ancestor: EnvironmentThreadShell | undefined = thread;
+    for (let hops = 0; ancestor && !isListedThreadLineage(ancestor.lineage) && hops < 32; hops++) {
+      const parentId: string | null = ancestor.lineage.parentThreadId;
+      ancestor = parentId === null ? undefined : byKey.get(`${thread.environmentId}:${parentId}`);
+    }
+    running.push({
+      thread,
+      under: ancestor === undefined || ancestor === thread ? null : ancestor.title,
+      archived: (ancestor ?? thread).archivedAt !== null,
+    });
+  }
+  return running;
+}

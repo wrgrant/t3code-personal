@@ -6,6 +6,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "~/components/ui/button";
 import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "~/state/environments";
 import { personalServerCandidates } from "../environmentRequest";
+import { RunningAgentsMenu } from "./RunningAgentsMenu";
 import {
   type BannerView,
   bannerView,
@@ -147,16 +148,26 @@ function BannerBody({
     </Button>
   );
 
-  let label: string;
+  let label: ReactNode;
   let actions: ReactNode = null;
   switch (view.kind) {
     case "ready":
       label =
-        view.runningTurns === 0
-          ? gt`Update ready`
-          : view.runningTurns === 1
-            ? gt`Update ready · 1 agent running · it'll resume`
-            : gt`Update ready · ${{ count: view.runningTurns }} agents running · they'll resume`;
+        view.runningTurns === 0 ? (
+          gt`Update ready`
+        ) : (
+          <>
+            {gt`Update ready`} ·{" "}
+            <RunningAgentsMenu
+              label={
+                view.runningTurns === 1
+                  ? gt`1 agent running`
+                  : gt`${{ count: view.runningTurns }} agents running`
+              }
+            />{" "}
+            · {view.runningTurns === 1 ? gt`it'll resume` : gt`they'll resume`}
+          </>
+        );
       actions = (
         <>
           <Button size="xs" variant="outline" disabled={busy} onClick={() => act("swap")}>
@@ -172,11 +183,12 @@ function BannerBody({
     case "updated":
       label = gt`Updated to ${{ sha: shortSha(view.sha) }}`;
       break;
-    case "failed":
-      label = view.rolledBack ? gt`Swap failed, rolled back` : gt`Swap failed`;
-      if (view.message !== null) label = `${label}: ${view.message}`;
+    case "failed": {
+      const failed = view.rolledBack ? gt`Swap failed, rolled back` : gt`Swap failed`;
+      label = view.message === null ? failed : `${failed}: ${view.message}`;
       actions = close(() => act("cancel"));
       break;
+    }
   }
 
   return (

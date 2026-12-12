@@ -330,9 +330,19 @@
       "why": "The root route renders in every window, so PersonalHost mounts there once for every personal overlay and watcher."
     },
     "apps/web/test/fakeEnvironment.ts": {
-      "lines": 13,
+      "lines": 16,
       "feature": "sidebar",
-      "why": "Upstream's shared web test fixture; the quiet sidebar's tests need settled, pending and unvisited threads from it."
+      "why": "Upstream's shared web test fixture; the quiet sidebar's tests need settled, pending, unvisited and running-delegated threads from it."
+    },
+    "packages/client-runtime/src/state/threadShell.ts": {
+      "lines": 14,
+      "feature": "sidebar",
+      "why": "remoteWorkAtom is the one place every thread list reads a parent's delegated work from; adding hidden descendants there makes rows, shelves and counts agree without a hook per surface."
+    },
+    "packages/client-runtime/src/state/models.ts": {
+      "lines": 2,
+      "feature": "sidebar",
+      "why": "The remoteWorking field's comment has to say it now covers local delegated work too, or the next reader trusts the old meaning."
     },
     "knip.jsonc": {
       "lines": 4,

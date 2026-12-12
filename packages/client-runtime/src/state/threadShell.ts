@@ -480,7 +480,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     }).pipe(Atom.withLabel(`environment-threads:${environmentId}`)),
   );
 
-  // Parents with a task at work on another connected environment.
+  // Parents with a task at work on another connected environment, or a hidden descendant at work.
   let previousRemoteWork: ReadonlySet<string> = new Set();
   const remoteWorkAtom = Atom.make((get) => {
     const next = new Set<string>();
@@ -495,6 +495,18 @@ export function createEnvironmentThreadShellAtoms(input: {
           delegatedChildIsWorking(thread)
         ) {
           next.add(threadKey(parent));
+        }
+      }
+      // A subagent, side chat or workflow step has no row: each ancestor up to a listed one shows its work.
+      const threads = get(environmentThreadsAtom(environmentId));
+      const byId = new Map(threads.map((thread) => [thread.id, thread] as const));
+      for (const thread of threads) {
+        if (thread.archivedAt !== null || !delegatedChildIsWorking(thread)) continue;
+        let child: OrchestrationV2ThreadShell | undefined = thread;
+        for (let hops = 0; child && !isListedThreadLineage(child.lineage) && hops < 32; hops++) {
+          const parentId: ThreadId | null = child.lineage.parentThreadId;
+          child = parentId === null ? undefined : byId.get(parentId);
+          if (child) next.add(threadKey({ environmentId, threadId: child.id }));
         }
       }
     }
