@@ -18,6 +18,7 @@ export interface QuietCheckHost {
   readonly app: {
     setActivationPolicy(policy: "regular" | "accessory" | "prohibited"): void;
     focus(options?: { steal: boolean }): void;
+    readonly commandLine: { appendSwitch(name: string): void };
     readonly dock?: { show(): Promise<void> } | undefined;
   };
   readonly onWindowCreated: (listener: (window: QuietWindow) => void) => void;
@@ -41,6 +42,10 @@ export function installQuietCheck(host: QuietCheckHost): boolean {
     app.setActivationPolicy = () => {};
     if (app.dock) app.dock.show = () => Promise.resolve();
   }
+  // A concealed window sits behind William's, and macOS reports it occluded. Chromium would then
+  // mark the page hidden and pause its timers and polls, so the check's UI would stop updating.
+  app.commandLine.appendSwitch("disable-backgrounding-occluded-windows");
+  app.commandLine.appendSwitch("disable-renderer-backgrounding");
   app.focus = () => {};
   prototype.show = function (this: QuietWindow) {
     conceal(this);

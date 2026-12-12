@@ -1209,7 +1209,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       "[&:not(:hover):not(:focus-within)_*:not(.live-activity-focus_*)]:text-secondary-label",
     props.isActive
       ? joinsConversation
-        ? "bg-sidebar-row-active text-sidebar-foreground light:max-md:ring-1 light:max-md:ring-inset light:max-md:ring-sidebar-border/70 md:rounded-e-none md:bg-background"
+        ? QuietConversationJoin.row
         : "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
       : isSelected || props.sweepAction !== null
         ? "bg-sidebar-row-selected text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
@@ -1821,9 +1821,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         {...(fileDropHandlers ?? {})}
         className={cn(
           "list-none",
-          joinsConversation
-            ? "relative md:-me-(--sidebar-content-inset) md:pe-(--sidebar-content-inset)"
-            : !outline && skipOffscreenClassName,
+          joinsConversation ? QuietConversationJoin.item : !outline && skipOffscreenClassName,
           sortable?.isDragging && "relative z-20",
           props.followsGroupDrag && "z-20 bg-sidebar",
           // A dragged row sits at the depth the drop gives it.

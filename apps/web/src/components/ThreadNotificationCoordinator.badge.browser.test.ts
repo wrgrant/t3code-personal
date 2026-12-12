@@ -98,6 +98,10 @@ vi.mock(import("../threadNotifications"), async (original) => ({
   unlockNotificationAudio: state.unlock,
   setNotificationBadge: state.badge,
 }));
+// personal: the fork never presents completions; these tests cover upstream's presentation.
+vi.mock(import("~/personal/notifications/attentionOnly"), () => ({
+  notifiesPersonally: () => true,
+}));
 
 import { useUiStateStore } from "../uiStateStore";
 import { startThreadNotifications } from "./ThreadNotificationCoordinator";

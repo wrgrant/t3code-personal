@@ -34,6 +34,12 @@ const makeHost = (env: Record<string, string>) => {
     policy: "regular",
     focused: 0,
     created: [] as Array<(window: FakeWindow) => void>,
+    switches: [] as Array<string>,
+    commandLine: {
+      appendSwitch(name: string) {
+        app.switches.push(name);
+      },
+    },
     setActivationPolicy(policy: string) {
       app.policy = policy;
     },
@@ -66,12 +72,15 @@ describe("quiet check mode", () => {
     window.show();
     assert.deepStrictEqual(window.calls, ["show"]);
     assert.strictEqual(app.policy, "regular");
+    assert.deepStrictEqual(app.switches, []);
   });
 
   it("never activates and shows every window transparent and inactive", async () => {
     const { app, Window, host } = makeHost({ T3_PERSONAL_QUIET_CHECK: "1" });
     assert.isTrue(installQuietCheck(host));
     assert.strictEqual(app.policy, "prohibited");
+    // Hidden behind William's windows, the page still counts as visible and keeps polling.
+    assert.include(app.switches, "disable-backgrounding-occluded-windows");
 
     app.setActivationPolicy("regular");
     await app.dock.show();

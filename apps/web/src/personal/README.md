@@ -72,7 +72,7 @@ The quiet sidebar: plainer rows, a working dot, Pinned and Active shelves drawn 
 
 - **Hooks:** `QUIET_SIDEBAR` guards in `Sidebar.tsx`, `sidebar/SidebarThreadRow.tsx`,
   `SidebarThreadHeader.tsx` and `SidebarChrome.tsx`; `QuietRowTrailing` and
-  `QuietConversationJoin` render inside the row; `ThreadWorkingDot` in
+  `QuietConversationJoin` render inside the row (and inside the Agents shelf's active row); `ThreadWorkingDot` in
   `ThreadStatusIndicators.tsx`; a `completion` flag on the status pill in `Sidebar.logic.ts`; the
   `rule` shelf variant in `SidebarListMarkers.tsx` and `ui/collapsible-section-header.tsx`; extra
   thread states in the shared test fixture `test/fakeEnvironment.ts`.
@@ -80,7 +80,7 @@ The quiet sidebar: plainer rows, a working dot, Pinned and Active shelves drawn 
   upstream's markup beside the fork's; the shelf variant extends upstream's header rather than
   copying it.
 
-Files: `apps/web/src/personal/sidebar/`, `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/Sidebar.logic.ts`, `apps/web/src/components/sidebar/SidebarThreadRow.tsx`, `apps/web/src/components/sidebar/SidebarThreadHeader.tsx`, `apps/web/src/components/sidebar/SidebarChrome.tsx`, `apps/web/src/components/sidebar/SidebarListMarkers.tsx`, `apps/web/src/components/ui/collapsible-section-header.tsx`, `apps/web/src/components/ThreadStatusIndicators.tsx`, `apps/web/test/fakeEnvironment.ts`
+Files: `apps/web/src/personal/sidebar/`, `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/Sidebar.logic.ts`, `apps/web/src/components/sidebar/SidebarThreadRow.tsx`, `apps/web/src/components/sidebar/SidebarThreadHeader.tsx`, `apps/web/src/components/sidebar/SidebarChrome.tsx`, `apps/web/src/components/sidebar/SidebarListMarkers.tsx`, `apps/web/src/components/ui/collapsible-section-header.tsx`, `apps/web/src/components/ThreadStatusIndicators.tsx`, `apps/web/test/fakeEnvironment.ts`, `apps/web/src/components/Sidebar.browser.test.tsx`, `apps/web/src/components/Sidebar.search.browser.test.tsx`
 
 ### `commandPalette`
 
@@ -97,7 +97,7 @@ quick-jump, Tab for commands, Ctrl+N/P, and each thread's last activity as an ag
   component, so a filter call on each is the smallest reach; item fields have to be set where the
   items are built.
 
-Files: `apps/web/src/personal/commandPalette/`, `apps/web/src/components/CommandPalette.tsx`, `apps/web/src/components/CommandPalette.logic.ts`, `apps/web/src/components/CommandPaletteThreadItems.tsx`, `apps/web/src/components/CommandPaletteResults.tsx`, `apps/web/src/components/ThreadCommandSubtitle.tsx`
+Files: `apps/web/src/personal/commandPalette/`, `apps/web/src/components/CommandPalette.tsx`, `apps/web/src/components/CommandPalette.logic.ts`, `apps/web/src/components/CommandPaletteThreadItems.tsx`, `apps/web/src/components/CommandPaletteResults.tsx`, `apps/web/src/components/ThreadCommandSubtitle.tsx`, `apps/web/src/components/CommandPalette.browser.test.tsx`
 
 ### `messageSearch`
 
@@ -369,7 +369,7 @@ to the phone; one that needs input still does.
 - **Why there:** each is the single place its channel decides what to present, so one gate covers
   toasts, popups and chimes, and one call covers every phone push.
 
-Files: `apps/web/src/personal/notifications/`, `apps/server/src/personal/attentionOnlyPush.ts`, `apps/web/src/components/ThreadNotificationCoordinator.tsx`, `apps/server/src/relay/AgentAwarenessRelay.ts`
+Files: `apps/web/src/personal/notifications/`, `apps/server/src/personal/attentionOnlyPush.ts`, `apps/web/src/components/ThreadNotificationCoordinator.tsx`, `apps/server/src/relay/AgentAwarenessRelay.ts`, `apps/web/src/components/ThreadNotificationCoordinator.badge.browser.test.ts`
 
 ### `workItems`
 

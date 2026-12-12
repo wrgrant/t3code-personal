@@ -12,6 +12,9 @@ import { withoutWorkRows, workItemGroup, workRowsOf } from "../work/workPaletteI
 
 /** Digits the open palette assigns to recent threads, in order. */
 export const QUICK_JUMP_KEYS = "1234567890";
+
+/** Thread rows are one line with their age; upstream's subtitle (project, environment, branch) is gone. */
+export const THREAD_FIRST_PALETTE: boolean = true;
 const THREAD_GROUPS: ReadonlySet<string> = new Set(["threads-search", "threads-messages"]);
 
 function attentionFor(query: string): CommandPaletteItem["threadAttention"] | null {

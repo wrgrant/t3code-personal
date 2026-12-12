@@ -219,6 +219,11 @@
       "feature": "workItems",
       "why": "The area above the composer is laid out inline in ChatView with no slot, so one line mounts WorkItemsStrip, which also renders the decision card."
     },
+    "apps/web/src/components/CommandPalette.browser.test.tsx": {
+      "lines": 8,
+      "feature": ["commandPalette"],
+      "why": "Threads list before projects, so the open-intent test picks the project row by its path; THREAD_FIRST_PALETTE skips the scratch-thread subtitle test, since the fork's rows drop that subtitle."
+    },
     "apps/web/src/components/CommandPalette.logic.ts": {
       "lines": 10,
       "feature": ["commandPalette", "messageSearch"],
@@ -244,6 +249,16 @@
       "feature": "composerVim",
       "why": "The composer's Tiptap extension list is declared here; vim mode is one more entry."
     },
+    "apps/web/src/components/Sidebar.browser.test.tsx": {
+      "lines": 4,
+      "feature": ["sidebar"],
+      "why": "Upstream's card-layout tests measure cards, which the quiet sidebar never draws; QUIET_SIDEBAR skips that block."
+    },
+    "apps/web/src/components/Sidebar.search.browser.test.tsx": {
+      "lines": 6,
+      "feature": ["sidebar"],
+      "why": "With one project the quiet sidebar hides the Projects menu this touch-target test measures; QUIET_SIDEBAR skips it."
+    },
     "apps/web/src/components/Sidebar.logic.ts": {
       "lines": 2,
       "feature": "sidebar",
@@ -258,6 +273,11 @@
       "lines": 1,
       "feature": "commandPalette",
       "why": "A /** @public */ tag keeps an export only upstream's replaced palette called, so Knip passes without deleting code a sync would restore."
+    },
+    "apps/web/src/components/ThreadNotificationCoordinator.badge.browser.test.ts": {
+      "lines": 4,
+      "feature": ["notifications"],
+      "why": "These tests cover upstream's completion notifications, so they open the fork's attention-only gate with a mock."
     },
     "apps/web/src/components/ThreadNotificationCoordinator.tsx": {
       "lines": 3,

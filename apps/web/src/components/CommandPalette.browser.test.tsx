@@ -1,3 +1,4 @@
+import { THREAD_FIRST_PALETTE } from "~/personal/commandPalette/paletteGroups";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -73,6 +74,9 @@ function makeProject(title: string): Project {
   };
 }
 
+// personal: palette rows drop upstream's subtitle (personal/README.md, `commandPalette`).
+const upstream = it.skipIf(THREAD_FIRST_PALETTE);
+
 describe("CommandPalette open intents", () => {
   it("opens a searched project's latest listed thread, not a newer subagent, delegated task, or parked thread", async () => {
     const environmentId = EnvironmentId.make("local");
@@ -141,7 +145,7 @@ describe("CommandPalette open intents", () => {
     await using screen = await render(<CommandPalette>{null}</CommandPalette>);
 
     openCommandPalette({ query: "Acme" });
-    await page.getByRole("option", { name: /Acme/ }).first().click();
+    await page.getByRole("option", { name: /\/work\/acme/ }).click();
 
     await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/local/parent"));
   });
@@ -184,7 +188,7 @@ describe("CommandPalette open intents", () => {
     expect([element.selectionStart, element.selectionEnd]).toEqual([0, 4]);
   });
 
-  it("shows the environment label on scratch threads without a project", async () => {
+  upstream("shows the environment label on scratch threads without a project", async () => {
     const environmentId = EnvironmentId.make("remote");
     setup({
       projects: [],

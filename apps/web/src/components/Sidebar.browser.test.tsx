@@ -1,3 +1,4 @@
+import { QUIET_SIDEBAR } from "~/personal/sidebar/quietSidebar";
 import appCss from "../index.css?inline";
 import {
   createMemoryHistory,
@@ -723,7 +724,8 @@ function overflowingParts(card: HTMLElement) {
   });
 }
 
-describe("sidebar thread card layout", () => {
+// personal: the quiet sidebar draws slim rows, never cards (personal/README.md, `sidebar`).
+describe.skipIf(QUIET_SIDEBAR)("sidebar thread card layout", () => {
   const states = ["plain", "long", "linked", "working", "pinned"] as const;
   const RUNNING_TERMINALS = ["term-1"];
   // Heights per thread state, in the order above, including the li's py-0.5.

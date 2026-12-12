@@ -197,3 +197,10 @@ export function QuietConversationJoin() {
     </>
   );
 }
+
+/** The joining row's list item reaches the sidebar's edge. */
+QuietConversationJoin.item =
+  "relative md:-me-(--sidebar-content-inset) md:pe-(--sidebar-content-inset)";
+/** The joining row's surface; below md it stays a pill. */
+QuietConversationJoin.row =
+  "bg-sidebar-row-active text-sidebar-foreground light:max-md:ring-1 light:max-md:ring-inset light:max-md:ring-sidebar-border/70 md:rounded-e-none md:bg-background";

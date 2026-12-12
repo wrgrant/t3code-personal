@@ -485,7 +485,14 @@ child.on("exit", (code) => process.exit(code ?? 0));
   await page.getByText("Remote env check").first().click();
   const banner = page.getByTestId("update-swap-banner");
   await banner.waitFor({ timeout: 30_000 });
-  await page.getByText(/1 open/).click({ timeout: 30_000 });
+  // The strip polls its items while the page is visible; quiet mode keeps a covered window visible.
+  await page
+    .getByText(/1 open/)
+    .click({ timeout: 30_000 })
+    .catch(async (error) => {
+      const visibility = await page.evaluate(() => document.visibilityState);
+      throw new Error(`Work strip never showed "1 open" (page ${visibility})`, { cause: error });
+    });
   await page.getByText(itemTitle).waitFor({ timeout: 10_000 });
   const screenshot = NodePath.join(outDir, "remote-env-check.png");
   await page.screenshot({ path: screenshot });

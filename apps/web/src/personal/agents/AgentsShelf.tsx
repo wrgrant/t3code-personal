@@ -34,7 +34,7 @@ import { useQuietThreadShells } from "~/state/entities";
 import { useUiStateStore } from "~/uiStateStore";
 import { resolveHour12 } from "~/timestampFormat";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { QuietRowTrailing, ThreadWorkingDot } from "../sidebar/QuietRow";
+import { QuietConversationJoin, QuietRowTrailing, ThreadWorkingDot } from "../sidebar/QuietRow";
 import { fetchWorkItemsWithWakes } from "../workItems/workItemsClient";
 import { setThreadWorkItems } from "../workItems/workItemsStore";
 import { setAgentSoul, useAgentRolesStore, useAgentSoul } from "./agentRolesStore";
@@ -220,7 +220,7 @@ function AgentRow(props: {
       params: { environmentId: thread.environmentId, threadId: thread.id },
     });
   return (
-    <li className="list-none">
+    <li className={cn("list-none", props.active && QuietConversationJoin.item)}>
       <Tooltip>
         <TooltipTrigger
           delay={600}
@@ -234,7 +234,7 @@ function AgentRow(props: {
               className={cn(
                 "group/sidebar-row relative flex h-7 w-full cursor-pointer items-center gap-2 rounded-md ps-2.5 pe-0 text-left text-sm outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                 props.active
-                  ? "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
+                  ? QuietConversationJoin.row
                   : asleep
                     ? "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
                     : "text-sidebar-foreground hover:bg-sidebar-row-hover",
@@ -288,6 +288,7 @@ function AgentRow(props: {
           </div>
         </TooltipPopup>
       </Tooltip>
+      {props.active ? <QuietConversationJoin /> : null}
     </li>
   );
 }
