@@ -211,9 +211,39 @@
       "why": "Upstream budgets the agent tool context; the thread_tools tool (with sets and self-service) has to be counted or the budget test fails."
     },
     "apps/server/src/relay/AgentAwarenessRelay.ts": {
+      "lines": 3,
+      "feature": "notifications",
+      "why": "The relay decides what each phone push says; one call publishes a finished thread as the clear state, and one line reads the AttentionOnlyPush switch that upstream's relay tests turn off."
+    },
+    "apps/server/src/relay/AgentAwarenessRelay.test.ts": {
       "lines": 2,
       "feature": "notifications",
-      "why": "The relay decides what each phone push says; one call publishes a finished thread as the clear state."
+      "why": "These tests cover upstream's completion pushes (holds, retries, tombstones), so they turn the fork's attention-only gate off through AttentionOnlyPush."
+    },
+    "apps/server/vite.config.ts": {
+      "lines": 1,
+      "feature": "maintenance",
+      "why": "setupFiles is where every server test starts; it adds the fork's realTmpdir setup, so macOS temp paths (/var is a symlink to /private/var) compare equal."
+    },
+    "apps/server/src/vcs/GitVcsDriver.test.ts": {
+      "lines": 12,
+      "feature": "maintenance",
+      "why": "Two checkpoint tests hit Git 2.54+ behavior (batch-fsync packs, restore removing an emptied cwd); hostSkips probes the host's Git and skips them only where it misbehaves. Upstream candidates."
+    },
+    "apps/server/src/assets/AssetAccess.test.ts": {
+      "lines": 5,
+      "feature": "maintenance",
+      "why": "The deep-folder test builds a 3200-byte path, past macOS's 1024-byte PATH_MAX; hostSkips skips it on macOS. Upstream candidate."
+    },
+    "apps/server/src/orchestration-v2/Adapters/ClaudeAgentSdkQueryRunner.test.ts": {
+      "lines": 5,
+      "feature": "maintenance",
+      "why": "The detached-job test needs `ps -E` to list a process's environment, which macOS 27 stopped doing; hostSkips probes for that and skips it. The test file sits under core only because the adapter does. Upstream candidate."
+    },
+    "apps/server/src/vcs/GitVcsDriverCore.test.ts": {
+      "lines": 7,
+      "feature": "maintenance",
+      "why": "Upstream's lane test reads its spawns after a TestClock step, but each command first resolves its repository on the real file system, so on a loaded Mac the spawns arrive late; it now waits for the six it expects. Candidate upstream fix."
     },
     "apps/server/src/server.ts": {
       "lines": 21,

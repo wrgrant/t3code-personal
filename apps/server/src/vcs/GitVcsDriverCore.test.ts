@@ -181,8 +181,11 @@ it.effect("runs background Git in its own lane so user commands never queue behi
       concurrency: "unbounded",
     }).pipe(Effect.forkChild);
 
+    // Each command resolves its repository on the real file system before it spawns, which the
+    // TestClock doesn't wait for: take the six expected starts, then check no seventh follows.
+    const started = yield* Effect.forEach(Array.from({ length: 6 }), () => Queue.take(starts));
     yield* TestClock.adjust("2 seconds");
-    const started = yield* Queue.takeAll(starts);
+    assert.equal(yield* Queue.size(starts), 0);
     assert.deepStrictEqual([...started].toSorted(), [
       "background",
       "background",

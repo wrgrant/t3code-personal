@@ -354,9 +354,8 @@ function SlugForm(props: {
       props.onDone();
     } catch {
       toastManager.add({ type: "error", title: gt`Couldn't save the agent's SOUL.md` });
-    } finally {
-      setSaving(false);
     }
+    setSaving(false);
   };
   const submit = (event: FormEvent) => {
     event.preventDefault();

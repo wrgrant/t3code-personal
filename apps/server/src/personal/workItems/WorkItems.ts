@@ -19,7 +19,6 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../../config.ts";
-import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { forkParked } from "../../serverActivation.ts";
 import { applyItemSignal, eventReason, itemEventOf, itemSignalOf } from "./eventRules.ts";
 import { formatTurnBlock, formatWakeDigest, formatWakeLine } from "./format.ts";
@@ -27,6 +26,7 @@ import * as NextWake from "./nextWake.ts";
 import * as ItemMatch from "./itemMatch.ts";
 import * as Rules from "./rules.ts";
 import * as ThreadIds from "./threadIds.ts";
+import { ThreadManagement } from "./threadManagementTag.ts";
 import * as WorkIndex from "./workIndex.ts";
 import {
   CHAT_SOURCE_KEY,
@@ -85,7 +85,7 @@ export const setThreadFinderForTests = (finder: ThreadFinder | undefined): void 
 };
 
 const findByShell = Effect.fn("WorkItems.findByShell")(function* (ids: ReadonlyArray<string>) {
-  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const threads = yield* ThreadManagement;
   const found: string[] = [];
   for (const id of ids) {
     const shell = yield* threads
@@ -202,7 +202,7 @@ const sendWakeBatch = Effect.fn("WorkItems.sendWakeBatch")(function* (
   threadId: string,
   rows: ReadonlyArray<QueuedWake>,
 ) {
-  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const threads = yield* ThreadManagement;
   const keys = rows.map(({ key }) => key);
   const shell = yield* threads.getThreadShell(ThreadId.make(threadId));
   if (shell === null || shell.deletedAt !== null) {
@@ -555,7 +555,7 @@ const sendCardClosure = Effect.fn("WorkItems.sendCardClosure")(function* (
   card: DecisionCard,
   commandId: CommandId,
 ) {
-  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const threads = yield* ThreadManagement;
   const shell = yield* threads.getThreadShell(ThreadId.make(card.threadId));
   if (shell !== null && shell.deletedAt === null) {
     yield* threads.dispatch({
@@ -620,7 +620,7 @@ export const recordChatAnswer = Effect.fn("WorkItems.recordChatAnswer")(function
   const { item, card } = yield* orFail(
     Rules.chatAnswerCard(store, input.callerThreadId, input.item),
   );
-  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const threads = yield* ThreadManagement;
   const { messages } = yield* threads.getThreadRecords(
     ThreadId.make(input.callerThreadId),
     ["messages"],

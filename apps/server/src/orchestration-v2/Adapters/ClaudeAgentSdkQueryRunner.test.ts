@@ -21,6 +21,7 @@ import { vi } from "vite-plus/test";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { AgentScope } from "@t3tools/shared/AgentScope";
+import { hostHas } from "../../personal/testing/hostSkips.ts";
 import { ProviderEventLoggers } from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
@@ -33,6 +34,8 @@ import {
   selectMarkedMacOsDescendants,
   spawnClaudeProcessGroup,
 } from "./ClaudeAdapterV2.ts";
+
+const hostPs = it.effect.skipIf(hostHas("psHidesEnvironment"));
 
 vi.mock("@anthropic-ai/claude-agent-sdk", { spy: true });
 
@@ -426,7 +429,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
 
   // A Bash call's shell leads its own group and exits at once, so its `nohup … &` job is
   // re-parented, in the dead shell's group, before a poll records it.
-  it.effect("stops a job the CLI detached before a poll saw it when the session closes", () =>
+  hostPs("stops a job the CLI detached before a poll saw it when the session closes", () =>
     Effect.gen(function* () {
       const cli = fakeClaudeCli(
         [

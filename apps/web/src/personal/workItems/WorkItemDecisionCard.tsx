@@ -196,7 +196,8 @@ export interface DecisionOption {
 /** What failed, and how to try it again. */
 interface Failure {
   readonly message: string;
-  readonly retry: () => void;
+  /** The action that failed; Retry runs it again. */
+  readonly retry: () => Promise<string | undefined>;
 }
 
 /** The server's answer to a late click on a card taken down unanswered: final, nothing to retry. */
@@ -240,32 +241,28 @@ export function DecisionCardView({
   const withdrawn = isWithdrawn(failure);
   const disabled = !canOperate || responding || withdrawn;
 
-  async function run(action: () => Promise<string | undefined>, retry: () => void) {
+  async function run(action: () => Promise<string | undefined>) {
     setResponding(true);
     setFailure(undefined);
-    try {
-      const message = await action().catch((error: unknown) =>
-        error instanceof Error ? error.message : String(error),
-      );
-      if (message !== undefined) setFailure({ message, retry });
-    } finally {
-      setResponding(false);
-    }
+    // No try/finally: React Compiler skips components that use one. The catch turns every
+    // rejection into a message, so the reset below always runs.
+    const message = await Promise.resolve()
+      .then(action)
+      .catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+    if (message !== undefined) setFailure({ message, retry: action });
+    setResponding(false);
   }
 
   function answer(value: string) {
     const text = value.trim();
     if (disabled || !text) return;
     setChosen(text);
-    void run(
-      () => onSend(text),
-      () => answer(text),
-    );
+    void run(() => onSend(text));
   }
 
   function dismissCard() {
     if (disabled) return;
-    void run(onDismiss, dismissCard);
+    void run(onDismiss);
   }
 
   return (
@@ -341,7 +338,12 @@ export function DecisionCardView({
               <span className="min-w-0 flex-1">
                 {gt`Not sent:`} {failure.message}
               </span>
-              <Button size="sm" variant="outline" disabled={disabled} onClick={failure.retry}>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={disabled}
+                onClick={() => void run(failure.retry)}
+              >
                 {gt`Retry`}
               </Button>
             </div>

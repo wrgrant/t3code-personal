@@ -365,11 +365,12 @@ to the phone; one that needs input still does.
 - **Hooks:** `ThreadNotificationCoordinator.tsx` gates `present` with `notifiesPersonally`;
   `relay/AgentAwarenessRelay.ts` calls `attentionOnlyRelayState`
   (`apps/server/src/personal/attentionOnlyPush.ts`), which publishes a finished thread as the
-  clear state.
+  clear state. `AgentAwarenessRelay.test.ts` provides `AttentionOnlyPush` as `false`, so
+  upstream's tests of completion pushes (holds, retries, tombstones) keep running.
 - **Why there:** each is the single place its channel decides what to present, so one gate covers
   toasts, popups and chimes, and one call covers every phone push.
 
-Files: `apps/web/src/personal/notifications/`, `apps/server/src/personal/attentionOnlyPush.ts`, `apps/web/src/components/ThreadNotificationCoordinator.tsx`, `apps/server/src/relay/AgentAwarenessRelay.ts`, `apps/web/src/components/ThreadNotificationCoordinator.badge.browser.test.ts`
+Files: `apps/web/src/personal/notifications/`, `apps/server/src/personal/attentionOnlyPush.ts`, `apps/web/src/components/ThreadNotificationCoordinator.tsx`, `apps/server/src/relay/AgentAwarenessRelay.ts`, `apps/server/src/relay/AgentAwarenessRelay.test.ts`, `apps/web/src/components/ThreadNotificationCoordinator.badge.browser.test.ts`
 
 ### `workItems`
 
@@ -941,10 +942,18 @@ The guard that keeps this doc and the footprint honest.
   (`scripts/personal/legacy-mock-soup.json`) to upstream's no-mock allowlist, which shrinks as they move to Story.
   An upstream export that only upstream's replaced UI calls keeps its code and gets a one-line
   `/** @public … */` tag, so Knip passes without deleting upstream code a sync would bring back.
+  `apps/server/vite.config.ts` adds `apps/server/src/personal/testing/realTmpdir.setup.ts`, which
+  points TMPDIR at the resolved temp folder so the full server suite passes on a Mac (`/var` is a
+  symlink to `/private/var`). `GitVcsDriverCore.test.ts` waits for the spawns its lane test
+  expects instead of reading them after a TestClock step (a race on a loaded machine).
+  `apps/server/src/personal/testing/hostSkips.ts` probes the host for problems outside the fork
+  (macOS's 1024-byte PATH_MAX, Git 2.54+ checkpoint behavior, macOS 27's `ps -E` hiding the
+  environment) and skips just those upstream tests in `AssetAccess.test.ts`, `GitVcsDriver.test.ts`
+  and `ClaudeAgentSdkQueryRunner.test.ts`, only on a host that has the problem.
 - **Why there:** every commit and checkout passes through the hooks, agents read `AGENTS.md`
   first, and Knip has no include file.
 
-Files: `scripts/personal/`, `.vite-hooks/pre-commit`, `.vite-hooks/post-checkout`, `AGENTS.md`, `knip.jsonc`, `README.md`, `vite.config.ts`
+Files: `scripts/personal/`, `.vite-hooks/pre-commit`, `.vite-hooks/post-checkout`, `AGENTS.md`, `knip.jsonc`, `README.md`, `vite.config.ts`, `apps/server/src/personal/testing/`, `apps/server/vite.config.ts`, `apps/server/src/vcs/GitVcsDriverCore.test.ts`, `apps/server/src/vcs/GitVcsDriver.test.ts`, `apps/server/src/assets/AssetAccess.test.ts`, `apps/server/src/orchestration-v2/Adapters/ClaudeAgentSdkQueryRunner.test.ts`
 
 ## Maintenance budget
 

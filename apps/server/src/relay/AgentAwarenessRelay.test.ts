@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import { AttentionOnlyPush } from "../personal/attentionOnlyPush.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   EnvironmentId,
@@ -311,6 +312,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     deletedAt: null,
   });
   const relay = yield* AgentAwarenessRelay.make.pipe(
+    Effect.provideService(AttentionOnlyPush, false),
     Effect.provide(EnvironmentKeys.layer),
     Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
     Effect.provideService(ThreadManagementService.ThreadManagementService, threads),

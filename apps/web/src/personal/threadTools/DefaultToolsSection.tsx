@@ -53,9 +53,8 @@ export function DefaultToolsSection() {
         title: gt`Could not change the default`,
         description: cause instanceof Error ? cause.message : String(cause),
       });
-    } finally {
-      setSaving(null);
     }
+    setSaving(null);
   };
 
   const toggle = (server: DefaultToolServer, on: boolean) => {
