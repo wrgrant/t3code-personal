@@ -539,6 +539,16 @@ child.on("exit", (code) => process.exit(code ?? 0));
   await page.getByText("Vim mode", { exact: true }).waitFor({ timeout: 10_000 });
   await page.screenshot({ path: NodePath.join(outDir, "remote-env-check-personal-settings.png") });
 
+  // forkAttribution: Settings › About carries the unofficial-fork attribution (upstream's TRADEMARK.md).
+  await page.goto("t3code-dev://app/#/settings/about");
+  await page
+    .getByText("T3 Personal is an unofficial fork based on the T3 Code source code", {
+      exact: false,
+    })
+    .waitFor({ timeout: 30_000 });
+  const aboutShot = NodePath.join(outDir, "remote-env-check-about.png");
+  await page.screenshot({ path: aboutShot });
+
   // workPage: the sidebar's Work entry lists every thread's items from the paired server; search
   // finds one, a selected row's Open thread shows the owner thread with the item's details, and
   // Cmd+K finds it by words.
@@ -963,6 +973,7 @@ child.on("exit", (code) => process.exit(code ?? 0));
     `Chat answers: a missing message refused; William's message in ${chatThread} closed the card and item and reached the owner; card history ${chatHistory} (${chatShots.join(", ")})`,
   );
   console.log(`Settings › Personal: ${defaultTools} default tools listed`);
+  console.log(`Settings › About: the unofficial-fork attribution shows (${aboutShot})`);
   console.log(
     `Agent soul: applied after a turn; the ACP agent was sent it (${soulShots.join(", ")})`,
   );

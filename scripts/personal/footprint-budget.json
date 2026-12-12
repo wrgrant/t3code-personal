@@ -15,6 +15,16 @@
       "feature": "maintenance",
       "why": "Upstream's trademark policy requires a public fork to say plainly that it is unofficial, and the README is the first thing a visitor reads."
     },
+    "apps/web/src/components/settings/SettingsPanels.tsx": {
+      "lines": 2,
+      "feature": "forkAttribution",
+      "why": "Settings › About is inline JSX with no slot; one row shows the unofficial-fork attribution the trademark policy requires."
+    },
+    "apps/mobile/src/features/settings/SettingsAboutRouteScreen.tsx": {
+      "lines": 2,
+      "feature": "forkAttribution",
+      "why": "The phone's About screen is inline JSX with no slot; one element shows the unofficial-fork attribution the trademark policy requires."
+    },
     "apps/web/src/components/settings/SettingsScopeSentence.tsx": {
       "lines": 1,
       "feature": "personalSettings",
@@ -340,9 +350,9 @@
       "why": "McpProviderSessionTools is the one value the server hands each adapter, so the optional nativeBlocks field carries the per-thread blocks to it; CODEX_DIRECT_ONLY_T3_TOOLS is the one list that puts a T3 tool on Codex's direct registration, which is how thread_tools (and its off line) and vault_search reach a Codex model that defers MCP tools."
     },
     "packages/shared/package.json": {
-      "lines": 12,
-      "feature": ["messageSearch", "mobileAgents", "mobileDecisionCard"],
-      "why": "Exports the shared personal modules so web, server and phone import one ranking, one agent-row model and one decision-card rule."
+      "lines": 16,
+      "feature": ["messageSearch", "mobileAgents", "mobileDecisionCard", "forkAttribution"],
+      "why": "Exports the shared personal modules so web, server and phone import one ranking, one agent-row model, one decision-card rule and one fork attribution."
     },
     "apps/mobile/src/state/use-selected-thread-requests.ts": {
       "lines": 5,

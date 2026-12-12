@@ -878,6 +878,17 @@ answering and opens the window once it is healthy.
 
 Files: `apps/desktop/src/personal/`, `apps/desktop/src/app/DesktopApp.ts`, `apps/desktop/src/app/DesktopUserData.ts`, `apps/desktop/src/backend/DesktopBackendConfiguration.ts`, `apps/server/src/personal/attachedDesktop.ts`, `apps/server/src/cli/config.ts`, `scripts/build-desktop-artifact.ts`
 
+### `forkAttribution`
+
+Settings › About says plainly that the app is an unofficial fork, as upstream's `TRADEMARK.md`
+asks of forks. `packages/shared/src/personal/forkAttribution.ts` holds the line; the web row
+(`ForkAttributionRow` in `SettingsPanels.tsx`) and the phone's About screen
+(`SettingsAboutRouteScreen.tsx`) show it, and the remote env check looks for it.
+
+- **Why there:** both About sections are inline JSX with no slot.
+
+Files: `packages/shared/src/personal/forkAttribution.ts`, `packages/shared/package.json`, `apps/web/src/components/settings/SettingsPanels.tsx`, `apps/web/src/personal/settings/ForkAttributionRow.tsx`, `apps/mobile/src/features/settings/SettingsAboutRouteScreen.tsx`, `apps/mobile/src/personal/brand/ForkAttribution.tsx`
+
 ### `quietChecks`
 
 Fork checks run while William works at this Mac, so they never take focus or show a window in

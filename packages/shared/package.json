@@ -344,6 +344,10 @@
       "types": "./src/personal/decisionCards.ts",
       "import": "./src/personal/decisionCards.ts"
     },
+    "./personal/forkAttribution": {
+      "types": "./src/personal/forkAttribution.ts",
+      "import": "./src/personal/forkAttribution.ts"
+    },
     "./threadPullRequests": {
       "types": "./src/threadPullRequests.ts",
       "import": "./src/threadPullRequests.ts"
