@@ -67,7 +67,8 @@ export function installQuietCheck(host: QuietCheckHost): boolean {
 const { env, platform } = process;
 /** True in a quiet check, so dev-only windows such as the detached DevTools stay closed. */
 export const quietCheckActive = isQuietCheck(env);
-if (quietCheckActive) {
+// Unit tests mock electron, so a quiet check's env must not install into them.
+if (quietCheckActive && !env.VITEST) {
   installQuietCheck({
     env,
     platform,
