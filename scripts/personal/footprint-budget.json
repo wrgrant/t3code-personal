@@ -312,8 +312,8 @@
     },
     "apps/web/src/components/chat/ComposerControlsBar.tsx": {
       "lines": 9,
-      "feature": "threadTools",
-      "why": "The model picker's bar is the only control row beside the composer."
+      "feature": ["personalHost", "threadTools"],
+      "why": "The model picker's bar is the only control row beside the composer, so PersonalComposerControls mounts every fork composer control there."
     },
     "apps/web/src/components/chat/usePendingThreadRequests.ts": {
       "lines": 3,

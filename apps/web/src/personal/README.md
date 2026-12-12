@@ -52,8 +52,11 @@ The single mount point for every personal overlay, dialog and watcher in the web
 - **Hooks:** `routes/__root.tsx` imports and renders `<PersonalHost />` (two lines).
 - **Why there:** the root route renders in every window, so one mount reaches every screen and
   later features mount inside `PersonalHost.tsx` with no upstream edit.
+- **The composer's mount:** `chat/ComposerControlsBar.tsx` renders `<PersonalComposerControls />`
+  in the footer row beside the model picker; every fork composer control (thread tools, the call
+  button) mounts inside it.
 
-Files: `apps/web/src/personal/PersonalHost.tsx`, `apps/web/src/routes/__root.tsx`
+Files: `apps/web/src/personal/PersonalHost.tsx`, `apps/web/src/personal/PersonalComposerControls.tsx`, `apps/web/src/routes/__root.tsx`, `apps/web/src/components/chat/ComposerControlsBar.tsx`
 
 ### `quickThread`
 
@@ -657,8 +660,8 @@ its id. Code outside T3 uses `bin/t3-tools`: `overrides --set email --on slack` 
 --token-file <path>` sets an idle thread's switches through `POST /api/personal/thread-tools/thread`
 (operate scope); `sets`, `define-set` and `servers` read and edit the file.
 
-- **Hooks:** web: `chat/ComposerControlsBar.tsx` mounts `ThreadToolsMenu` beside the model
-  picker; the palette's "Thread tools…" submenu and "Default tools…" item (which opens Settings ›
+- **Hooks:** web: `chat/ComposerControlsBar.tsx` mounts `PersonalComposerControls`, which renders
+  `ThreadToolsMenu` beside the model picker; the palette's "Thread tools…" submenu and "Default tools…" item (which opens Settings ›
   Personal) come through `CommandPalette.tsx`. Server: `server.ts` adds `ThreadToolsHttp.layer` (routes and the
   self-service follower);
   `mcp/resolveAgentTools.ts` calls `withThreadNativeBlocks` (blocks, and T3-managed servers
@@ -767,14 +770,22 @@ option's number or label answers a question. Anything unclear is asked again, ne
 - **Cost guard:** one call at a time; three minutes with no speech either way and no agent at work
   hangs up; 30 minutes is the ceiling. The call bar shows the running minutes. Each ended call's
   transcript and reason are kept in `<stateDir>/personal/voice-calls/<callId>.json`.
+- **The call bar:** the composer's phone button starts a call; while it runs, the button becomes
+  the bar: who has the floor (Listening, Speaking, Agent working, Your answer when a request
+  waits, Muted), the running time, mute and hang up. The status opens the call's transcript (what
+  you said, what the voice said, what the call did). What William says also lands in the thread as
+  his own messages. The call lives outside React (`voiceCallStore.ts`), so it survives moving
+  between threads; off its thread the bar floats at the bottom of the window.
 - **Hooks:** server: `apps/server/src/personal/voice/VoiceCall.ts` adds one Layer in `server.ts`
   and serves `/api/personal/voice/call` (POST start, GET state) and `/api/personal/voice/hangup`;
   it subscribes to `streamDomainEvents` and sends `message.dispatch`, `run.interrupt` and
-  `runtime-request.respond`, the commands the composer and approval cards send.
+  `runtime-request.respond`, the commands the composer and approval cards send. Web:
+  `PersonalComposerControls` renders `VoiceCallControl`; `PersonalHost` mounts `VoiceCallHost`
+  (server state every 1.5 s, the floating bar). No new upstream lines.
 - **Why there:** the server holds the key and sees every thread event, so the renderer never sees
   the key and the relay keeps working whichever window is open.
 
-Files: `apps/server/src/personal/voice/`, `apps/server/src/server.ts`
+Files: `apps/server/src/personal/voice/`, `apps/web/src/personal/voice/`, `apps/server/src/server.ts`
 
 ### `personalSettings`
 
