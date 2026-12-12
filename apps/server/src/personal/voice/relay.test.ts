@@ -52,6 +52,16 @@ const fold = (events: ReadonlyArray<OrchestrationV2DomainEvent>, state = initial
 };
 
 describe("voice relay: thread events to speech", () => {
+  it("doesn't ask again about a request already answered when its item updates", () => {
+    const { spoken } = fold([
+      run("run-1", "running"),
+      approval("req-1", "touch a file"),
+      event("runtime-request.updated", { id: "req-1", status: "resolved" }),
+      approval("req-1", "touch a file"),
+    ]);
+    assert.deepStrictEqual(spoken, ["The agent needs approval: touch a file. Approve or deny?"]);
+  });
+
   it("speaks the agent's final reply once, as prose without code or paths", () => {
     const { spoken } = fold([
       run("run-1", "running"),

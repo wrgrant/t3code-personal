@@ -15,6 +15,7 @@ import {
  * Codex subscription voice, the default engine: William's ChatGPT plan, no API key. Each call runs
  * its own `codex app-server` with his login and starts realtime v3 over WebRTC, the only transport
  * a ChatGPT login may use. Final user transcripts are the requests; replies go to `appendSpeech`.
+ * Codex's own handoff turn runs on a throwaway read-only thread told to do nothing.
  */
 
 export const CODEX_VOICE_NAME = "codex-subscription";
@@ -27,6 +28,12 @@ export const CODEX_VOICE_PROMPT = [
   "at most three words such as 'On it.' or 'Got it.' and nothing else; the request is passed on.",
   "Text you are given to speak is the agent's update: say it plainly and briefly.",
   "Never read code, file paths or URLs aloud.",
+].join(" ");
+
+/** The throwaway Codex thread behind the voice gets each request too; it must not act on it. */
+export const CODEX_BACKING_INSTRUCTIONS = [
+  "You are a silent relay. Another agent does the work. To every message reply with exactly",
+  "'Passed on.' and nothing else. Never run tools, read files or answer the request.",
 ].join(" ");
 
 const START_TIMEOUT_MS = 20_000;
@@ -70,6 +77,7 @@ export const makeCodexEngine = (
 ): VoiceEngine => ({
   name: CODEX_VOICE_NAME,
   needsApiKey: false,
+  finalTranscripts: true,
   start: Effect.fnUntraced(function* ({ sdpOffer }) {
     const executable = yield* resolveExecutable;
     const failed = (message: string) => new VoiceEngineError({ message });
@@ -133,13 +141,6 @@ export const makeCodexEngine = (
           continue;
         }
         if (message.method === "thread/realtime/error") failWaiter?.(String(params.message ?? ""));
-        // Codex may still start a turn on the throwaway thread; the T3 thread's agent does the work.
-        if (message.method === "turn/started" && params.threadId === threadId) {
-          const turn = params.turn as { id?: string } | undefined;
-          if (turn?.id !== undefined)
-            void request("turn/interrupt", { threadId, turnId: turn.id }).catch(() => undefined);
-          continue;
-        }
         const event = mapCodexNotification(message.method, params, () => `utt-${++utterances}`);
         if (event !== null) onEvent?.(event, undefined);
       }
@@ -162,6 +163,7 @@ export const makeCodexEngine = (
         cwd: NodeOS.tmpdir(),
         approvalPolicy: "never",
         sandbox: "read-only",
+        developerInstructions: CODEX_BACKING_INSTRUCTIONS,
       })) as { thread?: { id?: string } };
       threadId = started.thread?.id ?? "";
       if (threadId === "") throw new Error("Codex started no thread");
@@ -177,6 +179,10 @@ export const makeCodexEngine = (
         clientManagedHandoffs: true,
         includeStartupContext: false,
         prompt: CODEX_VOICE_PROMPT,
+        initialItems: [{ role: "developer", text: CODEX_VOICE_PROMPT }],
+        // Each delegation still runs a turn on the throwaway thread; interrupting it makes the
+        // voice announce the call is ending, so the turn is told to do nothing instead.
+        realtimeStartInstructions: CODEX_BACKING_INSTRUCTIONS,
       });
       const sdp = await answer;
       failWaiter = null;

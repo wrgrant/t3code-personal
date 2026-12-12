@@ -34,12 +34,15 @@ export interface RelayState {
   readonly activeRunId: string | null;
   /** Assistant messages already spoken, so a re-sent final update isn't said twice. */
   readonly spokenMessageIds: ReadonlySet<string>;
+  /** Requests already answered; their items keep updating afterwards and aren't asked again. */
+  readonly settledRequestIds: ReadonlySet<string>;
 }
 
 export const initialRelayState: RelayState = {
   pending: null,
   activeRunId: null,
   spokenMessageIds: new Set(),
+  settledRequestIds: new Set(),
 };
 
 /** One thing the call says, and whether the agent is now working (for the call bar and idle). */
@@ -99,6 +102,11 @@ export function relayEvent(state: RelayState, event: OrchestrationV2DomainEvent)
     }
     case "turn-item.updated": {
       const item = event.payload;
+      if (
+        (item.type === "approval_request" || item.type === "user_input_request") &&
+        state.settledRequestIds.has(item.requestId)
+      )
+        return { state, speak: null };
       if (item.type === "approval_request") {
         if (state.pending?.requestId === item.requestId) return { state, speak: null };
         const prompt = spokenSummary(item.prompt ?? item.reason ?? item.requestKind, 300).replace(
@@ -126,9 +134,15 @@ export function relayEvent(state: RelayState, event: OrchestrationV2DomainEvent)
     }
     case "runtime-request.updated": {
       const request = event.payload;
-      if (request.status === "pending" || state.pending?.requestId !== request.id)
-        return { state, speak: null };
-      return { state: { ...state, pending: null }, speak: null };
+      if (request.status === "pending") return { state, speak: null };
+      const settled = {
+        ...state,
+        settledRequestIds: new Set([...state.settledRequestIds, request.id]),
+      };
+      return {
+        state: state.pending?.requestId === request.id ? { ...settled, pending: null } : settled,
+        speak: null,
+      };
     }
     default:
       return { state, speak: null };

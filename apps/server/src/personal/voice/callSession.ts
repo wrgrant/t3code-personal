@@ -23,6 +23,11 @@ export const MAX_CALL_MS = 30 * 60_000;
 export const DELEGATION_WAIT_MS = 900;
 /** Speech this long before a delegation isn't part of its request. */
 const STALE_SPEECH_MS = 20_000;
+/**
+ * Codex sometimes sends no final transcript for a short utterance ("Stop"). With an engine that
+ * finalizes utterances itself, words left unsent this long after the last one are the utterance.
+ */
+export const UNFINISHED_SPEECH_MS = 2_000;
 /** While the agent works with nothing said, the call says it's still working this often. */
 export const PROGRESS_EVERY_MS = 90_000;
 
@@ -63,10 +68,25 @@ export interface CallState {
   readonly transcript: ReadonlyArray<TranscriptLine>;
   readonly ended: boolean;
   readonly billedSeconds: number;
+  /** Whether the engine sends each finished utterance as a delegation with its text. */
+  readonly finalTranscripts: boolean;
+  /** Heard words not yet part of a delegation, and when the last arrived. */
+  readonly unsent: string;
+  readonly lastHeardAt: number;
+  /** The words last sent from `unsent`, so a final transcript arriving late isn't sent twice. */
+  readonly lastUnsentSent: string;
 }
 
-export function initialCallState(now: number, relay: RelayState = initialRelayState): CallState {
+export function initialCallState(
+  now: number,
+  relay: RelayState = initialRelayState,
+  finalTranscripts = false,
+): CallState {
   return {
+    finalTranscripts,
+    unsent: "",
+    lastHeardAt: now,
+    lastUnsentSent: "",
     startedAt: now,
     lastActivityAt: now,
     lastSpokenAt: now,
@@ -102,6 +122,12 @@ const line = (
     };
   return { ...state, transcript: [...state.transcript, { at, speaker, text: text.trimStart() }] };
 };
+
+const normalized = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
 
 /** Hands the transcript before the waiting delegation to the relay as one utterance. */
 function finishDelegation(state: CallState, now: number): CallStep {
@@ -160,7 +186,14 @@ export function onEngineEvent(
     case "input-transcript": {
       const fragment = { text: event.delta, startMs: event.startMs, endMs: event.endMs };
       const next = line(
-        { ...state, fragments: [...state.fragments, fragment], lastActivityAt: now },
+        {
+          ...state,
+          fragments: [...state.fragments, fragment],
+          lastActivityAt: now,
+          unsent: `${state.unsent}${event.delta}`,
+          lastHeardAt: now,
+          lastUnsentSent: "",
+        },
         now,
         "you",
         event.delta,
@@ -181,8 +214,10 @@ export function onEngineEvent(
         outputs: [],
       };
     case "delegation": {
-      const withId = { ...state, lastDelegationId: event.id, lastActivityAt: now };
+      const withId = { ...state, lastDelegationId: event.id, lastActivityAt: now, unsent: "" };
       if (event.text !== undefined) {
+        if (normalized(event.text) === state.lastUnsentSent)
+          return { state: { ...withId, lastUnsentSent: "" }, outputs: [] };
         const action = interpretUtterance(state.relay, event.text);
         return {
           state: line(withId, now, "call", describeAction(action)),
@@ -246,6 +281,20 @@ export function onTick(state: CallState, now: number): CallStep {
     };
   if (state.waiting !== null && now - state.waiting.since >= DELEGATION_WAIT_MS)
     return finishDelegation(state, now);
+  if (
+    state.finalTranscripts &&
+    state.unsent.trim() !== "" &&
+    now - state.lastHeardAt >= UNFINISHED_SPEECH_MS
+  ) {
+    const text = state.unsent.replace(/\s+/g, " ").trim();
+    const step = onEngineEvent(
+      { ...state, unsent: "" },
+      { type: "delegation", id: `heard-${state.lastHeardAt}`, offsetMs: 0, text },
+      undefined,
+      now,
+    );
+    return { ...step, state: { ...step.state, lastUnsentSent: normalized(text) } };
+  }
   if (state.working) {
     if (now - state.lastSpokenAt >= PROGRESS_EVERY_MS)
       return {

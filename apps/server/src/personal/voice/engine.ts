@@ -51,6 +51,8 @@ export interface VoiceEngine {
   readonly name: string;
   /** Whether a call needs the OpenAI speech key from the server's secret store. */
   readonly needsApiKey: boolean;
+  /** The engine sends every finished utterance as a delegation with its text (Codex, local). */
+  readonly finalTranscripts?: boolean;
   readonly start: (input: {
     /** The OpenAI speech key, for engines that need one; null otherwise. */
     readonly apiKey: string | null;

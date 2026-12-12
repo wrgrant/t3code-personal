@@ -199,7 +199,11 @@ export function makeVoiceBroker(deps: BrokerDeps) {
       threadId,
       engine: engine.name,
       inputs,
-      state: initialCallState(yield* Clock.currentTimeMillis, relay),
+      state: initialCallState(
+        yield* Clock.currentTimeMillis,
+        relay,
+        engine.finalTranscripts === true,
+      ),
       endReason: null,
       fiber: null,
     };
