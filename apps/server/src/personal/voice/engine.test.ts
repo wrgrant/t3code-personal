@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 
+import { mapCodexNotification } from "./codexEngine.ts";
 import { mapLiveEvent } from "./engine.ts";
 
 describe("GPT-Live events", () => {
@@ -39,5 +40,63 @@ describe("GPT-Live events", () => {
         delegation: { id: "d", target: "responses" },
       }),
     );
+  });
+});
+
+describe("Codex subscription voice events", () => {
+  it("takes the user's finished words as the request and Codex's words as speech", () => {
+    let n = 0;
+    const next = () => `utt-${++n}`;
+    assert.deepStrictEqual(
+      mapCodexNotification(
+        "thread/realtime/transcript/done",
+        { role: "user", text: "Run the tests" },
+        next,
+      ),
+      { type: "delegation", id: "utt-1", offsetMs: 0, text: "Run the tests" },
+    );
+    // Codex's own reply is speech, not a request; an empty user turn is nothing.
+    assert.isNull(
+      mapCodexNotification(
+        "thread/realtime/transcript/done",
+        { role: "assistant", text: "On it." },
+        next,
+      ),
+    );
+    assert.isNull(
+      mapCodexNotification("thread/realtime/transcript/done", { role: "user", text: " " }, next),
+    );
+    assert.deepStrictEqual(
+      mapCodexNotification(
+        "thread/realtime/transcript/delta",
+        { role: "assistant", delta: "On" },
+        next,
+      ),
+      { type: "output-transcript", delta: "On" },
+    );
+    assert.deepStrictEqual(
+      mapCodexNotification(
+        "thread/realtime/transcript/delta",
+        { role: "user", delta: "Run" },
+        next,
+      ),
+      { type: "input-transcript", delta: "Run", startMs: 0, endMs: 0 },
+    );
+    assert.deepStrictEqual(
+      mapCodexNotification(
+        "thread/realtime/error",
+        { message: "realtime conversation requires API key auth" },
+        next,
+      ),
+      { type: "error", message: "realtime conversation requires API key auth" },
+    );
+    assert.deepStrictEqual(
+      mapCodexNotification("thread/realtime/closed", { reason: "requested" }, next),
+      {
+        type: "closed",
+        reason: "requested",
+      },
+    );
+    assert.isNull(mapCodexNotification("thread/realtime/outputAudio/delta", {}, next));
   });
 });

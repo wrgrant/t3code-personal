@@ -4,10 +4,9 @@ import { HttpClient, HttpClientRequest } from "effect/http";
 import { WebSocket } from "undici";
 
 /**
- * The voice layer behind a call, as a small interface so GPT-Live (shipped) and the Realtime
- * fallback (`gpt-realtime-2.1-mini` with tools) fit the same broker. An engine starts a session
- * from the renderer's WebRTC offer with the server-held key, then reports what it hears and
- * accepts what to say. The key never leaves the server; the renderer gets only the SDP answer.
+ * The voice layer behind a call: Codex subscription voice (`codexEngine.ts`, the default) and
+ * GPT-Live with an OpenAI key (below, the fallback) share this interface. Credentials stay on the
+ * server; the renderer gets only the SDP answer.
  */
 
 /** What the broker hears from the voice layer. */
@@ -50,8 +49,11 @@ export interface VoiceEngineSession {
 
 export interface VoiceEngine {
   readonly name: string;
+  /** Whether a call needs the OpenAI speech key from the server's secret store. */
+  readonly needsApiKey: boolean;
   readonly start: (input: {
-    readonly apiKey: string;
+    /** The OpenAI speech key, for engines that need one; null otherwise. */
+    readonly apiKey: string | null;
     readonly sdpOffer: string;
     readonly instructions: string;
   }) => Effect.Effect<VoiceEngineSession, VoiceEngineError>;
@@ -126,8 +128,11 @@ export function mapLiveEvent(event: LiveEvent): VoiceEngineEvent | null {
 /** OpenAI GPT-Live in client-delegation mode, over WebRTC with a server control socket. */
 export const makeGptLiveEngine = (http: HttpClient.HttpClient): VoiceEngine => ({
   name: GPT_LIVE_MODEL,
-  start: Effect.fnUntraced(function* ({ apiKey, sdpOffer, instructions }) {
+  needsApiKey: true,
+  start: Effect.fnUntraced(function* ({ apiKey: key, sdpOffer, instructions }) {
     const failed = (message: string) => new VoiceEngineError({ message });
+    if (key === null) return yield* failed("GPT-Live needs an OpenAI API key");
+    const apiKey = key;
     const response = yield* http
       .execute(
         HttpClientRequest.post(`${OPENAI_API}/live/sessions`).pipe(

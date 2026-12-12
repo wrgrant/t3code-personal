@@ -118,6 +118,15 @@ describe("voice relay: speech to thread actions", () => {
     });
   });
 
+  it("keeps small talk on the call instead of sending it to the thread", () => {
+    for (const words of ["Thanks!", "okay", "Thank you so much.", "hmm", "Hi there"])
+      assert.deepStrictEqual(interpretUtterance(initialRelayState, words), { type: "ignore" });
+    assert.strictEqual(
+      interpretUtterance(initialRelayState, "Thanks, now run the tests").type,
+      "message",
+    );
+  });
+
   it("interrupts a working agent on stop, and sends stop as a message when idle", () => {
     assert.deepStrictEqual(interpretUtterance(working, "Stop."), {
       type: "interrupt",

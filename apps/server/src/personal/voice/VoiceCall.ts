@@ -20,8 +20,10 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { requireSettingsSecret } from "../../secrets/settingsSecretValue.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { shellIsRunning } from "../settleWhenDone.ts";
-import { makeVoiceBroker, type VoiceBroker, type VoiceCallError } from "./broker.ts";
-import { makeGptLiveEngine } from "./engine.ts";
+import { makeVoiceBroker, VOICE_ENGINES, type VoiceBroker, type VoiceCallError } from "./broker.ts";
+import { makeCodexEngine } from "./codexEngine.ts";
+import { makeGptLiveEngine, VoiceEngineError } from "./engine.ts";
+import { CodexInstallation } from "../../provider/CodexInstallation.ts";
 import { initialRelayState, type RelayState } from "./relay.ts";
 
 /**
@@ -32,7 +34,11 @@ import { initialRelayState, type RelayState } from "./relay.ts";
 const CALL_ROUTE = "/api/personal/voice/call";
 const HANGUP_ROUTE = "/api/personal/voice/hangup";
 
-const StartBody = Schema.Struct({ threadId: Schema.String, sdp: Schema.String });
+const StartBody = Schema.Struct({
+  threadId: Schema.String,
+  sdp: Schema.String,
+  engine: Schema.optional(Schema.Literals(VOICE_ENGINES)),
+});
 const HangupBody = Schema.Struct({ callId: Schema.String });
 
 const make = Effect.gen(function* () {
@@ -74,8 +80,19 @@ const make = Effect.gen(function* () {
     );
 
   const http = yield* HttpClient.HttpClient;
+  const codex = yield* CodexInstallation;
   return makeVoiceBroker({
-    engine: makeGptLiveEngine(http),
+    engines: {
+      codex: makeCodexEngine(
+        codex.resolve().pipe(
+          Effect.map((executable) => executable.executablePath),
+          Effect.mapError(
+            (cause) => new VoiceEngineError({ message: `Codex isn't installed: ${cause.message}` }),
+          ),
+        ),
+      ),
+      openai: makeGptLiveEngine(http),
+    },
     apiKey,
     initialRelay,
     threadEvents: engine.streamDomainEvents.pipe(
@@ -116,6 +133,11 @@ const failure = (error: VoiceCallError) => {
         { error: "Add an OpenAI key in Settings › Speech to make calls." },
         { status: 412 },
       );
+    case "no-engine":
+      return HttpServerResponse.jsonUnsafe(
+        { error: "That voice engine doesn't run on the server." },
+        { status: 400 },
+      );
     case "busy":
       return HttpServerResponse.jsonUnsafe(
         { error: "A call is already running." },
@@ -140,7 +162,7 @@ const routes = (broker: VoiceBroker) =>
         );
         if (body._tag === "None") return HttpServerResponse.text("Bad Request", { status: 400 });
         const started = yield* broker
-          .start(body.value.threadId, body.value.sdp)
+          .start(body.value.threadId, body.value.sdp, body.value.engine)
           .pipe(Effect.result);
         if (started._tag === "Failure") return failure(started.failure);
         return HttpServerResponse.jsonUnsafe({

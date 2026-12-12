@@ -757,16 +757,24 @@ working" every 90 s, an approval or question read out with its options, a failed
 "Stop" or "cancel that" interrupts a working agent; "yes" or "no" answers a pending approval; an
 option's number or label answers a question. Anything unclear is asked again, never guessed.
 
-- **Voice layer:** OpenAI GPT-Live (`gpt-live-1.1`) in client-delegation mode. The renderer holds
-  the WebRTC audio; the server creates the session with the OpenAI speech key already in its
-  settings secret store (Settings › Speech) and returns only the SDP answer, then attaches a
-  control socket (`engine.ts`). GPT-Live's delegation event carries no words, so the broker builds
-  each request from the input transcript up to the delegation's offset, waiting up to 0.9 s for
-  the last words (`callSession.ts`). Replayed events are deduplicated by `event_id`, and every
-  command id derives from the delegation id, so a replay never sends twice.
-- **Engines:** `VoiceEngine` (`engine.ts`) is the seam for the `gpt-realtime-2.1-mini` fallback:
-  a tool-calling engine sets `text` on its delegation event and the broker skips the transcript
-  step.
+- **Voice layers (engines):** Settings › Personal picks one, in this order:
+  - **Codex subscription** (default, no API key): the server spawns `codex app-server` with
+    William's existing Codex login and starts `thread/realtime/start` on a throwaway ephemeral
+    thread (`codexEngine.ts`). On a ChatGPT login only WebRTC with realtime `version: "v3"` works
+    (websocket needs an API key; v2 and the unversioned call are refused by the AVAS backend). The
+    renderer holds the WebRTC audio; the server passes the SDP offer through and returns the
+    answer, never a token. The voice model is told to say only a short acknowledgement; each final
+    user transcript becomes the request, and any turn the voice starts on its throwaway thread is
+    interrupted.
+  - **OpenAI API key** (fallback, needs the OpenAI speech key in Settings › Speech): GPT-Live
+    (`gpt-live-1.1`) in client-delegation mode (`engine.ts`). Its delegation event carries no
+    words, so the broker builds each request from the input transcript up to the delegation's
+    offset, waiting up to 0.9 s for the last words (`callSession.ts`). Replayed events are
+    deduplicated by `event_id`.
+  - Every command id derives from the call and delegation ids, so a replay never sends twice.
+    `VoiceEngine` (`engine.ts`) is the seam: an engine that knows the words sets `text` on its
+    delegation event and the broker skips the transcript step. Small talk ("thanks", "okay") is
+    not sent to the thread.
 - **Cost guard:** one call at a time; three minutes with no speech either way and no agent at work
   hangs up; 30 minutes is the ceiling. The call bar shows the running minutes. Each ended call's
   transcript and reason are kept in `<stateDir>/personal/voice-calls/<callId>.json`.
@@ -782,8 +790,8 @@ option's number or label answers a question. Anything unclear is asked again, ne
   `runtime-request.respond`, the commands the composer and approval cards send. Web:
   `PersonalComposerControls` renders `VoiceCallControl`; `PersonalHost` mounts `VoiceCallHost`
   (server state every 1.5 s, the floating bar). No new upstream lines.
-- **Why there:** the server holds the key and sees every thread event, so the renderer never sees
-  the key and the relay keeps working whichever window is open.
+- **Why there:** the server holds the Codex login and the key and sees every thread event, so the
+  renderer never sees a credential and the relay keeps working whichever window is open.
 
 Files: `apps/server/src/personal/voice/`, `apps/web/src/personal/voice/`, `apps/server/src/server.ts`
 

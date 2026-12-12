@@ -19,9 +19,10 @@ function fakeEngine() {
   let emit: (event: VoiceEngineEvent, eventId?: string) => void = () => undefined;
   const engine: VoiceEngine = {
     name: "fake-live",
+    needsApiKey: true,
     start: ({ apiKey, sdpOffer }) =>
       Effect.sync(() => {
-        starts.push({ apiKey, sdpOffer });
+        starts.push({ apiKey: apiKey ?? "", sdpOffer });
         return {
           id: `live_${starts.length}`,
           sdpAnswer: "v=0 answer",
@@ -57,7 +58,7 @@ const setup = (options: { relay?: RelayState | null; apiKey?: string | null } = 
     const dispatched: VoiceDispatch[] = [];
     const records: CallSnapshot[] = [];
     const broker = makeVoiceBroker({
-      engine: fake.engine,
+      engines: { openai: fake.engine },
       apiKey: Effect.succeed(options.apiKey === undefined ? "sk-test" : options.apiKey),
       initialRelay: () =>
         Effect.succeed(options.relay === undefined ? initialRelayState : options.relay),
@@ -88,11 +89,11 @@ describe("voice call broker", () => {
   it.effect("starts a call with the server key and returns only the SDP answer", () =>
     Effect.gen(function* () {
       const { broker, fake } = yield* setup();
-      const started = yield* broker.start("thread-1", "v=0 offer");
+      const started = yield* broker.start("thread-1", "v=0 offer", "openai");
       assert.deepStrictEqual(started, { callId: "live_1", sdpAnswer: "v=0 answer" });
       assert.deepStrictEqual(fake.starts, [{ apiKey: "sk-test", sdpOffer: "v=0 offer" }]);
       // One call at a time.
-      const second = yield* broker.start("thread-1", "v=0 offer").pipe(Effect.flip);
+      const second = yield* broker.start("thread-1", "v=0 offer", "openai").pipe(Effect.flip);
       assert.strictEqual(second.reason, "busy");
     }),
   );
@@ -100,10 +101,13 @@ describe("voice call broker", () => {
   it.effect("refuses without a key or a thread", () =>
     Effect.gen(function* () {
       const noKey = yield* setup({ apiKey: null });
-      assert.strictEqual((yield* noKey.broker.start("t", "o").pipe(Effect.flip)).reason, "no-key");
+      assert.strictEqual(
+        (yield* noKey.broker.start("t", "o", "openai").pipe(Effect.flip)).reason,
+        "no-key",
+      );
       const noThread = yield* setup({ relay: null });
       assert.strictEqual(
-        (yield* noThread.broker.start("t", "o").pipe(Effect.flip)).reason,
+        (yield* noThread.broker.start("t", "o", "openai").pipe(Effect.flip)).reason,
         "no-thread",
       );
       assert.strictEqual(noKey.fake.starts.length + noThread.fake.starts.length, 0);
@@ -113,7 +117,7 @@ describe("voice call broker", () => {
   it.effect("delegates what William said into the thread once, even when replayed", () =>
     Effect.gen(function* () {
       const { broker, fake, dispatched, speak, settle } = yield* setup();
-      yield* broker.start("thread-1", "offer");
+      yield* broker.start("thread-1", "offer", "openai");
       yield* speak("Add a test for the parser.", "del_1", 4_000);
       // GPT-Live's attach replays recent events with the same ids.
       fake.emit({ type: "delegation", id: "del_1", offsetMs: 4_000 }, "del-del_1");
@@ -135,7 +139,7 @@ describe("voice call broker", () => {
   it.effect("waits briefly for the words behind a delegation", () =>
     Effect.gen(function* () {
       const { broker, fake, dispatched, settle } = yield* setup();
-      yield* broker.start("thread-1", "offer");
+      yield* broker.start("thread-1", "offer", "openai");
       fake.emit({ type: "delegation", id: "del_1", offsetMs: 5_000 }, "e1");
       yield* settle;
       assert.strictEqual(dispatched.length, 0);
@@ -156,7 +160,7 @@ describe("voice call broker", () => {
   it.effect("speaks the agent's reply and relays an approval answered by voice", () =>
     Effect.gen(function* () {
       const { broker, fake, events, dispatched, speak, settle } = yield* setup();
-      yield* broker.start("thread-1", "offer");
+      yield* broker.start("thread-1", "offer", "openai");
       yield* Queue.offer(events, threadEvent("run.updated", { id: "run-1", status: "running" }));
       yield* Queue.offer(
         events,
@@ -206,7 +210,7 @@ describe("voice call broker", () => {
   it.effect("interrupts a working agent on stop", () =>
     Effect.gen(function* () {
       const { broker, events, dispatched, speak, settle } = yield* setup();
-      yield* broker.start("thread-1", "offer");
+      yield* broker.start("thread-1", "offer", "openai");
       yield* Queue.offer(events, threadEvent("run.updated", { id: "run-7", status: "running" }));
       yield* settle;
       yield* speak("Stop.", "del_3", 3_000);
@@ -221,7 +225,7 @@ describe("voice call broker", () => {
   it.effect("says it's still working, then hangs up after three idle minutes", () =>
     Effect.gen(function* () {
       const { broker, fake, events, records, settle } = yield* setup();
-      yield* broker.start("thread-1", "offer");
+      yield* broker.start("thread-1", "offer", "openai");
       yield* Queue.offer(events, threadEvent("run.updated", { id: "run-1", status: "running" }));
       yield* settle;
       yield* TestClock.adjust(PROGRESS_EVERY_MS + 500);
@@ -241,7 +245,7 @@ describe("voice call broker", () => {
   it.effect("hangs up on request, closes the session and keeps a transcript record", () =>
     Effect.gen(function* () {
       const { broker, fake, records, speak } = yield* setup();
-      yield* broker.start("thread-1", "offer");
+      yield* broker.start("thread-1", "offer", "openai");
       yield* speak("Hello there", "del_1", 2_000);
       assert.isTrue(yield* broker.hangup("live_1"));
       assert.strictEqual(fake.closed(), 1);
@@ -253,7 +257,7 @@ describe("voice call broker", () => {
       );
       assert.isFalse(yield* broker.hangup("live_missing"));
       // A new call can start once the last one ended.
-      assert.strictEqual((yield* broker.start("thread-1", "offer")).callId, "live_2");
+      assert.strictEqual((yield* broker.start("thread-1", "offer", "openai")).callId, "live_2");
     }),
   );
 });

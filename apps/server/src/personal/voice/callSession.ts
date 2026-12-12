@@ -139,6 +139,8 @@ function describeAction(action: VoiceAction): string {
         : `${action.spoken} (${action.decision})`;
     case "clarify":
       return "Asked again";
+    case "ignore":
+      return "Not sent: small talk";
   }
 }
 

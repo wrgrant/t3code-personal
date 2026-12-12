@@ -38,7 +38,13 @@ export type VoiceCallError =
   | { readonly reason: "no-thread" }
   | { readonly reason: "no-key" }
   | { readonly reason: "busy" }
+  | { readonly reason: "no-engine" }
   | { readonly reason: "engine"; readonly message: string };
+
+/** The voice layers a call can use, in the order Settings offers them. */
+export const VOICE_ENGINES = ["codex", "local", "openai"] as const;
+export type VoiceEngineName = (typeof VOICE_ENGINES)[number];
+export const DEFAULT_ENGINE: VoiceEngineName = "codex";
 
 export interface CallSnapshot {
   readonly callId: string;
@@ -61,7 +67,8 @@ export type VoiceDispatch = Extract<
 >;
 
 export interface BrokerDeps {
-  readonly engine: VoiceEngine;
+  /** The engines a call can use, by name; `start` picks one. */
+  readonly engines: Partial<Record<VoiceEngineName, VoiceEngine>>;
   readonly apiKey: Effect.Effect<string | null>;
   /** The relay's starting point for a thread (its working run, a pending request); null when gone. */
   readonly initialRelay: (threadId: string) => Effect.Effect<RelayState | null>;
@@ -82,7 +89,7 @@ export function commandFor(
   callId: string,
   threadId: string,
   delegationId: string,
-  action: Exclude<VoiceAction, { type: "clarify" }>,
+  action: Exclude<VoiceAction, { type: "clarify" | "ignore" }>,
 ): VoiceDispatch {
   const commandId = CommandId.make(`personal-voice:${callId}:${delegationId}`);
   const thread = ThreadId.make(threadId);
@@ -133,12 +140,15 @@ function confirmation(action: VoiceAction): string {
       return action.spoken;
     case "clarify":
       return action.speak;
+    case "ignore":
+      return "";
   }
 }
 
 interface LiveCall {
   readonly callId: string;
   readonly threadId: string;
+  readonly engine: string;
   readonly inputs: Queue.Queue<Input>;
   state: CallState;
   endReason: string | null;
@@ -151,7 +161,7 @@ export function makeVoiceBroker(deps: BrokerDeps) {
   const snapshot = (call: LiveCall, now: number): CallSnapshot => ({
     callId: call.callId,
     threadId: call.threadId,
-    engine: deps.engine.name,
+    engine: call.engine,
     live: call.endReason === null,
     endReason: call.endReason,
     startedAt: call.state.startedAt,
@@ -162,15 +172,22 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     transcript: call.state.transcript,
   });
 
-  const start = Effect.fnUntraced(function* (threadId: string, sdpOffer: string) {
+  const start = Effect.fnUntraced(function* (
+    threadId: string,
+    sdpOffer: string,
+    engineName: VoiceEngineName = DEFAULT_ENGINE,
+  ) {
     // One call at a time keeps the cost and the audio obvious.
     for (const call of calls.values())
       if (call.endReason === null) return yield* Effect.fail<VoiceCallError>({ reason: "busy" });
     const relay = yield* deps.initialRelay(threadId);
     if (relay === null) return yield* Effect.fail<VoiceCallError>({ reason: "no-thread" });
-    const apiKey = yield* deps.apiKey;
-    if (apiKey === null) return yield* Effect.fail<VoiceCallError>({ reason: "no-key" });
-    const session = yield* deps.engine
+    const engine = deps.engines[engineName];
+    if (engine === undefined) return yield* Effect.fail<VoiceCallError>({ reason: "no-engine" });
+    const apiKey = engine.needsApiKey ? yield* deps.apiKey : null;
+    if (engine.needsApiKey && apiKey === null)
+      return yield* Effect.fail<VoiceCallError>({ reason: "no-key" });
+    const session = yield* engine
       .start({ apiKey, sdpOffer, instructions: RELAY_INSTRUCTIONS })
       .pipe(
         Effect.mapError((error): VoiceCallError => ({ reason: "engine", message: error.message })),
@@ -180,13 +197,14 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     const call: LiveCall = {
       callId,
       threadId,
+      engine: engine.name,
       inputs,
       state: initialCallState(yield* Clock.currentTimeMillis, relay),
       endReason: null,
       fiber: null,
     };
     calls.set(callId, call);
-    yield* Effect.logInfo("Voice call started", { callId, threadId, engine: deps.engine.name });
+    yield* Effect.logInfo("Voice call started", { callId, threadId, engine: engine.name });
 
     const perform = Effect.fnUntraced(function* (output: CallOutput) {
       switch (output.type) {
@@ -199,6 +217,7 @@ export function makeVoiceBroker(deps: BrokerDeps) {
           return;
         case "act": {
           const action = output.action;
+          if (action.type === "ignore") return;
           yield* Effect.logInfo("Voice call acts", { callId, action });
           if (action.type !== "clarify") {
             const sent = yield* deps.dispatch(

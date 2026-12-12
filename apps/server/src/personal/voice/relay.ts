@@ -147,7 +147,9 @@ export type VoiceAction =
       readonly spoken: string;
     }
   /** Ask again: the words didn't clearly answer the pending request. */
-  | { readonly type: "clarify"; readonly speak: string };
+  | { readonly type: "clarify"; readonly speak: string }
+  /** Small talk the voice answers itself ("thanks", "okay"): nothing goes to the thread. */
+  | { readonly type: "ignore" };
 
 const normalize = (text: string) =>
   text
@@ -162,6 +164,8 @@ const YES =
   /^(?:yes|yeah|yep|yup|sure|ok|okay|approve|approved|go ahead|do it|allow|accept|confirm|confirmed)(?: (?:please|it|that|go ahead|do it|approve it|approved))*$/;
 const NO =
   /^(?:no|nope|nah|deny|denied|decline|reject|don't|do not|dont|cancel that)(?: (?:please|it|that|thanks|don't do it|do not))*$/;
+const SMALL_TALK =
+  /^(?:hi|hello|hey|thanks|thank you|thanks a lot|cheers|ok|okay|cool|great|nice|got it|bye|goodbye|good|alright|all right|mm+|hmm+|uh+|um+)(?: (?:there|so much|then|again|voice))*$/;
 const ORDINALS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
 
 function chooseOption(words: string, question: OrchestrationV2UserInputQuestion) {
@@ -227,5 +231,6 @@ export function interpretUtterance(state: RelayState, utterance: string): VoiceA
       };
     return { type: "clarify", speak: describeQuestion(question) };
   }
+  if (words === "" || SMALL_TALK.test(words)) return { type: "ignore" };
   return { type: "message", text: utterance.trim() };
 }
