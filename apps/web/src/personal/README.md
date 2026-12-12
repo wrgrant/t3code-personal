@@ -283,7 +283,12 @@ so a compaction can't erode it, on every provider.
   `threadInstructions` and never fails. Web: the
   agent's menu (shelf row or sidebar) gains "Instructions…" through `withAgentRoleMenuItem`, the
   palette gains "Agent instructions (SOUL.md)", `PersonalHost` mounts `SoulDialogHost`, and a shelf
-  row shows a warning icon when the file can't be served.
+  row shows a warning icon when the file can't be served. The roles GET also lists
+  `unmappedSouls`, committed souls no thread is mapped to; the shelf shows a line for each, with
+  Attach when the slug names exactly one agent without a soul.
+- **Roles file:** an `agent-roles.json` that won't parse is renamed to
+  `agent-roles.json.corrupt-<timestamp>` before the store starts empty, so the next save can't
+  wipe every role and soul; the vault's `t3_personal_server.py` backs up `personal/*.json`.
 - **Rules:** the server serves the committed version (`git show HEAD:`), never the working file,
   so a half-written edit never reaches a model; the dialog shows uncommitted edits as such. Over
   10,000 characters, a symlink (committed or on disk), a path that leaves the vault, an invalid

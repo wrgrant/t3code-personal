@@ -6,7 +6,7 @@ import * as NodePath from "node:path";
 
 import { afterEach, assert, beforeEach, describe, it } from "@effect/vitest";
 
-import { SOUL_CHAR_CAP, readSoul, soulBlock, soulHistory } from "./soulFile.ts";
+import { SOUL_CHAR_CAP, committedSoulSlugs, readSoul, soulBlock, soulHistory } from "./soulFile.ts";
 
 let vault: string;
 let outside: string;
@@ -112,6 +112,25 @@ describe("readSoul", () => {
     const read = await readSoul("ada", NodePath.join(outside, "not-a-repo"));
     assert.strictEqual(read.status, "unreadable");
     assert.match(soulBlock(read), /was not loaded/);
+  });
+});
+
+describe("committedSoulSlugs", () => {
+  it("lists only committed agents/<slug>/SOUL.md files", async () => {
+    write("agents/zoe/SOUL.md", "You are Zoe.\n");
+    write("agents/ada/SOUL.md", "You are Ada.\n");
+    write("agents/notes.md", "not a soul\n");
+    write("agents/ada/extra/SOUL.md", "too deep\n");
+    commit(
+      "souls",
+      "agents/zoe/SOUL.md",
+      "agents/ada/SOUL.md",
+      "agents/notes.md",
+      "agents/ada/extra/SOUL.md",
+    );
+    write("agents/draft/SOUL.md", "never committed\n");
+    assert.deepStrictEqual(await committedSoulSlugs(vault), ["ada", "zoe"]);
+    assert.deepStrictEqual(await committedSoulSlugs(outside), []);
   });
 });
 

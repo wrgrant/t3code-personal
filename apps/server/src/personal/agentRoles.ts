@@ -19,6 +19,7 @@ import { authenticateRawRouteWithScope } from "../http.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as AgentSoul from "./agentSoul/AgentSoul.ts";
+import { committedSoulSlugs } from "./agentSoul/soulFile.ts";
 
 /** The web client's "Make agent" marks a thread as a standing agent here; the shelf reads it. */
 const AGENT_ROLES_ROUTE = "/api/personal/agent-roles";
@@ -189,11 +190,16 @@ const listRoute = (agentRoles: AgentRoles["Service"]) =>
     Effect.gen(function* () {
       yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
       const souls = yield* agentRoles.souls;
+      const mapped = new Set(Object.values(souls));
       return HttpServerResponse.jsonUnsafe({
         roles: yield* agentRoles.roles,
         soul: souls,
         // Each soul's load status, so the shelf can flag one the agent isn't getting.
         soulStatus: yield* Effect.promise(() => AgentSoul.soulStatuses(souls)),
+        // Committed souls no agent runs on, so the shelf can offer to attach them.
+        unmappedSouls: (yield* Effect.promise(() => committedSoulSlugs())).filter(
+          (slug) => !mapped.has(slug),
+        ),
       });
     }),
   );

@@ -90,6 +90,24 @@ const workingFile = async (
   return { kind: "file", text: await NodeFSP.readFile(absolute, "utf8") };
 };
 
+/** Slugs with a committed `agents/<slug>/SOUL.md`, in name order; empty when git can't say. */
+export async function committedSoulSlugs(vault = vaultDir()): Promise<ReadonlyArray<string>> {
+  const names = await git(vault, [
+    "ls-tree",
+    "-r",
+    "-z",
+    "--name-only",
+    "HEAD",
+    "--",
+    "agents",
+  ]).catch(() => "");
+  return names
+    .split("\0")
+    .flatMap((name) => /^agents\/([^/]+)\/SOUL\.md$/.exec(name)?.[1] ?? [])
+    .filter((slug) => SOUL_SLUG_PATTERN.test(slug))
+    .toSorted();
+}
+
 export const readCommittedBlob = (vault: string, blob: string): Promise<string> =>
   git(vault, ["cat-file", "blob", blob]);
 

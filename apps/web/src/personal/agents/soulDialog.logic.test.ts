@@ -6,6 +6,7 @@ import {
   hasUncommittedEdits,
   type MappedSoul,
   obsidianUrl,
+  soulAttachTarget,
   soulSize,
   soulState,
 } from "./soulDialog.logic";
@@ -87,5 +88,20 @@ describe("diff lines", () => {
     expect(diffLineKind("-old")).toBe("remove");
     expect(diffLineKind("@@ -1 +1 @@")).toBe("hunk");
     expect(diffLineKind(" same")).toBe("context");
+  });
+});
+
+describe("soulAttachTarget", () => {
+  const agent = (title: string, hasSoul = false) => ({ title, hasSoul });
+
+  it("offers the one agent without a soul whose title names the slug", () => {
+    const t3 = agent("T3 Personalization");
+    expect(soulAttachTarget("t3-personal", [agent("David", true), t3])).toBe(t3);
+    expect(soulAttachTarget("david", [agent("David", true)])).toBeNull();
+  });
+
+  it("offers nothing when no agent or several could be meant", () => {
+    expect(soulAttachTarget("muse", [agent("David")])).toBeNull();
+    expect(soulAttachTarget("t3", [agent("T3 Personal"), agent("T3 Mobile")])).toBeNull();
   });
 });

@@ -81,3 +81,23 @@ export function diffLineKind(line: string): DiffLineKind {
 /** The diff's lines without git's file header, which only repeats the path. */
 export const diffBody = (diff: string): ReadonlyArray<string> =>
   diff.split("\n").filter((line) => diffLineKind(line) !== "meta");
+
+const titleSlug = (title: string): string =>
+  title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+
+/**
+ * The one agent without a soul whose title names this slug ("T3 Personal" for `t3-personal`), so
+ * the shelf can offer a one-click attach; null when none or several could be meant.
+ */
+export function soulAttachTarget<T extends { readonly title: string; readonly hasSoul: boolean }>(
+  slug: string,
+  agents: ReadonlyArray<T>,
+): T | null {
+  const matches = agents.filter(
+    (agent) => !agent.hasSoul && titleSlug(agent.title).startsWith(slug),
+  );
+  return matches.length === 1 ? matches[0]! : null;
+}

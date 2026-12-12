@@ -18,10 +18,12 @@ import {
   MoonIcon,
 } from "lucide-react";
 import * as Schema from "effect/Schema";
-import { type MouseEvent as ReactMouseEvent, useEffect } from "react";
+import { type MouseEvent as ReactMouseEvent, useEffect, useState } from "react";
 
 import { resolveThreadLastVisitedAt } from "~/components/Sidebar.logic";
+import { Button } from "~/components/ui/button";
 import { CollapsibleSectionHeader } from "~/components/ui/collapsible-section-header";
+import { toastManager } from "~/components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { contextMenuSourceOf } from "~/contextMenuSource";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
@@ -35,7 +37,8 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { QuietRowTrailing, ThreadWorkingDot } from "../sidebar/QuietRow";
 import { fetchWorkItemsWithWakes } from "../workItems/workItemsClient";
 import { setThreadWorkItems } from "../workItems/workItemsStore";
-import { useAgentRolesStore, useAgentSoul } from "./agentRolesStore";
+import { setAgentSoul, useAgentRolesStore, useAgentSoul } from "./agentRolesStore";
+import { soulAttachTarget } from "./soulDialog.logic";
 import {
   type AgentAttention,
   type AgentRole,
@@ -370,6 +373,90 @@ function AgentSection(props: {
 }
 
 /**
+ * A committed `agents/<slug>/SOUL.md` that no agent runs on: one line, with Attach when the slug
+ * names exactly one agent without a soul. Otherwise the agent's menu sets it.
+ */
+function UnattachedSoul(props: { slug: string; target: Agent | null }) {
+  const gt = useGT();
+  const [busy, setBusy] = useState(false);
+  const { slug, target } = props;
+  const sentence = gt`SOUL for ${{ slug }} isn't attached to a thread`;
+  const attach = async () => {
+    if (target === null) return;
+    setBusy(true);
+    try {
+      await setAgentSoul(scopeThreadRef(target.thread.environmentId, target.thread.id), slug);
+    } catch {
+      toastManager.add({ type: "error", title: gt`Couldn't attach the SOUL.md` });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <li data-unattached-soul={slug} className="list-none">
+      <Tooltip>
+        <TooltipTrigger
+          delay={600}
+          render={
+            <div
+              aria-label={sentence}
+              className="flex h-7 items-center gap-2 ps-2.5 pe-1 text-xs text-secondary-label"
+            >
+              <FileWarningIcon aria-hidden className="size-3 shrink-0 text-warning-foreground/80" />
+              <span className="min-w-0 grow truncate">{gt`${{ slug }} SOUL not attached`}</span>
+              {target === null ? null : (
+                <Button
+                  size="micro"
+                  variant="ghost"
+                  disabled={busy}
+                  aria-label={gt`Attach to ${{ title: target.title }}`}
+                  onClick={() => void attach()}
+                >
+                  {gt`Attach`}
+                </Button>
+              )}
+            </div>
+          }
+        />
+        <TooltipPopup side="right" align="start">
+          <div className="flex max-w-64 flex-col text-left">
+            <span>{sentence}</span>
+            <span>
+              {target === null
+                ? gt`Set it from an agent's menu: Agent instructions (SOUL.md).`
+                : gt`Attach maps agents/${{ slug }}/SOUL.md to ${{ title: target.title }}.`}
+            </span>
+          </div>
+        </TooltipPopup>
+      </Tooltip>
+    </li>
+  );
+}
+
+function UnattachedSouls(props: { agents: ReadonlyArray<Agent> }) {
+  const unmapped = useAgentRolesStore((state) => state.unmappedSouls);
+  const souls = useAgentRolesStore((state) => state.souls);
+  const rows = Object.entries(unmapped).flatMap(([environmentId, slugs]) => {
+    const candidates = props.agents
+      .filter((agent) => agent.thread.environmentId === environmentId)
+      .map((agent) => ({ ...agent, hasSoul: agent.key in souls }));
+    return slugs.map((slug) => ({
+      key: `${environmentId}\n${slug}`,
+      slug,
+      target: soulAttachTarget(slug, candidates),
+    }));
+  });
+  if (rows.length === 0) return null;
+  return (
+    <ul role="list" data-unattached-souls className="mx-0.5 mb-1.5 flex flex-col gap-px">
+      {rows.map((row) => (
+        <UnattachedSoul key={row.key} slug={row.slug} target={row.target} />
+      ))}
+    </ul>
+  );
+}
+
+/**
  * The standing agents, above Pinned, in two sections: Agents (the inner circle) and Area agents
  * (collapsed until William opens it). Each row is one line: the name, a dim note only when it
  * carries news (asleep a while, or a missed wake), then the row's status dot (working, input). The
@@ -411,6 +498,7 @@ export function AgentsShelf(props: { onContextMenu: ThreadContextMenuHandler }) 
         activeKey={activeKey}
         onContextMenu={props.onContextMenu}
       />
+      <UnattachedSouls agents={agents} />
     </>
   );
 }

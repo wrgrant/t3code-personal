@@ -163,4 +163,20 @@ describe("Agents shelf sections", () => {
       )
       .toBe("unread");
   });
+
+  it("flags a committed SOUL no thread runs on, with Attach only for the agent it names", async () => {
+    using _seeded = seed([...inner, [shell("t3", "T3 Personal"), "inner"]]);
+    useAgentRolesStore.setState({ unmappedSouls: { [ENVIRONMENT]: ["t3-personal", "muse"] } });
+    await using screen = await render(<AgentsShelf onContextMenu={() => {}} />, {
+      container: sidebar(),
+    });
+    const line = (slug: string) =>
+      screen.container.querySelector(`[data-unattached-soul="${slug}"]`);
+    await expect.poll(() => line("t3-personal")?.textContent).toContain("t3-personal SOUL");
+    await expect
+      .element(screen.getByRole("button", { name: "Attach to T3 Personal" }))
+      .toBeVisible();
+    expect(line("muse")?.querySelector("button")).toBeNull();
+    useAgentRolesStore.setState({ unmappedSouls: {} });
+  });
 });

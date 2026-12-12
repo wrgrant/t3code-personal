@@ -32,6 +32,8 @@ interface AgentRolesState {
   byEnvironment: Readonly<Record<string, ReadonlyArray<string>>>;
   /** Environments whose server answered without the fork's route (an upstream server). */
   unserved: Readonly<Record<string, true>>;
+  /** Each environment's committed SOUL.md slugs that no agent thread is mapped to. */
+  unmappedSouls: Readonly<Record<string, ReadonlyArray<string>>>;
 }
 
 export const useAgentRolesStore = create<AgentRolesState>()(() => ({
@@ -39,6 +41,7 @@ export const useAgentRolesStore = create<AgentRolesState>()(() => ({
   souls: {},
   byEnvironment: {},
   unserved: {},
+  unmappedSouls: {},
 }));
 
 export function useAgentRole(threadKey: string | null): AgentRole | null {
@@ -82,6 +85,7 @@ export async function refreshAgentRoles(environmentId: EnvironmentId): Promise<v
     roles?: Readonly<Record<string, AgentRole>>;
     soul?: Readonly<Record<string, string>>;
     soulStatus?: Readonly<Record<string, SoulStatus>>;
+    unmappedSouls?: ReadonlyArray<string>;
   };
   try {
     body = (await requestEnvironmentRoute(environmentId, ROUTE)) as typeof body;
@@ -104,6 +108,9 @@ export async function refreshAgentRoles(environmentId: EnvironmentId): Promise<v
         [keyOf(threadId), { slug, status: body.soulStatus?.[threadId] ?? null }] as const,
     ),
   );
+  useAgentRolesStore.setState((state) => ({
+    unmappedSouls: { ...state.unmappedSouls, [environmentId]: body.unmappedSouls ?? [] },
+  }));
 }
 
 export function useAgentSoul(threadKey: string | null): AgentSoulMirror | null {
