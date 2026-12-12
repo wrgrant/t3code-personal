@@ -891,7 +891,8 @@ front of him. Quiet is the default; `--show` opts out.
   refuses to activate the app, even through `app.focus({ steal: true })` or a second-instance
   hand-over), turns `show` into `showInactive`, makes `focus`, `moveTop`, `app.focus` and
   `app.dock.show` no-ops, and keeps every window transparent and click-through. Windows still paint,
-  so CDP screenshots and `capturePage` work. `remote-env-check.mjs` and `signed-app-check.mjs` set
+  so CDP screenshots and `capturePage` work. A dev launch skips its detached DevTools window
+  (`DesktopWindow.ts` checks `quietCheckActive`). `remote-env-check.mjs` and `signed-app-check.mjs` set
   the variable unless given `--show`, and run under `scripts/personal/focus-guard.mjs`, which
   samples the frontmost app with `lsappinfo` every 200 ms and fails the check if it ever belongs
   to the check's process tree (by pid: the app under test and William's window are both named
@@ -900,7 +901,7 @@ front of him. Quiet is the default; `--show` opts out.
   reveal path exists; patching Electron's window prototype there covers every reveal and focus call
   site without touching them.
 
-Files: `apps/desktop/src/personal/quietCheck.ts`, `apps/desktop/scripts/personal/focus-guard.mjs`, `apps/desktop/src/main.ts`
+Files: `apps/desktop/src/personal/quietCheck.ts`, `apps/desktop/scripts/personal/focus-guard.mjs`, `apps/desktop/src/main.ts`, `apps/desktop/src/window/DesktopWindow.ts`
 
 ### `maintenance`
 

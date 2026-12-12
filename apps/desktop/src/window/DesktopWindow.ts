@@ -48,6 +48,7 @@ import * as DesktopClientSettings from "../settings/DesktopClientSettings.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import { m } from "../i18n/messages.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
+import { quietCheckActive } from "../personal/quietCheck.ts";
 import { makeAltMenuTap } from "./AltMenuTap.ts";
 import { makeQuitShortcutHandler } from "./QuitHold.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
@@ -1179,7 +1180,7 @@ export const make = Effect.gen(function* () {
       },
     );
     loadApplication();
-    if (environment.isDevelopment) {
+    if (environment.isDevelopment && !quietCheckActive) {
       window.webContents.openDevTools({ mode: "detach" });
     }
 

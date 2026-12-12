@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { installQuietCheck } from "./quietCheck.ts";
+import { installQuietCheck, isQuietCheck } from "./quietCheck.ts";
 
 class FakeWindow {
   calls: Array<string> = [];
@@ -100,5 +100,11 @@ describe("quiet check mode", () => {
     assert.notInclude(window.calls, "moveTop");
     assert.include(window.calls, "showInactive");
     assert.include(window.calls, "ignoreMouse:true");
+  });
+
+  it("reports a quiet check only for T3_PERSONAL_QUIET_CHECK=1, so dev DevTools stay closed", () => {
+    assert.isTrue(isQuietCheck({ T3_PERSONAL_QUIET_CHECK: "1" }));
+    assert.isFalse(isQuietCheck({}));
+    assert.isFalse(isQuietCheck({ T3_PERSONAL_QUIET_CHECK: "0" }));
   });
 });

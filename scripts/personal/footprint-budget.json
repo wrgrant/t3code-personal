@@ -70,6 +70,11 @@
       "feature": "quietChecks",
       "why": "main.ts is the desktop's entry, so its first import installs check mode before any window, reveal or focus path exists, without touching each call site."
     },
+    "apps/desktop/src/window/DesktopWindow.ts": {
+      "lines": 3,
+      "feature": "quietChecks",
+      "why": "DesktopWindow.ts opens the dev-only detached DevTools right after creating the main window, and only that call site can skip it during a quiet check."
+    },
     "apps/desktop/src/app/DesktopApp.ts": {
       "lines": 6,
       "feature": "personalApp",

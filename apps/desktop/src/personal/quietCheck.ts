@@ -25,8 +25,11 @@ export interface QuietCheckHost {
   readonly windowPrototype: QuietWindow;
 }
 
+export const isQuietCheck = (env: Readonly<Record<string, string | undefined>>): boolean =>
+  env.T3_PERSONAL_QUIET_CHECK === "1";
+
 export function installQuietCheck(host: QuietCheckHost): boolean {
-  if (host.env.T3_PERSONAL_QUIET_CHECK !== "1") return false;
+  if (!isQuietCheck(host.env)) return false;
   const { app, windowPrototype: prototype } = host;
   const setOpacity = prototype.setOpacity;
   // Transparent and click-through, so a window can be shown (and so paint) unseen.
@@ -62,7 +65,9 @@ export function installQuietCheck(host: QuietCheckHost): boolean {
 
 // oxlint-disable-next-line t3code/no-global-process-runtime -- runs at import, before any window or Effect runtime exists.
 const { env, platform } = process;
-if (env.T3_PERSONAL_QUIET_CHECK === "1") {
+/** True in a quiet check, so dev-only windows such as the detached DevTools stay closed. */
+export const quietCheckActive = isQuietCheck(env);
+if (quietCheckActive) {
   installQuietCheck({
     env,
     platform,
