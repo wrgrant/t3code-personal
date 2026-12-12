@@ -216,7 +216,7 @@
       "why": "The relay decides what each phone push says; one call publishes a finished thread as the clear state."
     },
     "apps/server/src/server.ts": {
-      "lines": 21,
+      "lines": 23,
       "feature": [
         "workItems",
         "settleWhenDone",
@@ -225,7 +225,8 @@
         "threadTools",
         "agentsShelf",
         "restartSafety",
-        "memoryRecall"
+        "memoryRecall",
+        "voiceCall"
       ],
       "why": "server.ts composes every route and core layer, so each fork server feature adds its Layer here with one line, and the restart drain taps the served routes' scope."
     },

@@ -746,6 +746,36 @@ mid-thread with the `vault_search` tool, and find other threads' open items with
 
 Files: `apps/server/src/personal/memoryRecall/`, `apps/server/src/personal/workItems/`, `apps/web/src/personal/memoryRecall/`, `apps/web/src/personal/settings/`, `apps/server/src/server.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/mcp/McpToolExposure.ts`, `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts`, `packages/provider-core/src/server/mcpSession.ts`, `apps/web/src/components/chat/TimelineUserMessageRow.tsx`
 
+### `voiceCall`
+
+Talk to a thread. A call hands what William says to the thread's own agent as a normal message,
+so it works with every provider, and speaks back short summaries: the agent's reply, "still
+working" every 90 s, an approval or question read out with its options, a failed or stopped run.
+"Stop" or "cancel that" interrupts a working agent; "yes" or "no" answers a pending approval; an
+option's number or label answers a question. Anything unclear is asked again, never guessed.
+
+- **Voice layer:** OpenAI GPT-Live (`gpt-live-1.1`) in client-delegation mode. The renderer holds
+  the WebRTC audio; the server creates the session with the OpenAI speech key already in its
+  settings secret store (Settings › Speech) and returns only the SDP answer, then attaches a
+  control socket (`engine.ts`). GPT-Live's delegation event carries no words, so the broker builds
+  each request from the input transcript up to the delegation's offset, waiting up to 0.9 s for
+  the last words (`callSession.ts`). Replayed events are deduplicated by `event_id`, and every
+  command id derives from the delegation id, so a replay never sends twice.
+- **Engines:** `VoiceEngine` (`engine.ts`) is the seam for the `gpt-realtime-2.1-mini` fallback:
+  a tool-calling engine sets `text` on its delegation event and the broker skips the transcript
+  step.
+- **Cost guard:** one call at a time; three minutes with no speech either way and no agent at work
+  hangs up; 30 minutes is the ceiling. The call bar shows the running minutes. Each ended call's
+  transcript and reason are kept in `<stateDir>/personal/voice-calls/<callId>.json`.
+- **Hooks:** server: `apps/server/src/personal/voice/VoiceCall.ts` adds one Layer in `server.ts`
+  and serves `/api/personal/voice/call` (POST start, GET state) and `/api/personal/voice/hangup`;
+  it subscribes to `streamDomainEvents` and sends `message.dispatch`, `run.interrupt` and
+  `runtime-request.respond`, the commands the composer and approval cards send.
+- **Why there:** the server holds the key and sees every thread event, so the renderer never sees
+  the key and the relay keeps working whichever window is open.
+
+Files: `apps/server/src/personal/voice/`, `apps/server/src/server.ts`
+
 ### `personalSettings`
 
 Settings › Personal holds the fork's own settings: Default tools (each server's default, its

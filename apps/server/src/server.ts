@@ -225,6 +225,7 @@ import * as WorkItemsHttp from "./personal/workItems/http.ts";
 import * as UpdateSwapHttp from "./personal/updateSwap/http.ts";
 import * as PersonalShutdownDrain from "./personal/shutdownDrain.ts";
 import * as PersonalRestartNotice from "./personal/restartNotice.ts";
+import * as PersonalVoiceCall from "./personal/voice/VoiceCall.ts";
 import * as CloudLink from "./cloud/CloudLink.ts";
 import * as HostEnrollment from "./cloud/HostEnrollment.ts";
 import * as ConnectReachability from "./cloud/ConnectReachability.ts";
@@ -979,6 +980,7 @@ const layerMakeRoutes = Layer.mergeAll(
     PersonalWatch.layer,
     PersonalAgentRoles.layer,
     PersonalMemoryRecall.layer,
+    PersonalVoiceCall.layer,
     ThreadToolsHttp.layer,
     LinkThreadHttp.layer,
     WorkItemsHttp.layer,
