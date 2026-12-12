@@ -13,6 +13,7 @@ import { TestClock } from "effect/testing";
 
 import { liveThreadShell } from "../../mcp/McpToolAccess.testkit.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
+import { workerStateOf } from "./eventRules.ts";
 import * as WorkItemHooks from "./orchestratorHooks.ts";
 import * as Rules from "./rules.ts";
 import * as WorkItems from "./WorkItems.ts";
@@ -490,6 +491,150 @@ describe("WorkItems", () => {
         }),
       ),
     );
+
+    describe("a worker run that completes", () => {
+      // The worker thread's records as the read model holds them after `run-N` completed.
+      const records = (
+        options: {
+          readonly runs?: ReadonlyArray<readonly [string, string]>;
+          readonly subagentRun?: string;
+          readonly backgroundRun?: string;
+          readonly delegatedBy?: string;
+        } = {},
+      ) =>
+        workerStateOf({
+          thread: {
+            lineage: {
+              parentThreadId: options.delegatedBy ?? null,
+              relationshipToParent: options.delegatedBy === undefined ? null : "subagent",
+              rootThreadId: options.delegatedBy ?? "worker",
+            },
+          },
+          runs: (options.runs ?? [["run-1", "completed"]]).map(([id, status], index) => ({
+            id,
+            status,
+            ordinal: index + 1,
+          })),
+          subagents:
+            options.subagentRun === undefined
+              ? []
+              : [{ runId: options.subagentRun, status: "running", completionDelivery: null }],
+          providerThreads:
+            options.backgroundRun === undefined
+              ? []
+              : [
+                  {
+                    pendingBackgroundTasks: [
+                      { runId: options.backgroundRun, kind: "subagent", awaited: true },
+                    ],
+                  },
+                ],
+        } as unknown as Parameters<typeof workerStateOf>[0]);
+      const reading = (state: ReturnType<typeof workerStateOf>) => () => Effect.succeed(state);
+
+      it.effect("stays quiet while the worker waits for a subagent or background work", () =>
+        withStore((store, sent) =>
+          Effect.gen(function* () {
+            yield* addWorked;
+            yield* WorkItems.applyEvent(
+              workerRun("run-1"),
+              reading(records({ subagentRun: "run-1" })),
+            );
+            yield* WorkItems.applyEvent(
+              workerRun("run-1"),
+              reading(records({ backgroundRun: "run-1" })),
+            );
+            yield* WorkItems.applyEvent(
+              workerRun("run-1"),
+              reading(
+                records({
+                  runs: [
+                    ["run-1", "completed"],
+                    ["run-2", "queued"],
+                  ],
+                }),
+              ),
+            );
+            yield* WorkItems.runDueWakes;
+            assert.lengthOf(sent, 0);
+            assert.strictEqual(store.list("david")[0]!.note, null);
+          }),
+        ),
+      );
+
+      it.effect("wakes the owner once when the worker's last run leaves nothing pending", () =>
+        withStore((store, sent) =>
+          Effect.gen(function* () {
+            yield* addWorked;
+            const waiting = records({
+              runs: [["run-1", "completed"]],
+              subagentRun: "run-1",
+            });
+            yield* WorkItems.applyEvent(workerRun("run-1"), reading(waiting));
+            const done = records({
+              runs: [
+                ["run-1", "completed"],
+                ["run-2", "completed"],
+              ],
+            });
+            yield* WorkItems.applyEvent(workerRun("run-2"), reading(done));
+            // The same completion again, as the stream can repeat a run's update.
+            yield* WorkItems.applyEvent(workerRun("run-2"), reading(done));
+            yield* WorkItems.runDueWakes;
+            assert.lengthOf(sent, 1);
+            assert.strictEqual(sent[0]!.summary, "Worker finished W1 Ship the login fix");
+            assert.strictEqual(store.list("david")[0]!.note!.match(/worker finished/gu)?.length, 1);
+          }),
+        ),
+      );
+
+      it.effect("leaves a worker the owner delegated to its task completion", () =>
+        withStore((store, sent) =>
+          Effect.gen(function* () {
+            yield* addWorked;
+            yield* WorkItems.applyEvent(
+              workerRun("run-1"),
+              reading(records({ delegatedBy: "david" })),
+            );
+            yield* WorkItems.runDueWakes;
+            assert.lengthOf(sent, 0);
+            assert.strictEqual(store.list("david")[0]!.note, null);
+            // A worker another thread delegated still wakes this item's owner.
+            yield* WorkItems.applyEvent(
+              workerRun("run-2"),
+              reading(records({ delegatedBy: "someone-else" })),
+            );
+            yield* WorkItems.runDueWakes;
+            assert.lengthOf(sent, 1);
+          }),
+        ),
+      );
+
+      it.effect("wakes the owner at once when a run fails or is interrupted, even mid-work", () =>
+        withStore((_store, sent, held) =>
+          Effect.gen(function* () {
+            yield* addWorked;
+            held.add("david");
+            const busy = reading(records({ subagentRun: "run-1", delegatedBy: "david" }));
+            let reads = 0;
+            const counted = () => {
+              reads += 1;
+              return busy();
+            };
+            yield* WorkItems.applyEvent(workerRun("run-1", "failed"), counted);
+            yield* WorkItems.applyEvent(workerRun("run-2", "interrupted"), counted);
+            yield* WorkItems.applyEvent(workerRun("run-2", "interrupted"), counted);
+            held.delete("david");
+            yield* WorkItems.runDueWakes;
+            assert.strictEqual(reads, 0);
+            assert.lengthOf(sent, 1);
+            assert.include(sent[0]!.text, "- Worker failed W1 Ship the login fix");
+            assert.include(sent[0]!.text, "- Worker interrupted W1 Ship the login fix");
+            assert.strictEqual(sent[0]!.summary, "2 work item updates");
+          }),
+        ),
+      );
+    });
 
     it.effect("ignores events it does not follow", () =>
       withStore((store, sent) =>
