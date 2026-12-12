@@ -1,5 +1,12 @@
 // oxlint-disable effecttsgo/global-date -- plain functions over the store, like rules.ts.
-import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts";
+
+import { delegatedTaskAwaitsWork } from "../../orchestration-v2/RestartBackgroundNote.ts";
+import { isActiveRun } from "../../orchestration-v2/ThreadManagementService.ts";
 import type { WorkItemWakeReason } from "./schemas.ts";
 
 import { isOpenStatus, type WorkItem, type WorkItemStore } from "./WorkItemStore.ts";
@@ -81,9 +88,51 @@ const wakeOwner = (
 
 export type WorkerOutcome = "finished" | "failed" | "interrupted";
 
+/** What a worker thread still owes when one of its runs completes. */
+export interface WorkerState {
+  /** The thread whose `delegate_task` started this worker; its completion message wakes that thread. */
+  readonly delegatedBy: string | null;
+  /** A run is still active or queued, or a subagent or background task it waits on is unfinished. */
+  readonly awaitsWork: boolean;
+}
+
+/** A worker with nothing left to do and no delegating thread: the rules before T3 knew more. */
+export const SETTLED_WORKER: WorkerState = { delegatedBy: null, awaitsWork: false };
+
 /**
- * A run of `workerThreadId` ended. Each item in `worker on it` that links that thread as its
- * worker gets a note, and its owner wakes to verify. Returns the items it changed.
+ * Reads a worker thread's records the way `task_status` reads a delegated task's `workState`:
+ * a turn that ended while a subagent or awaited background work is still out is
+ * `waiting_for_children`, not finished.
+ */
+export const workerStateOf = (
+  records: Pick<OrchestrationV2ThreadProjection, "runs" | "subagents" | "providerThreads"> & {
+    readonly thread: Pick<OrchestrationV2AppThread, "lineage" | "delegatedFrom">;
+  },
+): WorkerState => ({
+  delegatedBy:
+    records.thread.lineage.relationshipToParent === "subagent"
+      ? records.thread.lineage.parentThreadId
+      : (records.thread.delegatedFrom?.threadId ?? null),
+  awaitsWork:
+    records.runs.some((run) => isActiveRun(run) || run.status === "queued") ||
+    delegatedTaskAwaitsWork(records.runs, records),
+});
+
+/** Whether an open item waits on this thread's runs, so a run of it is worth reading. */
+export const followsWorker = (store: WorkItemStore, workerThreadId: string): boolean =>
+  store
+    .listAll()
+    .some(
+      (item) =>
+        item.links.workerThreadId === workerThreadId &&
+        item.status === "worker on it" &&
+        item.ownerThreadId !== workerThreadId,
+    );
+
+/**
+ * A run of `workerThreadId` ended: each `worker on it` item linking it gets a note and wakes its
+ * owner. A completed run counts only once the worker awaits nothing, and never for a worker the
+ * owner delegated, whose task completion already wakes the owner. Returns the items it changed.
  */
 export const workerRunEnded = (
   store: WorkItemStore,
@@ -93,6 +142,7 @@ export const workerRunEnded = (
     readonly outcome: WorkerOutcome;
   },
   now: number,
+  worker: WorkerState = SETTLED_WORKER,
 ): WorkItem[] =>
   store.transaction(() => {
     const changed: WorkItem[] = [];
@@ -102,6 +152,11 @@ export const workerRunEnded = (
       // A thread that works its own item would wake itself after every turn.
       if (item.ownerThreadId === input.workerThreadId) continue;
       if (store.signal(item.id, "worker-run") === input.runId) continue;
+      if (
+        input.outcome === "finished" &&
+        (worker.awaitsWork || worker.delegatedBy === item.ownerThreadId)
+      )
+        continue;
       store.setSignal(item.id, "worker-run", input.runId);
       const event: ItemEvent = `worker_${input.outcome}`;
       const label = `${EVENT_LABEL[event].toLowerCase()} ${clockTime(now)}`;
@@ -225,7 +280,12 @@ export const itemSignalOf = (event: OrchestrationV2DomainEvent): ItemSignal | un
 };
 
 /** Applies one signal to the items it touches. */
-export const applyItemSignal = (store: WorkItemStore, signal: ItemSignal, now: number) =>
+export const applyItemSignal = (
+  store: WorkItemStore,
+  signal: ItemSignal,
+  now: number,
+  worker?: WorkerState,
+) =>
   signal.kind === "worker"
-    ? workerRunEnded(store, signal, now)
+    ? workerRunEnded(store, signal, now, worker)
     : pullRequestUpdated(store, signal.pr, now);

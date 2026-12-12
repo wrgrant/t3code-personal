@@ -21,7 +21,14 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../../config.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { forkParked } from "../../serverActivation.ts";
-import { applyItemSignal, eventReason, itemEventOf, itemSignalOf } from "./eventRules.ts";
+import {
+  applyItemSignal,
+  eventReason,
+  followsWorker,
+  itemEventOf,
+  itemSignalOf,
+  type WorkerState,
+} from "./eventRules.ts";
 import { formatTurnBlock, formatWakeDigest, formatWakeLine } from "./format.ts";
 import * as NextWake from "./nextWake.ts";
 import * as ItemMatch from "./itemMatch.ts";
@@ -449,15 +456,24 @@ export const runDueWakes = Effect.gen(function* () {
 
 /**
  * Notes the items an outside event touches and queues their owners' wakes; the next wake check
- * sends them. A no-op before the store opens.
+ * sends them. A no-op before the store opens. A completed run of a followed worker reads the
+ * worker's state with `readWorker` first; without it the worker counts as settled.
  */
 export const applyEvent = Effect.fn("WorkItems.applyEvent")(function* (
   event: OrchestrationV2DomainEvent,
+  readWorker?: (threadId: string) => Effect.Effect<WorkerState>,
 ) {
   const store = current;
   const signal = itemSignalOf(event);
   if (store === undefined || signal === undefined) return [];
-  return applyItemSignal(store, signal, yield* Clock.currentTimeMillis);
+  const worker =
+    readWorker !== undefined &&
+    signal.kind === "worker" &&
+    signal.outcome === "finished" &&
+    followsWorker(store, signal.workerThreadId)
+      ? yield* readWorker(signal.workerThreadId)
+      : undefined;
+  return applyItemSignal(store, signal, yield* Clock.currentTimeMillis, worker);
 });
 
 /** The open item a card asks about, now waiting on William (`Rules.askOnItem`). */

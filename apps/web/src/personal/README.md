@@ -1013,9 +1013,14 @@ thread, a `done` wakes the thread that requested it, and `wakeAt` wakes the owne
 time. The outbox survives restarts. Wakes accumulate while a thread is busy. When it becomes
 available, one digest gives it the current assignments, deadlines and requester completions.
 
-Items also follow events. When a run of an item's `workerThreadId` thread completes, fails or is
-interrupted, an item in `worker on it` gets a note line ("worker finished 14:02") and its owner
-wakes to verify and close it. When T3 syncs the pull request an item's `prUrl` names (its own
+Items also follow events. When a run of an item's `workerThreadId` thread fails or is
+interrupted, an item in `worker on it` gets a note line ("worker failed 14:02") and its owner
+wakes at once. A completed run counts as "worker finished" only once the worker owes nothing more:
+no active or queued run, and no subagent or awaited background task still out, read from the
+thread's records with the same `delegatedTaskAwaitsWork` that gives `task_status` its
+`waiting_for_children` (`workerStateOf`). A worker the owner started with `delegate_task` never
+sends "worker finished": its task completion message already wakes the owner, with the final
+report. When T3 syncs the pull request an item's `prUrl` names (its own
 pull request watch or projection sync; nothing polls the host for this), a merge notes the item and
 wakes the owner to close it, and checks that start failing set the item to `blocked`, note it and
 wake the owner. An event that changes nothing wakes no one: a run already seen, a thread working
