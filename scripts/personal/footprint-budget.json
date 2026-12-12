@@ -15,6 +15,36 @@
       "feature": "maintenance",
       "why": "Upstream's trademark policy requires a public fork to say plainly that it is unofficial, and the README is the first thing a visitor reads."
     },
+    "apps/desktop/src/app/DesktopEnvironment.ts": {
+      "lines": 9,
+      "feature": "workbenchBrand",
+      "why": "The desktop branding every surface reads (window title, About panel, the web UI's app name) is made here, so the fork's own name goes through one call on it (upstream's trademark policy)."
+    },
+    "apps/web/src/components/T3Wordmark.tsx": {
+      "lines": 8,
+      "feature": "workbenchBrand",
+      "why": "The one component that draws upstream's mark; a fork may not show it, so it draws the fork's workbench glyph instead."
+    },
+    "apps/web/src/components/ui/standalone-page.tsx": {
+      "lines": 6,
+      "feature": "workbenchBrand",
+      "why": "The standalone pages' header spells out the product name inline, so the fork's name replaces upstream's there (trademark policy)."
+    },
+    "apps/web/src/components/settings/SettingsPanels.tsx": {
+      "lines": 2,
+      "feature": "workbenchBrand",
+      "why": "Settings › About is inline JSX with no slot; one row shows the unofficial-fork attribution the trademark policy requires."
+    },
+    "apps/mobile/app.config.ts": {
+      "lines": 4,
+      "feature": "workbenchBrand",
+      "why": "Expo reads the home-screen name, icon and permission prompts only from here, so the phone's variant and Info.plist pass through the fork's Workbench override."
+    },
+    "apps/mobile/src/features/settings/SettingsAboutRouteScreen.tsx": {
+      "lines": 2,
+      "feature": "workbenchBrand",
+      "why": "The phone's About screen is inline JSX with no slot; one element shows the unofficial-fork attribution the trademark policy requires."
+    },
     "apps/web/src/components/settings/SettingsScopeSentence.tsx": {
       "lines": 1,
       "feature": "personalSettings",
@@ -280,9 +310,9 @@
       "why": "Pending questions are derived here for upstream's blocking question panel, so one call leaves decision cards out of it."
     },
     "apps/web/src/components/sidebar/SidebarChrome.tsx": {
-      "lines": 7,
-      "feature": ["sidebar", "workPage"],
-      "why": "QUIET_SIDEBAR guards tighten the header spacing where it is styled, and the utility row's items (Settings, Pull requests, Issues, Usage) are inline JSX with no slot, so the Work entry renders there through the row's own item component."
+      "lines": 13,
+      "feature": ["sidebar", "workPage", "workbenchBrand"],
+      "why": "QUIET_SIDEBAR guards tighten the header spacing where it is styled, and the utility row's items (Settings, Pull requests, Issues, Usage) are inline JSX with no slot, so the Work entry renders there through the row's own item component. The header's brand mark is inline text, so the fork's name replaces upstream's there (trademark policy)."
     },
     "apps/web/src/components/sidebar/SidebarListMarkers.tsx": {
       "lines": 28,
@@ -330,9 +360,9 @@
       "why": "McpProviderSessionTools is the one value the server hands each adapter, so the optional nativeBlocks field carries the per-thread blocks to it; CODEX_DIRECT_ONLY_T3_TOOLS is the one list that puts a T3 tool on Codex's direct registration, which is how thread_tools (and its off line) and vault_search reach a Codex model that defers MCP tools."
     },
     "packages/shared/package.json": {
-      "lines": 12,
-      "feature": ["messageSearch", "mobileAgents", "mobileDecisionCard"],
-      "why": "Exports the shared personal modules so web, server and phone import one ranking, one agent-row model and one decision-card rule."
+      "lines": 16,
+      "feature": ["messageSearch", "mobileAgents", "mobileDecisionCard", "workbenchBrand"],
+      "why": "Exports the shared personal modules so web, server and phone import one ranking, one agent-row model, one decision-card rule and one Workbench name and attribution."
     },
     "apps/mobile/src/state/use-selected-thread-requests.ts": {
       "lines": 5,

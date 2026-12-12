@@ -344,6 +344,10 @@
       "types": "./src/personal/decisionCards.ts",
       "import": "./src/personal/decisionCards.ts"
     },
+    "./personal/workbenchBrand": {
+      "types": "./src/personal/workbenchBrand.ts",
+      "import": "./src/personal/workbenchBrand.ts"
+    },
     "./threadPullRequests": {
       "types": "./src/threadPullRequests.ts",
       "import": "./src/threadPullRequests.ts"
