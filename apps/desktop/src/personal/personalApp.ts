@@ -20,6 +20,8 @@ export interface PersonalAppEnv {
   readonly T3_PERSONAL_SERVER_PLIST?: string | undefined;
   /** The desktop bootstrap secret the server tool shares with the job (0600). Set: attach. */
   readonly T3_PERSONAL_SERVER_SECRET_FILE?: string | undefined;
+  /** The app's own name ("Workbench"), shown wherever upstream shows "T3 Code". */
+  readonly T3_PERSONAL_APP_NAME?: string | undefined;
 }
 
 const trimmed = (value: string | undefined) => {
@@ -29,6 +31,19 @@ const trimmed = (value: string | undefined) => {
 
 export function personalUserDataDir(env: PersonalAppEnv): string | undefined {
   return trimmed(env.T3_PERSONAL_USER_DATA_DIR);
+}
+
+/**
+ * The fork ships under its own name (upstream's TRADEMARK.md): with T3_PERSONAL_APP_NAME set, the
+ * window title, the About panel and the web UI's app name all read it. The stage label stays, since
+ * code branches on it; Electron's safeStorage keychain item is named after package.json, not this.
+ */
+export function personalAppBranding<B extends { baseName: string; displayName: string }>(
+  env: PersonalAppEnv,
+  upstream: B,
+): B {
+  const name = trimmed(env.T3_PERSONAL_APP_NAME);
+  return name ? { ...upstream, baseName: name, displayName: name } : upstream;
 }
 
 export interface ServerJobHost {

@@ -1,6 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { ensurePersonalServer, personalUserDataDir, type ServerJobHost } from "./personalApp.ts";
+import {
+  ensurePersonalServer,
+  personalAppBranding,
+  personalUserDataDir,
+  type ServerJobHost,
+} from "./personalApp.ts";
 
 // personal personalApp: the signed T3 Personal app brings up the fork server's launchd job on a
 // cold Dock click, and keeps its Chromium profile apart from Nightly's.
@@ -94,5 +99,22 @@ describe("personal app user data", () => {
   it("falls back to upstream's profile when unset or blank", () => {
     assert.isUndefined(personalUserDataDir({}));
     assert.isUndefined(personalUserDataDir({ T3_PERSONAL_USER_DATA_DIR: "  " }));
+  });
+});
+
+describe("personalAppBranding", () => {
+  const upstream = { baseName: "T3 Code", stageLabel: "Beta", displayName: "T3 Code (Beta)" };
+
+  it("names the app after T3_PERSONAL_APP_NAME and keeps the stage label", () => {
+    assert.deepStrictEqual(personalAppBranding({ T3_PERSONAL_APP_NAME: " Workbench " }, upstream), {
+      baseName: "Workbench",
+      stageLabel: "Beta",
+      displayName: "Workbench",
+    });
+  });
+
+  it("keeps upstream's branding when unset or blank", () => {
+    assert.strictEqual(personalAppBranding({}, upstream), upstream);
+    assert.strictEqual(personalAppBranding({ T3_PERSONAL_APP_NAME: " " }, upstream), upstream);
   });
 });

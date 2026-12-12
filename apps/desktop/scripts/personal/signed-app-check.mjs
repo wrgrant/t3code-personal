@@ -1,5 +1,5 @@
-// Personal fork: checks a built "T3 Personal.app" in isolation (README: personalApp, quietChecks).
-//   signed-app-check.mjs --app "<path>/T3 Personal.app" --out <dir> [--require-full-disk-access] [--show]
+// Personal fork: checks a built "Workbench.app" in isolation (README: personalApp, quietChecks).
+//   signed-app-check.mjs --app "<path>/Workbench.app" --out <dir> [--require-full-disk-access] [--show]
 // Never `open` the bundle: LaunchServices would apply its real LSEnvironment and activate it.
 // Quiet unless `--show`: no window comes to the front, and focus-guard.mjs fails the check if one does.
 import * as NodeChildProcess from "node:child_process";
@@ -31,7 +31,7 @@ const argValue = (flag) => {
   return index === -1 ? undefined : args[index + 1];
 };
 const app = argValue("--app") && NodePath.resolve(argValue("--app"));
-if (!app) throw new Error("--app <path to T3 Personal.app> is required");
+if (!app) throw new Error("--app <path to Workbench.app> is required");
 const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-signed-app-"));
 const outDir = NodePath.resolve(argValue("--out") ?? dir);
 NodeFS.mkdirSync(outDir, { recursive: true });

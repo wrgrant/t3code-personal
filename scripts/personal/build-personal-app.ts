@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// Personal fork: builds the signed "T3 Personal.app" (README: personalApp). Upstream's packager makes
-// an unsigned mac bundle; this adds the launch environment and signs it with hardened runtime.
+// Personal fork: builds the signed "Workbench.app" (README: personalApp, workbenchBrand). Upstream's
+// packager makes an unsigned mac bundle; this adds the launch environment, the fork's own name and
+// icon, and signs it with hardened runtime.
 //   node scripts/personal/build-personal-app.ts --out-dir <dir> [--env KEY=VALUE ...]
-//     [--bundle-id local.t3-personal.app] [--name "T3 Personal"] [--identity "<codesign identity>"]
+//     [--bundle-id local.t3-personal.app] [--name "Workbench"] [--identity "<codesign identity>"]
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- a bare-node build script run by the server tool, outside T3.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -12,11 +13,17 @@ import * as NodeURL from "node:url";
 
 import Plist from "plist";
 
+import {
+  WORKBENCH_ATTRIBUTION,
+  WORKBENCH_NAME,
+} from "../../packages/shared/src/personal/workbenchBrand.ts";
+
 const repoRoot = NodePath.resolve(
   NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)),
   "../..",
 );
 const entitlements = NodePath.join(repoRoot, "scripts/personal/t3-personal.entitlements.plist");
+const workbenchIcon = NodePath.join(repoRoot, "assets/personal/workbench/icon.icns");
 
 export interface PersonalAppOptions {
   readonly outDir: string;
@@ -30,7 +37,7 @@ export function parseArgs(argv: readonly string[]): PersonalAppOptions {
   const env: Record<string, string> = {};
   let outDir: string | undefined;
   let bundleId = "local.t3-personal.app";
-  let name = "T3 Personal";
+  let name = WORKBENCH_NAME;
   let identity: string | undefined;
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
@@ -51,16 +58,22 @@ export function parseArgs(argv: readonly string[]): PersonalAppOptions {
   return { outDir, bundleId, name, identity, env };
 }
 
-/** The bundle's Info.plist with the personal launch environment; everything electron-builder set stays. */
+/**
+ * The bundle's Info.plist with the personal launch environment, the app's own name (the window and
+ * web UI read T3_PERSONAL_APP_NAME) and the attribution in the About panel; everything
+ * electron-builder set stays.
+ */
 export function personalInfoPlist(
   info: Record<string, unknown>,
-  options: Pick<PersonalAppOptions, "env">,
+  options: Pick<PersonalAppOptions, "env" | "name">,
   commit: string,
 ): Record<string, unknown> {
   const inherited = (info.LSEnvironment ?? {}) as Record<string, string>;
   return {
     ...info,
-    LSEnvironment: { ...inherited, ...options.env },
+    CFBundleDisplayName: options.name,
+    NSHumanReadableCopyright: WORKBENCH_ATTRIBUTION,
+    LSEnvironment: { ...inherited, T3_PERSONAL_APP_NAME: options.name, ...options.env },
     T3PersonalCommit: commit,
   };
 }
@@ -144,6 +157,10 @@ export async function buildPersonalApp(options: PersonalAppOptions): Promise<str
   if (!NodeFS.existsSync(app)) {
     throw new Error(`no ${options.name}.app in ${built}: ${NodeFS.readdirSync(built).join(", ")}`);
   }
+  // The fork's own icon (scripts/personal/workbench-icon.ts) in place of upstream's.
+  const iconFile = NodePath.join(app, "Contents/Resources/icon.icns");
+  if (!NodeFS.existsSync(iconFile)) throw new Error(`no icon.icns in ${app}`);
+  NodeFS.copyFileSync(workbenchIcon, iconFile);
   const infoPath = NodePath.join(app, "Contents/Info.plist");
   const info = Plist.parse(NodeFS.readFileSync(infoPath, "utf8")) as Record<string, unknown>;
   NodeFS.writeFileSync(

@@ -811,7 +811,7 @@ Files: `apps/desktop/scripts/personal/`, `apps/desktop/scripts/dev-electron.mjs`
 
 ### `personalApp`
 
-William's window is "T3 Personal.app", a signed, packaged build of this desktop app with its own
+William's window is "Workbench.app" (`workbenchBrand`), a signed, packaged build of this desktop app with its own
 bundle id (`local.t3-personal.app`) and Developer ID team, so the macOS privacy grants he gives it
 (Full Disk Access, Accessibility, Screen Recording, Microphone, Automation) survive every update.
 Its local environment is the fork server's launchd job: the app attaches to that server instead of
@@ -851,20 +851,19 @@ answering and opens the window once it is healthy.
   it runs a local environment. `DesktopBackendConfiguration.ts` makes the primary's start config and
   the secret its tokens derive from, and the server learns its secret only in `cli/config.ts`.
 - **Privacy grants reach agents:** the server tool runs the launchd job with the slot's signed app
-  binary as Node (`<slot>/.server-node` links to `.personal-app/T3 Personal.app/Contents/MacOS/T3
-  Personal`, and the plist sets `ELECTRON_RUN_AS_NODE=1`), the way upstream's packaged app runs its
+  binary as Node (`<slot>/.server-node` links to `.personal-app/Workbench.app/Contents/MacOS/Workbench`, and the plist sets `ELECTRON_RUN_AS_NODE=1`), the way upstream's packaged app runs its
   backend, on the slot's own `apps/server/dist/bin.mjs`. A launchd job is its own responsible
   process and the server never disclaims responsibility for what it spawns, so tccd charges the
-  server and every agent under it to `local.t3-personal.app`: the grants William gives T3 Personal
+  server and every agent under it to `local.t3-personal.app`: the grants William gives Workbench
   apply to agents, and a plain-node job's agents are charged to `node` instead. The slot's
   `node_modules` load under Electron's Node because the server's native modules are N-API.
 - **Builds and the swap:** the vault's `t3_personal_server.py build` runs the packager into
   `<slot>/.personal-app/` (about a minute, on top of the server build) and passes the environment;
-  its `restart` installs the app in `~/Applications/T3 Personal.app` once the new server is
-  healthy, quits and relaunches the window, and puts the previous app back if the new one doesn't
+  its `restart` installs the app in `~/Applications/Workbench.app` once the new server is
+  healthy (and removes `T3 Personal.app`, the same bundle id under its old name), quits and relaunches the window, and puts the previous app back if the new one doesn't
   stay running. Notarization is skipped: a locally built app carries no quarantine flag, so
   Gatekeeper doesn't check it, and TCC keys on the bundle id and signing team.
-- **Check:** `node apps/desktop/scripts/personal/signed-app-check.mjs --app <path>/T3\ Personal.app
+- **Check:** `node apps/desktop/scripts/personal/signed-app-check.mjs --app <path>/Workbench.app
   --out <dir>` launches the built bundle in isolation (own `HOME`, T3 home, profile, mock keychain,
   a fork server on a free port behind its own launchd job, with a shared secret). It shows the
   old setup first (no secret: local environment off, paired through the UI), then the first
@@ -881,6 +880,37 @@ answering and opens the window once it is healthy.
 
 Files: `apps/desktop/src/personal/`, `apps/desktop/src/app/DesktopApp.ts`, `apps/desktop/src/app/DesktopUserData.ts`, `apps/desktop/src/backend/DesktopBackendConfiguration.ts`, `apps/server/src/personal/attachedDesktop.ts`, `apps/server/src/cli/config.ts`, `scripts/build-desktop-artifact.ts`
 
+### `workbenchBrand`
+
+The fork's apps ship as "Workbench", with an original icon, marked as an unofficial fork, as
+upstream's `TRADEMARK.md` asks of forks and custom builds. Code identifiers (`personal/`,
+`local.t3-personal.app`, `dev.wgrant.t3personal`, `T3_PERSONAL_*`) stay as they are.
+
+- **Name and attribution:** `packages/shared/src/personal/workbenchBrand.ts` holds the name and the
+  attribution line. On desktop, `build-personal-app.ts` names the bundle (product name, so the
+  Dock, menu bar and helpers say Workbench), sets `CFBundleDisplayName`, puts the attribution in
+  `NSHumanReadableCopyright` (the About panel shows it) and adds `T3_PERSONAL_APP_NAME` to
+  `LSEnvironment`; `personalAppBranding` in `apps/desktop/src/personal/personalApp.ts` then names
+  the desktop branding in `DesktopEnvironment.ts`, which the window title and the web UI's app name
+  read. Electron's safeStorage keychain item is named after the packaged `package.json` (`t3code`),
+  not the product name, so it carries over. Settings › About shows the attribution on desktop
+  (`WorkbenchAttributionRow` in `SettingsPanels.tsx`) and phone (`SettingsAboutRouteScreen.tsx`).
+- **Mark:** `T3Wordmark.tsx` draws the workbench glyph, so the sidebar header, standalone pages and
+  the app's own tool icons show it; `SidebarChrome.tsx` and `ui/standalone-page.tsx` say
+  "Workbench" beside it.
+- **Icon:** `scripts/personal/workbench-icon.ts` draws the icon in code (option `bench` by
+  default; `--compare <dir>` renders every option) into `assets/personal/workbench/`: the macOS
+  `icon.icns` the build copies over upstream's before signing, and the iOS 1024 PNG.
+- **Phone:** with `T3CODE_WORKBENCH=1`, `app.config.ts` passes its variant and Info.plist through
+  `apps/mobile/src/personal/brand/workbenchAppConfig.ts`: home-screen name, icon and permission
+  prompts say Workbench. The TestFlight recipe sets it.
+- **Why there:** the bundle name has to be set at build time (Electron finds its helpers by it);
+  `DesktopEnvironment.ts` is where the one branding object every surface reads is made; the
+  wordmark component is the one place the mark is drawn; the About sections are inline JSX with
+  no slot; and Expo reads the app name and icon only from `app.config.ts`.
+
+Files: `packages/shared/src/personal/workbenchBrand.ts`, `packages/shared/package.json`, `scripts/personal/workbench-icon.ts`, `assets/personal/workbench/`, `apps/desktop/src/app/DesktopEnvironment.ts`, `apps/web/src/components/T3Wordmark.tsx`, `apps/web/src/components/sidebar/SidebarChrome.tsx`, `apps/web/src/components/ui/standalone-page.tsx`, `apps/web/src/components/settings/SettingsPanels.tsx`, `apps/web/src/personal/settings/WorkbenchAttributionRow.tsx`, `apps/mobile/app.config.ts`, `apps/mobile/src/features/settings/SettingsAboutRouteScreen.tsx`, `apps/mobile/src/personal/brand/`
+
 ### `quietChecks`
 
 Fork checks run while William works at this Mac, so they never take focus or show a window in
@@ -896,7 +926,7 @@ front of him. Quiet is the default; `--show` opts out.
   the variable unless given `--show`, and run under `scripts/personal/focus-guard.mjs`, which
   samples the frontmost app with `lsappinfo` every 200 ms and fails the check if it ever belongs
   to the check's process tree (by pid: the app under test and William's window are both named
-  "T3 Personal"). Browser tests already run headless (`apps/web/vite.config.ts`).
+  "Workbench"). Browser tests already run headless (`apps/web/vite.config.ts`).
 - **Why there:** `main.ts` is the desktop's entry, and the first import runs before any window or
   reveal path exists; patching Electron's window prototype there covers every reveal and focus call
   site without touching them.
@@ -1092,7 +1122,7 @@ and `T3_PERSONAL_SWAP_CANCEL_CMD`.
 
 The sync only stages a build; it never moves the live checkout. The banner's swap (`restart`)
 moves the server and William's window together: once the new server is healthy it installs the
-build's signed "T3 Personal.app" and relaunches it (`personalApp`), one quick relaunch instead of a
+build's signed "Workbench.app" and relaunches it (`personalApp`), one quick relaunch instead of a
 reload. A build of a revision from before the packager has no app, and its swap leaves the
 running window alone.
 
@@ -1110,7 +1140,7 @@ the first connected environment that answers it (`requestFirstAnswering`), this 
 first. Server side, a fork route admits its caller with `authenticateRawRouteWithScope`, which
 accepts all three.
 
-William's window, "T3 Personal.app" (`personalApp`), attaches its local environment to the live
+William's window, "Workbench.app" (`personalApp`), attaches its local environment to the live
 fork server at `127.0.0.1:3773` (a desktop bearer session, no desktop control channels). Other
 devices, and windows from builds before the attach, reach it as a saved connection paired with
 their DPoP key, where nothing comes from a "primary" environment, so a feature that passes in a dev
