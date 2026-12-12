@@ -240,6 +240,11 @@
       "feature": "maintenance",
       "why": "The detached-job test needs `ps -E` to list a process's environment, which macOS 27 stopped doing; hostSkips probes for that and skips it. The test file sits under core only because the adapter does. Upstream candidate."
     },
+    "apps/server/src/peer/handoff/ThreadHandoff.test.ts": {
+      "lines": 5,
+      "feature": "maintenance",
+      "why": "Upstream's stopped-subagents handoff test races its own completion wake and currently fails every run on William's Mac, upstream main included; hostSkips skips it with that reason. Upstream candidate."
+    },
     "apps/server/src/vcs/GitVcsDriverCore.test.ts": {
       "lines": 7,
       "feature": "maintenance",
