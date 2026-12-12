@@ -403,7 +403,7 @@ function UnattachedSoul(props: { slug: string; target: Agent | null }) {
               className="flex h-7 items-center gap-2 ps-2.5 pe-1 text-xs text-secondary-label"
             >
               <FileWarningIcon aria-hidden className="size-3 shrink-0 text-warning-foreground/80" />
-              <span className="min-w-0 grow truncate">{gt`${{ slug }} SOUL not attached`}</span>
+              <span className="min-w-0 grow truncate">{gt`${{ slug }}: no thread`}</span>
               {target === null ? null : (
                 <Button
                   size="micro"

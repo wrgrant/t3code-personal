@@ -172,7 +172,7 @@ describe("Agents shelf sections", () => {
     });
     const line = (slug: string) =>
       screen.container.querySelector(`[data-unattached-soul="${slug}"]`);
-    await expect.poll(() => line("t3-personal")?.textContent).toContain("t3-personal SOUL");
+    await expect.poll(() => line("t3-personal")?.textContent).toContain("t3-personal: no thread");
     await expect
       .element(screen.getByRole("button", { name: "Attach to T3 Personal" }))
       .toBeVisible();
