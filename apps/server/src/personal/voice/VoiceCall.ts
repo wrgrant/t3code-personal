@@ -32,7 +32,7 @@ import * as SpeechService from "../../speech/SpeechService.ts";
 
 /**
  * Voice call mode's server: the broker with real dependencies and its routes. The OpenAI key is
- * the speech key already kept in the server's settings secret store (Settings › Speech, OpenAI);
+ * the speech key already kept in the server's settings secret store (Settings › Voice, OpenAI);
  * it is read here, per call, and never sent to the renderer.
  */
 const CALL_ROUTE = "/api/personal/voice/call";
@@ -104,7 +104,9 @@ const make = Effect.gen(function* () {
       const model =
         installed.find((entry) => entry.id === LOCAL_VOICE_MODEL) ?? installed.at(0) ?? null;
       if (model === null)
-        return yield* Effect.fail({ message: "Install a local voice in Settings › Speech." });
+        return yield* Effect.fail({
+          message: "Install Kokoro under Settings › Voice › Read aloud.",
+        });
       const voice = model.voices.includes(LOCAL_VOICE) ? LOCAL_VOICE : (model.voices[0] ?? "");
       const parts = yield* synthesis
         .stream({ text, model: model.id, voice, speed: 1.1, language: "en" })
@@ -176,7 +178,7 @@ const failure = (error: VoiceCallError) => {
       return HttpServerResponse.jsonUnsafe({ error: "No such thread." }, { status: 404 });
     case "no-key":
       return HttpServerResponse.jsonUnsafe(
-        { error: "Add an OpenAI key in Settings › Speech to make calls." },
+        { error: "Add an OpenAI key in Settings › Voice to make calls." },
         { status: 412 },
       );
     case "no-engine":

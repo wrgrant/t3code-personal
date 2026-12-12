@@ -27,6 +27,14 @@ export type PendingAsk =
       readonly question: OrchestrationV2UserInputQuestion;
     };
 
+/**
+ * Shell that reads as noise aloud: operators, redirects, paths, variables, or just long. A short
+ * plain command such as "rm -rf build" is still read out; it's what William must hear.
+ */
+export function looksLikeCommand(text: string): boolean {
+  return text.length > 60 || /&&|\|\||[|;<>$]|~\/|(^|\s)\.{0,2}\/[\w.-]/.test(text);
+}
+
 /** What the relay keeps between events for one call. */
 export interface RelayState {
   readonly pending: PendingAsk | null;
@@ -109,10 +117,11 @@ export function relayEvent(state: RelayState, event: OrchestrationV2DomainEvent)
         return { state, speak: null };
       if (item.type === "approval_request") {
         if (state.pending?.requestId === item.requestId) return { state, speak: null };
-        const prompt = spokenSummary(item.prompt ?? item.reason ?? item.requestKind, 300).replace(
-          /[.!?]+$/,
-          "",
-        );
+        const raw = item.prompt ?? item.reason ?? item.requestKind;
+        // A shell command read aloud is noise; the card in the thread shows it.
+        const prompt = looksLikeCommand(raw)
+          ? "a shell command"
+          : spokenSummary(raw, 300).replace(/[.!?]+$/, "");
         return {
           state: { ...state, pending: { kind: "approval", requestId: item.requestId, prompt } },
           speak: `The agent needs approval: ${prompt}. Approve or deny?`,

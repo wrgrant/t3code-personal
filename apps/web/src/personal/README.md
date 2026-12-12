@@ -774,7 +774,7 @@ option's number or label answers a question. Anything unclear is asked again, ne
     `/local/audio`; the renderer plays it and stops the moment William talks over it (barge-in).
     Speech must be louder while the voice plays, and an utterance made mostly of the voice's own
     recent words is dropped as echo (`localEngine.ts`).
-  - **OpenAI API key** (fallback, needs the OpenAI speech key in Settings › Speech): GPT-Live
+  - **OpenAI API key** (fallback, needs the OpenAI speech key in Settings › Voice): GPT-Live
     (`gpt-live-1.1`) in client-delegation mode (`engine.ts`). Its delegation event carries no
     words, so the broker builds each request from the input transcript up to the delegation's
     offset, waiting up to 0.9 s for the last words (`callSession.ts`). Replayed events are

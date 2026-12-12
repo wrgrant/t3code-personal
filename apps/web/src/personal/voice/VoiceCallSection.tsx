@@ -29,7 +29,7 @@ export function VoiceCallSection() {
         id="personal-voice-call-engine"
         devicePreference
         title={gt`Voice`}
-        description={gt`Codex subscription uses your Codex sign-in, no key. On this computer is free and private: Parakeet hears you, Kokoro speaks (install it under Speech). OpenAI API key uses the key under Speech and is billed. Saved in this window.`}
+        description={gt`Codex subscription uses your Codex sign-in, no key. On this computer is free and private: Parakeet hears you, Kokoro speaks (install it under Voice › Read aloud). OpenAI API key uses the OpenAI key under Voice and is billed. Saved in this window.`}
         control={
           <Select
             value={engine}

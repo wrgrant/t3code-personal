@@ -52,6 +52,14 @@ const fold = (events: ReadonlyArray<OrchestrationV2DomainEvent>, state = initial
 };
 
 describe("voice relay: thread events to speech", () => {
+  it("says a shell command is a shell command instead of reading it out", () => {
+    const { spoken } = fold([
+      run("run-1", "running"),
+      approval("req-1", "touch ~/voiceproof.txt && ls -l ~/voiceproof.txt"),
+    ]);
+    assert.deepStrictEqual(spoken, ["The agent needs approval: a shell command. Approve or deny?"]);
+  });
+
   it("doesn't ask again about a request already answered when its item updates", () => {
     const { spoken } = fold([
       run("run-1", "running"),
