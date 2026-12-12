@@ -390,9 +390,8 @@ function UnattachedSoul(props: { slug: string; target: Agent | null }) {
       await setAgentSoul(scopeThreadRef(target.thread.environmentId, target.thread.id), slug);
     } catch {
       toastManager.add({ type: "error", title: gt`Couldn't attach the SOUL.md` });
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
   };
   return (
     <li data-unattached-soul={slug} className="list-none">

@@ -1,4 +1,4 @@
-import { attentionOnlyRelayState } from "../personal/attentionOnlyPush.ts";
+import { AttentionOnlyPush, attentionOnlyRelayState } from "../personal/attentionOnlyPush.ts";
 import type { AgentAwarenessThread } from "../orchestration-v2/ProjectionStore.ts";
 import {
   isListedThreadLineage,
@@ -450,6 +450,7 @@ export function resolveAgentAwarenessRelayActiveThreadIds(input: {
 
 /** @public */
 export const make = Effect.gen(function* () {
+  const attentionOnly = yield* AttentionOnlyPush;
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
   const threads = yield* ThreadManagement.ThreadManagementService;
@@ -616,7 +617,7 @@ export const make = Effect.gen(function* () {
         cachedRelayClient = yield* makeRelayClient(relayConfig);
       }
       const relayClient = cachedRelayClient;
-      input = { ...input, state: attentionOnlyRelayState(input.state) };
+      input = { ...input, state: attentionOnlyRelayState(input.state, attentionOnly) };
       const proof = yield* makePublishProof({
         relayIssuer: relayConfig.issuer,
         environmentId,
