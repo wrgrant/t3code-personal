@@ -31,6 +31,7 @@ import type {
 import {
   CHAT_SOURCE_KEY,
   changedItemNote,
+  decisionAnswerText,
   decisionRequestId,
   type DecisionOpenPayload,
   DecisionPayload,
@@ -45,6 +46,11 @@ import * as MemoryRecall from "../memoryRecall/MemoryRecall.ts";
 import { WITHDRAWN_STATES } from "./WorkItemStore.ts";
 
 export { decisionAnswerText, isDecisionRequestId, isWakeMessageId } from "./schemas.ts";
+
+/** The message as the provider reads it: a work-item decision answer leads with its item. */
+export const withDecisionAnswerText = <M extends { readonly id: string; readonly text: string }>(
+  message: M,
+): M => ({ ...message, text: decisionAnswerText(message.id, message.text) });
 
 /**
  * Everything the fork adds after the user's words in a turn's text, for every provider: a

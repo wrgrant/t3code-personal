@@ -184,11 +184,18 @@ let lastCodexListAt = 0;
  * sizes. Never fails and never holds up the session.
  */
 export function recordCodexServerReady(
-  server: { readonly name: string; readonly threadId?: string | null | undefined },
+  server: {
+    readonly name: string;
+    readonly status?: string;
+    readonly threadId?: string | null | undefined;
+  },
   client: Pick<CodexClient.CodexAppServerClient["Service"], "request">,
 ): Effect.Effect<void> {
   const { name, threadId } = server;
-  if (threadId == null) return Effect.void;
+  // Codex reports every startup status; only a ready server has a tool list to measure.
+  if (threadId == null || (server.status !== undefined && server.status !== "ready")) {
+    return Effect.void;
+  }
   const list = client.request("mcpServerStatus/list", { threadId, detail: "toolsAndAuthOnly" });
   return Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
