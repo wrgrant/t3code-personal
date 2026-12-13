@@ -995,18 +995,17 @@ The guard that keeps this doc and the footprint honest.
   `/** @public … */` tag, so Knip passes without deleting upstream code a sync would bring back.
   `apps/server/vite.config.ts` adds `apps/server/src/personal/testing/realTmpdir.setup.ts`, which
   points TMPDIR at the resolved temp folder so the full server suite passes on a Mac (`/var` is a
-  symlink to `/private/var`). `GitVcsDriverCore.test.ts` waits for the spawns its lane test
-  expects instead of reading them after a TestClock step (a race on a loaded machine).
+  symlink to `/private/var`).
   `apps/server/src/personal/testing/hostSkips.ts` probes the host for problems outside the fork
-  (macOS's 1024-byte PATH_MAX, Git 2.54+ checkpoint behavior, macOS 27's `ps -E` hiding the
-  environment) and skips just those upstream tests in `AssetAccess.test.ts`, `GitVcsDriver.test.ts`
-  and `ClaudeAgentSdkQueryRunner.test.ts`, only on a host that has the problem. One entry,
+  (macOS's 1024-byte PATH_MAX, macOS 27's `ps -E` hiding the environment) and skips just those
+  upstream tests in `AssetAccess.test.ts` and `ClaudeAgentSdkQueryRunner.test.ts`, only on a host
+  that has the problem. One entry,
   `stopNoteWakeRace`, is an upstream test race in `ThreadHandoff.test.ts` rather than a host
   problem; it fails every run here, upstream main included, and is skipped until upstream fixes it.
 - **Why there:** every commit and checkout passes through the hooks, agents read `AGENTS.md`
   first, and Knip has no include file.
 
-Files: `scripts/personal/`, `.vite-hooks/pre-commit`, `.vite-hooks/post-checkout`, `AGENTS.md`, `knip.jsonc`, `README.md`, `vite.config.ts`, `apps/server/src/personal/testing/`, `apps/server/vite.config.ts`, `apps/server/src/vcs/GitVcsDriverCore.test.ts`, `apps/server/src/vcs/GitVcsDriver.test.ts`, `apps/server/src/assets/AssetAccess.test.ts`, `apps/server/src/orchestration-v2/Adapters/ClaudeAgentSdkQueryRunner.test.ts`, `apps/server/src/peer/handoff/ThreadHandoff.test.ts`
+Files: `scripts/personal/`, `.vite-hooks/pre-commit`, `.vite-hooks/post-checkout`, `AGENTS.md`, `knip.jsonc`, `README.md`, `vite.config.ts`, `apps/server/src/personal/testing/`, `apps/server/vite.config.ts`, `apps/server/src/assets/AssetAccess.test.ts`, `apps/server/src/orchestration-v2/Adapters/ClaudeAgentSdkQueryRunner.test.ts`, `apps/server/src/peer/handoff/ThreadHandoff.test.ts`
 
 ## Maintenance budget
 
