@@ -26,14 +26,6 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 import { runVcsDriverContractSuite } from "./testing/VcsDriverContractHarness.ts";
-import { hostCases, hostHas } from "../personal/testing/hostSkips.ts";
-
-const bulkStops = hostCases("gitBatchFsyncNeedsPackDir", [
-  "interrupt",
-  "timeout",
-  "success",
-] as const);
-const hostGit = it.effect.skipIf(hostHas("gitRestoreRemovesEmptyCwd"));
 
 const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
   prefix: "t3-git-vcs-contract-",
@@ -195,7 +187,7 @@ const makeCheckpointFixture = Effect.fn("makeCheckpointFixture")(function* (
   return { git, checkpointRef };
 });
 
-it.effect.each(bulkStops)(
+it.effect.each(["interrupt", "timeout", "success"] as const)(
   "checkpoint bulk staging cleans operation-owned packs after $0 and can retry",
   (stop) =>
     Effect.gen(function* () {
@@ -1590,7 +1582,7 @@ it.effect.each(["committed", "unborn"] as const)(
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
-hostGit("restores empty checkpoints without changing paths outside the workspace", () =>
+it.effect("restores empty checkpoints without changing paths outside the workspace", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;

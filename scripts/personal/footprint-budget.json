@@ -205,11 +205,6 @@
       "feature": "maintenance",
       "why": "setupFiles is where every server test starts; it adds the fork's realTmpdir setup, so macOS temp paths (/var is a symlink to /private/var) compare equal."
     },
-    "apps/server/src/vcs/GitVcsDriver.test.ts": {
-      "lines": 12,
-      "feature": "maintenance",
-      "why": "Two checkpoint tests hit Git 2.54+ behavior (batch-fsync packs, restore removing an emptied cwd); hostSkips probes the host's Git and skips them only where it misbehaves. Upstream candidates."
-    },
     "apps/server/src/assets/AssetAccess.test.ts": {
       "lines": 5,
       "feature": "maintenance",
@@ -224,11 +219,6 @@
       "lines": 5,
       "feature": "maintenance",
       "why": "Upstream's stopped-subagents handoff test races its own completion wake and currently fails every run on William's Mac, upstream main included; hostSkips skips it with that reason. Upstream candidate."
-    },
-    "apps/server/src/vcs/GitVcsDriverCore.test.ts": {
-      "lines": 7,
-      "feature": "maintenance",
-      "why": "Upstream's lane test reads its spawns after a TestClock step, but each command first resolves its repository on the real file system, so on a loaded Mac the spawns arrive late; it now waits for the six it expects. Candidate upstream fix."
     },
     "apps/server/src/server.ts": {
       "lines": 23,
