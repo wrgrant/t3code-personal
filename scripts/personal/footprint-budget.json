@@ -205,6 +205,11 @@
       "feature": "maintenance",
       "why": "setupFiles is where every server test starts; it adds the fork's realTmpdir setup, so macOS temp paths (/var is a symlink to /private/var) compare equal."
     },
+    "apps/web/src/components/chat/useChatShortcuts.browser.test.tsx": {
+      "lines": 4,
+      "feature": "maintenance",
+      "why": "Upstream's two find-stepping tests (#54799) press Ctrl+G, which is Mod only off a Mac, so they fail on William's Mac; the fork pins navigator.platform to Linux in those two tests, the way upstream's Sidebar tests do. Upstream candidate."
+    },
     "apps/server/src/assets/AssetAccess.test.ts": {
       "lines": 5,
       "feature": "maintenance",

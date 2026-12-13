@@ -999,13 +999,14 @@ The guard that keeps this doc and the footprint honest.
   `apps/server/src/personal/testing/hostSkips.ts` probes the host for problems outside the fork
   (macOS's 1024-byte PATH_MAX, macOS 27's `ps -E` hiding the environment) and skips just those
   upstream tests in `AssetAccess.test.ts` and `ClaudeAgentSdkQueryRunner.test.ts`, only on a host
-  that has the problem. One entry,
+  that has the problem. Upstream's two find-stepping tests in `useChatShortcuts.browser.test.tsx`
+  press Ctrl+G, which is Mod only off a Mac, so they pin `navigator.platform` to Linux. One entry,
   `stopNoteWakeRace`, is an upstream test race in `ThreadHandoff.test.ts` rather than a host
   problem; it fails every run here, upstream main included, and is skipped until upstream fixes it.
 - **Why there:** every commit and checkout passes through the hooks, agents read `AGENTS.md`
   first, and Knip has no include file.
 
-Files: `scripts/personal/`, `.vite-hooks/pre-commit`, `.vite-hooks/post-checkout`, `AGENTS.md`, `knip.jsonc`, `README.md`, `vite.config.ts`, `apps/server/src/personal/testing/`, `apps/server/vite.config.ts`, `apps/server/src/assets/AssetAccess.test.ts`, `apps/server/src/orchestration-v2/Adapters/ClaudeAgentSdkQueryRunner.test.ts`, `apps/server/src/peer/handoff/ThreadHandoff.test.ts`
+Files: `scripts/personal/`, `.vite-hooks/pre-commit`, `.vite-hooks/post-checkout`, `AGENTS.md`, `knip.jsonc`, `README.md`, `vite.config.ts`, `apps/server/src/personal/testing/`, `apps/server/vite.config.ts`, `apps/server/src/assets/AssetAccess.test.ts`, `apps/server/src/orchestration-v2/Adapters/ClaudeAgentSdkQueryRunner.test.ts`, `apps/server/src/peer/handoff/ThreadHandoff.test.ts`, `apps/web/src/components/chat/useChatShortcuts.browser.test.tsx`
 
 ## Maintenance budget
 
