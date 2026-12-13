@@ -6,7 +6,7 @@ import type {
 } from "@t3tools/contracts";
 
 import { delegatedTaskAwaitsWork } from "../../orchestration-v2/RestartBackgroundNote.ts";
-import { isActiveRun } from "../../orchestration-v2/ThreadManagementService.ts";
+import { isActiveRun } from "../../orchestration-v2/CommandPolicy.ts";
 import type { WorkItemWakeReason } from "./schemas.ts";
 
 import { isOpenStatus, type WorkItem, type WorkItemStore } from "./WorkItemStore.ts";
