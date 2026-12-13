@@ -33,6 +33,15 @@
   box-shadow: inset 1px 0 var(--sidebar-border);
 }
 
+/* The footer's icon row sits flush with the sidebar's end edge. */
+[data-slot="sidebar-container"]:has([data-quiet-sidebar])
+  [data-slot="sidebar-footer"]
+  > div
+  > [data-slot="sidebar-menu"] {
+  inline-size: auto;
+  margin-inline-end: -0.25rem;
+}
+
 [data-sidebar-conversation-outline] {
   inset-inline-end: var(--sidebar-join-radius);
 }

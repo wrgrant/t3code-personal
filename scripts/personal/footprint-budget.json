@@ -11,7 +11,7 @@
   ],
   "files": {
     "README.md": {
-      "lines": 4,
+      "lines": 3,
       "feature": "maintenance",
       "why": "Upstream's trademark policy requires a public fork to say plainly that it is unofficial, and the README is the first thing a visitor reads."
     },
@@ -141,7 +141,7 @@
       "why": "Claude's query options, its init message and its live query exist only inside the adapter, so the deny rules, the reported server list and Claude's per-tool token counts (getContextUsage, exposed as the query session's optional contextUsage) go through one call each into personal/threadTools/providerHooks.ts. The thread's soul joins the system-prompt append where the adapter builds it at process open, and the query's reopen key, since that prompt is fixed for the life of the process."
     },
     "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts": {
-      "lines": 13,
+      "lines": 12,
       "feature": ["threadTools", "agentSoul"],
       "why": "Codex's session config, its config/read of MCP servers and its mcpServer startup notifications exist only inside the adapter: one spread adds the fork's disabled servers, one call wrapping the `{ stdio, all }` names its config/read returns records every config server (HTTP too) so they can be switched, and one call on a server's ready lists its tools for a size estimate. The thread's soul joins the turn's additionalContext as numbered application entries where the params are assembled."
     },
@@ -331,9 +331,9 @@
       "why": "Pending questions are derived here for upstream's blocking question panel, so one call leaves decision cards out of it."
     },
     "apps/web/src/components/sidebar/SidebarChrome.tsx": {
-      "lines": 7,
-      "feature": ["sidebar", "workPage"],
-      "why": "QUIET_SIDEBAR guards tighten the header spacing where it is styled, and the utility row's items (Settings, Pull requests, Issues, Usage) are inline JSX with no slot, so the Work entry renders there through the row's own item component."
+      "lines": 2,
+      "feature": "workPage",
+      "why": "The utility row's items (Settings, Pull requests, Issues, Usage) are inline JSX with no slot, so the Work entry renders there through the row's own item component."
     },
     "apps/web/src/components/sidebar/SidebarListMarkers.tsx": {
       "lines": 28,
@@ -346,7 +346,7 @@
       "why": "QUIET_SIDEBAR guards tighten the thread search header where it is styled."
     },
     "apps/web/src/components/sidebar/SidebarThreadRow.tsx": {
-      "lines": 130,
+      "lines": 129,
       "feature": ["sidebar", "settleWhenDone", "messageSearch"],
       "why": "The row is rendered here; QuietRowTrailing, the settle mark and the search match's age mount inside it."
     },

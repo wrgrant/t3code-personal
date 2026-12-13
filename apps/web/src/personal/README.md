@@ -73,8 +73,8 @@ Files: `apps/web/src/personal/quickThread/`, `apps/web/src/appInit.tsx`
 
 The quiet sidebar: plainer rows, a working dot, Pinned and Active shelves drawn as rules.
 
-- **Hooks:** `QUIET_SIDEBAR` guards in `Sidebar.tsx`, `sidebar/SidebarThreadRow.tsx`,
-  `SidebarThreadHeader.tsx` and `SidebarChrome.tsx`; `QuietRowTrailing` and
+- **Hooks:** `QUIET_SIDEBAR` guards in `Sidebar.tsx`, `sidebar/SidebarThreadRow.tsx` and
+  `SidebarThreadHeader.tsx` (`quietSidebar.css` sets the footer's spacing); `QuietRowTrailing` and
   `QuietConversationJoin` render inside the row (and inside the Agents shelf's active row); `ThreadWorkingDot` in
   `ThreadStatusIndicators.tsx`; a `completion` flag on the status pill in `Sidebar.logic.ts`; the
   `rule` shelf variant in `SidebarListMarkers.tsx` and `ui/collapsible-section-header.tsx`; extra
@@ -91,7 +91,7 @@ The quiet sidebar: plainer rows, a working dot, Pinned and Active shelves drawn 
   that field's comment. A web-only hook would need one per surface, and the counts and sections
   would disagree with the rows.
 
-Files: `apps/web/src/personal/sidebar/`, `packages/client-runtime/src/state/threadShell.ts`, `packages/client-runtime/src/state/models.ts`, `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/Sidebar.logic.ts`, `apps/web/src/components/sidebar/SidebarThreadRow.tsx`, `apps/web/src/components/sidebar/SidebarThreadHeader.tsx`, `apps/web/src/components/sidebar/SidebarChrome.tsx`, `apps/web/src/components/sidebar/SidebarListMarkers.tsx`, `apps/web/src/components/ui/collapsible-section-header.tsx`, `apps/web/src/components/ThreadStatusIndicators.tsx`, `apps/web/test/fakeEnvironment.ts`, `apps/web/src/components/Sidebar.browser.test.tsx`, `apps/web/src/components/Sidebar.search.browser.test.tsx`
+Files: `apps/web/src/personal/sidebar/`, `packages/client-runtime/src/state/threadShell.ts`, `packages/client-runtime/src/state/models.ts`, `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/Sidebar.logic.ts`, `apps/web/src/components/sidebar/SidebarThreadRow.tsx`, `apps/web/src/components/sidebar/SidebarThreadHeader.tsx`, `apps/web/src/components/sidebar/SidebarListMarkers.tsx`, `apps/web/src/components/ui/collapsible-section-header.tsx`, `apps/web/src/components/ThreadStatusIndicators.tsx`, `apps/web/test/fakeEnvironment.ts`, `apps/web/src/components/Sidebar.browser.test.tsx`, `apps/web/src/components/Sidebar.search.browser.test.tsx`
 
 ### `commandPalette`
 
