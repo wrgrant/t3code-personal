@@ -499,8 +499,9 @@ export const findDecisionItem = Effect.fn("WorkItems.findDecisionItem")(function
 export const answerOutcome = Effect.fn("WorkItems.answerOutcome")(function* (
   answer: string,
   needs: WorkItemNeeds | null,
+  options: ReadonlyArray<string> = [],
 ) {
-  return Rules.answerOutcome(answer, needs, yield* Clock.currentTimeMillis);
+  return Rules.answerOutcome(answer, needs, yield* Clock.currentTimeMillis, options);
 });
 
 /** An answer that keeps the item waiting: recorded on it, with its revisit (`Rules.holdAsk`). */

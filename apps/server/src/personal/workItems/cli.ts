@@ -36,9 +36,11 @@ Commands:
   answer  <ref|id> [--thread <id>] --answer <his words>
           Records William's answer given outside T3 (the legacy decision queue), by the rules a
           card answer follows: Later keeps the item waiting and wakes the owner at the revisit
-          time; a question back, or anything but Done or a cancellation on a "do" item, keeps it
+          time; a question back, anything but Done or a cancellation on a "do" item, or anything
+          but a clear yes, no or cancellation on a "review" or "go" item (feedback), keeps it
           waiting; anything else settles it as done, waking the requester with his words. An open
-          card closes as answered. Prints the item and {"outcome": later|clarify|unfinished|settled}.
+          card closes as answered. Prints the item and
+          {"outcome": later|clarify|unfinished|feedback|settled}.
   ask     <ref|id> --thread <id> --question <text> [--needs input|review|go|do] [--due <date>]
           Puts an item in "waiting on William" through a card, for a scratch store only (tests and
           fixtures): the CLI can't show a card in a thread, so it refuses beside T3's state.

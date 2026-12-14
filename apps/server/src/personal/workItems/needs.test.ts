@@ -145,3 +145,94 @@ describe("a Later answer", () => {
     expect([at.getDate(), at.getHours(), at.getMinutes()]).toEqual([11, 9, 0]);
   });
 });
+
+describe("explicit approval on review and go cards", () => {
+  const NOW = 0;
+  const kind = (needs: "input" | "review" | "go" | "do", text: string, options?: string[]) =>
+    Rules.answerOutcome(text, needs, NOW, options).kind;
+  const SHIPWRIGHT =
+    "Use Shipwright in place of [Product] everywhere in the draft, then show me the result";
+
+  it("approves on a standalone affirmative, any case, with trailing punctuation or emoji", () => {
+    for (const text of [
+      "Yes",
+      "yes!",
+      "Approve",
+      "Approved.",
+      "ship",
+      "Ship it 🚀",
+      "Go",
+      "go ahead",
+      "Done",
+      "LGTM",
+      "lgtm 👍",
+      "Yes, ship it!",
+      "Merge",
+    ]) {
+      expect(Rules.isApprovalAnswer(text), text).toBe(true);
+      for (const needs of ["review", "go"] as const)
+        expect(kind(needs, text), text).toBe("settled");
+    }
+  });
+
+  it("delivers everything else as feedback and keeps the item waiting", () => {
+    for (const text of [
+      SHIPWRIGHT,
+      "yes but fix the headline",
+      "LGTM once the CTA links to the waitlist",
+      "Ship it after the pricing paragraph is cut",
+      "fine",
+      "ok I guess",
+      "ok",
+      "Drop the pricing paragraph",
+      "Swap the headline for Ship the small thing",
+      "No, use the blue one",
+    ]) {
+      expect(Rules.isApprovalAnswer(text), text).toBe(false);
+      for (const needs of ["review", "go"] as const)
+        expect(kind(needs, text), text).toBe("feedback");
+    }
+  });
+
+  it("treats a chosen approval option as approval and a revision option as feedback", () => {
+    const options = ["Approve and send", "Request changes", "Hold the pricing section"];
+    expect(kind("review", "Approve and send", options)).toBe("settled");
+    expect(kind("go", "Approve and send", options)).toBe("settled");
+    expect(kind("review", "Request changes", options)).toBe("feedback");
+    expect(kind("go", "Hold the pricing section", options)).toBe("feedback");
+    // An option the agent offered that names neither revision nor delay is a decision.
+    expect(kind("go", "Version B", ["Version A", "Version B"])).toBe("settled");
+    // Free text that is not one of the options is classified as typed text.
+    expect(kind("go", "Version C", ["Version A", "Version B"])).toBe("feedback");
+  });
+
+  it("keeps declines, cancellations, Later and questions as they were", () => {
+    for (const needs of ["review", "go"] as const) {
+      for (const text of ["No", "Reject", "Rejected.", "Decline", "Don't ship", "Nope"])
+        expect(kind(needs, text), text).toBe("settled");
+      for (const text of ["Cancel", "Cancel, the coaches already replied", "Drop it", "Never mind"])
+        expect(kind(needs, text), text).toBe("settled");
+      expect(kind(needs, "Later")).toBe("later");
+      expect(Rules.answerOutcome("Later", needs, NOW)).toEqual({
+        kind: "later",
+        revisitAt: Rules.laterRevisitAt(NOW),
+      });
+      expect(kind(needs, "Does the CTA still link to the waitlist?")).toBe("clarify");
+    }
+  });
+
+  it("leaves input and do cards as they were", () => {
+    for (const text of [SHIPWRIGHT, "fine", "Matte", "yes but fix X"])
+      expect(kind("input", text), text).toBe("settled");
+    expect(kind("do", "Done")).toBe("settled");
+    expect(kind("do", "Mark done")).toBe("settled");
+    expect(kind("do", "Drop the second step")).toBe("settled");
+    expect(kind("do", "fine")).toBe("unfinished");
+  });
+
+  it("tells the owner plainly that feedback was not approval", () => {
+    const note = Rules.heldAnswerNote("W1", { kind: "feedback" });
+    expect(note).toContain("feedback, not approval");
+    expect(note).toContain("W1 stays open and waiting on William");
+  });
+});

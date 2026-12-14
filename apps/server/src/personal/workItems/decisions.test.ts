@@ -658,9 +658,9 @@ const answerOnce = (key: string, needs: "input" | "review" | "go" | "do", words:
       const requestId = `decision:${asked.id}:${store.get(asked.id)!.revision}`;
       yield* orchestrator.dispatch(answerCard(threadId, requestId, key, words));
       yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
-      const reply = (yield* orchestrator.getThreadProjection(threadId)).messages.find(
-        (message) => message.id === `async-answer:${requestId}`,
-      )?.text;
+      const messages = (yield* orchestrator.getThreadProjection(threadId)).messages;
+      const reply = messages.find((message) => message.id === `async-answer:${requestId}`)?.text;
+      const deliveries = messages.filter((message) => message.text.includes(words)).length;
       const item = store.get(asked.id)!;
       const requesterWakes = store
         .queuedWakes()
@@ -673,7 +673,14 @@ const answerOnce = (key: string, needs: "input" | "review" | "go" | "do", words:
         );
       }
       const reasked = store.openCards({ itemId: item.id })[0]?.revision;
-      return { item, reply: reply ?? "", requesterWakes, reasked, card: store.card(requestId) };
+      return {
+        item,
+        reply: reply ?? "",
+        requesterWakes,
+        reasked,
+        card: store.card(requestId),
+        deliveries,
+      };
     }),
   );
 };
@@ -744,6 +751,74 @@ describe("answers that keep the item waiting, and answers that settle it", () =>
         assert.lengthOf(settled.requesterWakes, 1);
         assert.include(settled.requesterWakes[0], `William answered "${words}"`);
       }
+    }),
+  );
+});
+
+describe("review and go cards close only on an explicit approval", () => {
+  const SHIPWRIGHT =
+    "Use Shipwright in place of [Product] everywhere in the draft, then show me the result";
+
+  it.effect("a clear yes or a chosen option closes the item, with his words on the wake", () =>
+    Effect.gen(function* () {
+      for (const [key, needs, words] of [
+        ["approve-review", "review", "Approve"],
+        ["approve-go", "go", "LGTM 👍"],
+        ["approve-ship", "go", "Ship it!"],
+        ["approve-option", "review", "Matte"],
+      ] as const) {
+        const settled = yield* answerOnce(key, needs, words);
+        assert.equal(settled.reply, words);
+        assert.deepEqual([settled.item.status, settled.item.answer?.text], ["done", words]);
+        assert.equal(settled.card?.state, "answered");
+        assert.lengthOf(settled.requesterWakes, 1);
+      }
+    }),
+  );
+
+  it.effect("feedback keeps the item waiting and reaches the owner once, word for word", () =>
+    Effect.gen(function* () {
+      for (const [key, needs, words] of [
+        ["shipwright", "review", SHIPWRIGHT],
+        ["conditional", "go", "yes but fix the headline"],
+        ["lgtm-once", "review", "LGTM once the CTA links to the waitlist"],
+        ["fine", "go", "fine"],
+        ["ok-i-guess", "review", "ok I guess"],
+      ] as const) {
+        const held = yield* answerOnce(key, needs, words);
+        assert.deepEqual(
+          [held.item.status, held.item.needs, held.item.answer?.text, held.item.wakeAt],
+          [WAITING, needs, words, null],
+        );
+        assert.equal(held.card?.state, "answered");
+        assert.equal(
+          held.reply,
+          `${words}\n\n${held.item.ref} stays open and waiting on William: this is feedback, not approval. Act on it, then ask again with t3_request_decision.`,
+        );
+        // Not closed, so the requester isn't woken; asking again raises a new card.
+        assert.deepEqual(held.requesterWakes, []);
+        assert.equal(held.reasked, held.item.revision);
+        // Delivered once: one message in the owner's thread carries his words.
+        assert.equal(held.deliveries, 1);
+      }
+    }),
+  );
+
+  it.effect("declines and cancellations close the item as before; Later and questions wait", () =>
+    Effect.gen(function* () {
+      for (const [key, words] of [
+        ["decline", "No"],
+        ["reject", "Reject"],
+        ["cancel", "Cancel, the coaches already replied"],
+      ] as const) {
+        const settled = yield* answerOnce(`go-${key}`, "go", words);
+        assert.deepEqual([settled.item.status, settled.reply], ["done", words]);
+      }
+      const later = yield* answerOnce("review-later", "review", "Later");
+      assert.deepEqual([later.item.status, later.item.wakeAt], [WAITING, Rules.laterRevisitAt(0)]);
+      const question = yield* answerOnce("review-question", "review", "Which headline?");
+      assert.equal(question.item.status, WAITING);
+      assert.include(question.reply, "question back");
     }),
   );
 });
@@ -1226,6 +1301,56 @@ describe("t3_record_answer: an answer William gave in chat, recorded on the card
           assert.equal(store.get(item.id)?.status, "done");
         }),
       ),
+  );
+
+  it.effect("on a review card, his feedback in chat keeps the item waiting", () =>
+    withThread(ownerId, (store) =>
+      Effect.gen(function* () {
+        yield* openChat;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const item = store.add({ ownerThreadId: ownerId, requester: "william", title: "Copy" }, 1);
+        yield* orchestrator.dispatch(
+          openCard(ownerId, item.ref, "alder-review", "Review the draft", undefined, {
+            needs: "review",
+          }),
+        );
+        const requestId = `decision:${item.id}:${store.get(item.id)!.revision}`;
+        yield* TestClock.adjust("1 minute");
+        const words =
+          "Use Shipwright in place of [Product] everywhere in the draft, then show me the result";
+        const messageId = yield* say("feedback", words);
+        yield* record(item.id, messageId, words);
+        yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+        const held = store.get(item.id)!;
+        assert.deepEqual([held.status, held.answer?.text], [WAITING, words]);
+        const reply = (yield* orchestrator.getThreadProjection(ownerId)).messages.find(
+          (message) => message.id === `async-answer:${requestId}`,
+        )?.text;
+        assert.include(reply, "this is feedback, not approval");
+        assert.isTrue(reply!.startsWith(`${words}\n\nFrom William in chat`));
+      }),
+    ),
+  );
+
+  it.effect("on a review card, his clear yes in chat closes the item", () =>
+    withThread(ownerId, (store) =>
+      Effect.gen(function* () {
+        yield* openChat;
+        const item = store.add({ ownerThreadId: ownerId, requester: "william", title: "Copy" }, 1);
+        yield* (yield* Orchestrator.OrchestratorV2).dispatch(
+          openCard(ownerId, item.ref, "alder-yes", "Review the draft", undefined, {
+            needs: "review",
+          }),
+        );
+        yield* TestClock.adjust("1 minute");
+        yield* record(item.id, yield* say("approve", "LGTM!"), "LGTM!");
+        yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+        assert.deepEqual(
+          [store.get(item.id)?.status, store.get(item.id)?.answer?.text],
+          ["done", "LGTM!"],
+        );
+      }),
+    ),
   );
 
   it.effect("with no message named, uses William's latest typed message, not an agent's", () =>

@@ -410,14 +410,19 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
 - **What an answer does to its item** (`rules.ts` `answerOutcome`, one rule on every path: the
   card in the chat, the Work page, `t3_record_answer`, and `bin/t3-items answer`):
 
-  | Answer                                                                     | Item                                                                                    |
-  | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-  | Later, Not now, Remind me… (`isLaterAnswer`)                               | Stays waiting; wakes the owner at the time the answer names, else 9:00 the next morning |
-  | A question back: ends in "?", or "More context…" (`isClarification`)       | Stays waiting; the owner answers and asks again                                         |
-  | On a `do` card, anything but Done or a cancellation ("pause", "tonight")   | Stays waiting; a time the answer names becomes the owner's wake                         |
-  | Anything else, Done ("Mark done"), or a cancellation ("Cancel", "Drop it") | Done                                                                                    |
+  | Answer                                                                                                                                                                                                                   | Item                                                                                    |
+  | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
+  | Later, Not now, Remind me… (`isLaterAnswer`)                                                                                                                                                                             | Stays waiting; wakes the owner at the time the answer names, else 9:00 the next morning |
+  | A question back: ends in "?", or "More context…" (`isClarification`)                                                                                                                                                     | Stays waiting; the owner answers and asks again                                         |
+  | On a `do` card, anything but Done or a cancellation ("pause", "tonight")                                                                                                                                                 | Stays waiting; a time the answer names becomes the owner's wake                         |
+  | On a `review` or `go` card, anything but the four rows below: a revision request, a conditional yes ("yes but fix X", "LGTM once Y"), "fine", "ok I guess"                                                               | Stays waiting; the owner gets his words once, verbatim, marked feedback, not approval   |
+  | On a `review` or `go` card: one of the card's options that names no revision or hold, or a standalone yes (`isApprovalAnswer`: Yes, Approve(d), Ship it, Go, Done, LGTM, Merge; any case, trailing punctuation or emoji) | Done                                                                                    |
+  | A standalone no (`isDeclineAnswer`: No, Reject, Decline, Don't ship)                                                                                                                                                     | Done                                                                                    |
+  | A cancellation ("Cancel", "Drop it", "Never mind"; on `review` and `go` only alone or before a comma, so "Drop the pricing paragraph" is feedback)                                                                       | Done                                                                                    |
+  | On an `input` card or one with no `needs`, anything else; Done ("Mark done") on a `do` card                                                                                                                              | Done                                                                                    |
 
-  The answer goes on the item (`answer`, shown by `item_list` and the CLI) either way, and on the
+  The rule reads only the answer's text, the card's `needs` and its option labels (the hook takes
+  them from the pending request), so it is the same for every provider. The answer goes on the item (`answer`, shown by `item_list` and the CLI) either way, and on the
   requester's done wake and the owner's revisit wake (`William answered "…"`), so the first wake
   carries his words. An answer that keeps the item waiting moves it to a new revision, so asking
   again raises a new card. Revisit times (`revisitAtFrom`) read an ISO time, "in 2 hours",
@@ -505,7 +510,8 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
   - `EffectOutbox.ts` and `EffectWorker.ts` add a `decision.close` effect (schema in
     `schemas.ts`, runner in `decisionEffect.ts`), so closing the item revision commits with the
     answer through upstream's durable outbox instead of a fork-side write a restart could lose.
-- **Tests:** `personal/workItems/decisions.test.ts` runs a decision through the real orchestration
+- **Tests:** `personal/workItems/needs.test.ts` covers the answer classifier (approvals,
+  feedback, declines, options); `personal/workItems/decisions.test.ts` runs a decision through the real orchestration
   runtime across two restarts, and each lifecycle state (withdrawn, auto-withdrawn on done and
   dropped, expired, amended, superseded, answered, late answers, attachments, answers recorded
   from chat and their refusals); `WorkItems.test.ts` covers wakes and their revalidation hooks;

@@ -388,6 +388,11 @@ export const respond = Effect.fn("WorkItems.respond")(function* (command: Runtim
 export const cancelledBySettle = (request: { readonly id: string }) =>
   !isDecisionRequestId(request.id);
 
+type CardQuestion = {
+  readonly id: string;
+  readonly options: ReadonlyArray<{ readonly label: string }>;
+};
+
 /**
  * A decision answer goes back as a queued follow-up, with the replay-safe close of its revision; an
  * answer to a changed item goes back flagged and leaves it open. A chat answer's `chatSource` goes
@@ -397,6 +402,7 @@ export const answer = Effect.fn("WorkItems.answer")(function* (
   command: RuntimeRequestRespond,
   answers: Readonly<Record<string, unknown>> | undefined,
   effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+  card?: object | undefined,
 ) {
   const decision = parseDecisionRequestId(command.requestId);
   if (decision === undefined) return undefined;
@@ -423,8 +429,16 @@ export const answer = Effect.fn("WorkItems.answer")(function* (
   if (item.revision !== decision.revision) {
     return { ...followUp, text: `${changedItemNote(item)}\n\n${text}` };
   }
-  // Later, a question back, or an unfinished do step keeps the item waiting (`Rules.answerOutcome`).
-  const outcome = yield* WorkItems.answerOutcome(answer, item.needs);
+  // Later, a question back, an unfinished do step, or feedback on a review or go card keeps the
+  // item waiting (`Rules.answerOutcome`); a click on one of the card's options is an explicit choice.
+  const questions =
+    card !== undefined && "questions" in card && Array.isArray(card.questions)
+      ? (card.questions as ReadonlyArray<CardQuestion>)
+      : [];
+  const options = questions.flatMap((question) =>
+    question.id === "decision" ? question.options.map((option) => option.label) : [],
+  );
+  const outcome = yield* WorkItems.answerOutcome(answer, item.needs, options);
   const held = Rules.heldAnswerNote(item.ref, outcome);
   if (held !== undefined) {
     yield* WorkItems.holdAsk(command.threadId, item.id, answer, outcome);
