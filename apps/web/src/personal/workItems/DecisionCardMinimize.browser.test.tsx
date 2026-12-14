@@ -72,7 +72,7 @@ it("minimizes to one row, expands again with a key, keeps the draft, then answer
   expect(isCardMinimized(useCardMinimizeStore.getState(), KEY)).toBe(false);
 
   await userEvent.click(screen.getByRole("button", { name: "Send" }));
-  expect(onSend.mock.calls).toEqual([["Swap after lunch"]]);
+  expect(onSend.mock.calls).toEqual([["Swap after lunch", undefined]]);
 });
 
 it("says only that it waits on William when the thread has one card", async () => {
