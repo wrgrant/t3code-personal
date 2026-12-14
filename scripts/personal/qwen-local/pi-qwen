@@ -3,9 +3,23 @@ set -eu
 pi_root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 export PI_CODING_AGENT_DIR="$pi_root/profile"
 export PATH="/Users/williamgrant/.nvm/versions/node/v26.10.0/bin:$PATH"
+model="${QWEN_MODEL:-qwen4:35b-a3b}"
+# The profile's models.json points at a host that never resolves; gpu-gate.ts is Pi's only route
+# to Ollama, and it holds a GPU queue reservation for every unattended run (README: GPU queue).
+if [ -z "${QWEN_OLLAMA_URL:-}" ]; then
+    ollama_host=$(sed -n 's/^export OLLAMA_HOST=//p' "$pi_root/../serve-offline" 2>/dev/null || true)
+    QWEN_OLLAMA_URL="http://${ollama_host:-127.0.0.1:11435}"
+fi
+export QWEN_OLLAMA_URL
+gate="$pi_root/gpu-gate/gpu-gate.ts"
+if [ -f "$gate" ]; then
+    set -- -e "$gate" "$@"
+else
+    printf 'pi-qwen: %s is missing, so Qwen has no route to Ollama; run install.sh\n' "$gate" >&2
+fi
 # The T3 bridge otherwise declares every MCP tool to OpenAI-compatible models.
 if [ -n "${T3_MCP_URL:-}" ]; then
     t3_tools='mcp__t3-code__orchestrator_capabilities,mcp__t3-code__delegate_task,mcp__t3-code__task_status,mcp__t3-code__vault_search,mcp__t3-code__t3_record_answer'
     set -- --tools "read,bash,edit,write,$t3_tools" "$@"
 fi
-exec "$pi_root/node_modules/.bin/pi" --offline --provider ollama-local --model qwen4:35b-a3b "$@"
+exec "$pi_root/node_modules/.bin/pi" --offline --provider ollama-local --model "$model" "$@"

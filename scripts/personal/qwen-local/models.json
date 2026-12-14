@@ -2,7 +2,7 @@
   "providers": {
     "ollama-local": {
       "name": "Ollama on this Mac",
-      "baseUrl": "http://127.0.0.1:11435/v1",
+      "baseUrl": "http://gpu-gate-not-loaded.invalid/v1",
       "apiKey": "ollama-local",
       "api": "openai-completions",
       "compat": {

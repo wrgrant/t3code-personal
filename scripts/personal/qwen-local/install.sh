@@ -19,7 +19,7 @@ done
 [ -d "$runtime/pi/node_modules" ] || { echo "No Pi install at $runtime/pi" >&2; exit 1; }
 
 backup="$runtime/backups/$(date +%Y%m%d-%H%M%S)"
-mkdir -p "$backup/pi/profile"
+mkdir -p "$backup/pi/profile" "$backup/pi/gpu-gate" "$runtime/pi/gpu-gate"
 install_file() { # source, destination relative to the runtime, mode
     if [ -f "$runtime/$2" ]; then
         if cmp -s "$src/$1" "$runtime/$2"; then echo "unchanged  $2"; return; fi
@@ -31,6 +31,8 @@ install_file() { # source, destination relative to the runtime, mode
 }
 install_file serve-offline serve-offline 755
 install_file pi-qwen pi/pi-qwen 755
+install_file gpu-gate.ts pi/gpu-gate/gpu-gate.ts 644
+install_file gpuq_lease.py pi/gpu-gate/gpuq_lease.py 755
 install_file models.json pi/profile/models.json 644
 install_file settings.json pi/profile/settings.json 600
 if [ -z "$(find "$backup" -type f)" ]; then
