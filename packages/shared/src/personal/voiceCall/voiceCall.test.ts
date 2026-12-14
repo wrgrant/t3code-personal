@@ -1,0 +1,254 @@
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import { createLocalVoiceLoop } from "./localVoiceLoop.ts";
+import {
+  base64ToPcm,
+  type CallPlatform,
+  type CallStore,
+  type CallThreadRef,
+  callStatus,
+  classifyVoiceEvent,
+  createVoiceCallController,
+  formatCallTime,
+  idleVoiceCall,
+  pcmToBase64,
+  type VoiceCallState,
+  type VoiceDataEvent,
+} from "./voiceCall.ts";
+
+const thread: CallThreadRef = { environmentId: "env", threadId: "thread-1" };
+
+function memoryStore(): CallStore<CallThreadRef> {
+  let state = idleVoiceCall as VoiceCallState<CallThreadRef>;
+  return {
+    getState: () => state,
+    setState: (next) => {
+      state = { ...state, ...(typeof next === "function" ? next(state) : next) };
+    },
+  };
+}
+
+interface Fake {
+  readonly calls: Array<{ route: string; body: unknown }>;
+  server: { live: boolean; endReason: string | null; working: boolean };
+  events: ((event: VoiceDataEvent) => void) | null;
+  failed: (() => void) | null;
+  readonly released: Array<string>;
+  readonly enabled: Array<boolean>;
+  readonly local: { routes: Parameters<CallPlatform<string>["openLocal"]>[1] | null };
+}
+
+function fakePlatform(options: { deny?: boolean; refuse?: string } = {}) {
+  const fake: Fake = {
+    calls: [],
+    server: { live: true, endReason: null, working: false },
+    events: null,
+    failed: null,
+    released: [],
+    enabled: [],
+    local: { routes: null },
+  };
+  const platform: CallPlatform<string> = {
+    request: async (_env, route, init) => {
+      fake.calls.push({
+        route,
+        body: init?.body === undefined ? undefined : JSON.parse(init.body),
+      });
+      if (route === "/api/personal/voice/call" && init?.method === "POST") {
+        if (options.refuse !== undefined) throw { body: { error: options.refuse } };
+        return { callId: "call-1", sdp: "answer" };
+      }
+      if (route.startsWith("/api/personal/voice/call?"))
+        return {
+          ...fake.server,
+          pending: null,
+          transcript: [{ at: 1, speaker: "you", text: "hi" }],
+        };
+      if (route.includes("/local/speech")) return { items: [] };
+      return { ok: true };
+    },
+    microphone: async () => {
+      if (options.deny === true) throw new Error("denied");
+      return "mic";
+    },
+    releaseMicrophone: (mic) => fake.released.push(mic),
+    setMicrophoneEnabled: (_mic, enabled) => fake.enabled.push(enabled),
+    isMicrophoneDenied: (error) => error instanceof Error && error.message === "denied",
+    openPeer: (_mic, handlers) => {
+      fake.events = handlers.onEvent;
+      fake.failed = handlers.onFailed;
+      return { offer: async () => "offer", accept: async () => undefined, stop: () => undefined };
+    },
+    openLocal: async (_mic, routes) => {
+      fake.local.routes = routes;
+      return { stop: () => undefined };
+    },
+  };
+  return { fake, platform };
+}
+
+function setup(
+  engine: "codex" | "local" = "codex",
+  options: { deny?: boolean; refuse?: string } = {},
+) {
+  const store = memoryStore();
+  const { fake, platform } = fakePlatform(options);
+  const lifecycle: Array<string> = [];
+  const controller = createVoiceCallController({
+    store,
+    platform: () => platform,
+    engine: () => engine,
+    now: () => 50_000,
+    onLive: (callId) => lifecycle.push(`live:${callId}`),
+    onEnd: (reason) => lifecycle.push(`end:${reason}`),
+  });
+  return { store, fake, controller, lifecycle };
+}
+
+describe("call bar words", () => {
+  it("says who has the floor", () => {
+    const base = { ...idleVoiceCall, phase: "live" as const };
+    expect(callStatus({ ...base, phase: "connecting" }, 0)).toBe("connecting");
+    expect(callStatus({ ...base, voiceAt: 9_500 }, 10_000)).toBe("speaking");
+    expect(callStatus({ ...base, pending: "approval" }, 10_000)).toBe("your-turn");
+    expect(callStatus({ ...base, muted: true }, 10_000)).toBe("muted");
+    expect(callStatus({ ...base, working: true }, 10_000)).toBe("working");
+    expect(callStatus(base, 10_000)).toBe("listening");
+    expect(formatCallTime(65_400)).toBe("1:05");
+  });
+
+  it("classifies both voice layers' data-channel events", () => {
+    expect(classifyVoiceEvent({ type: "turn.delta" })).toBe("voice");
+    expect(classifyVoiceEvent({ type: "session.input_transcript.delta" })).toBe("heard");
+    expect(classifyVoiceEvent({ type: "session.closed" })).toBe("closed");
+    expect(classifyVoiceEvent({ type: "other" })).toBeNull();
+  });
+
+  it("round-trips PCM through base64", () => {
+    const pcm = Float32Array.from([0, 0.5, -0.25, 1]);
+    expect(Array.from(base64ToPcm(pcmToBase64(pcm)))).toEqual(Array.from(pcm));
+  });
+});
+
+describe("the call controller", () => {
+  it("starts a Codex call with the offer and goes live on the answer", async () => {
+    const { store, fake, controller, lifecycle } = setup();
+    await controller.startCall(thread);
+    expect(fake.calls[0]).toEqual({
+      route: "/api/personal/voice/call",
+      body: { threadId: "thread-1", sdp: "offer", engine: "codex" },
+    });
+    expect(store.getState()).toMatchObject({ phase: "live", callId: "call-1", threadRef: thread });
+    expect(lifecycle).toEqual(["live:call-1"]);
+    fake.events?.({ type: "turn.delta" });
+    expect(callStatus(store.getState(), 50_500)).toBe("speaking");
+  });
+
+  it("hangs up: posts the hang-up, releases the mic, reports the end once", async () => {
+    const { store, fake, controller, lifecycle } = setup();
+    await controller.startCall(thread);
+    await controller.hangUp();
+    expect(fake.calls.at(-1)).toEqual({
+      route: "/api/personal/voice/hangup",
+      body: { callId: "call-1" },
+    });
+    expect(fake.released).toEqual(["mic"]);
+    expect(store.getState()).toMatchObject({ phase: "ended", endReason: "hung-up" });
+    expect(lifecycle).toEqual(["live:call-1", "end:hung-up"]);
+  });
+
+  it("ends when the server says the call is over (the idle timeout)", async () => {
+    const { store, fake, controller, lifecycle } = setup();
+    await controller.startCall(thread);
+    await controller.refreshCall();
+    expect(store.getState().transcript).toHaveLength(1);
+    fake.server = { live: false, endReason: "idle", working: false };
+    await controller.refreshCall();
+    expect(store.getState()).toMatchObject({ phase: "ended", endReason: "idle" });
+    expect(fake.released).toEqual(["mic"]);
+    expect(lifecycle.at(-1)).toBe("end:idle");
+  });
+
+  it("ends when the peer link fails", async () => {
+    const { store, fake, controller } = setup();
+    await controller.startCall(thread);
+    fake.failed?.();
+    expect(store.getState()).toMatchObject({ phase: "ended", endReason: "connection-lost" });
+  });
+
+  it("words a refused microphone and a server refusal", async () => {
+    const denied = setup("codex", { deny: true });
+    await denied.controller.startCall(thread);
+    expect(denied.store.getState().error).toEqual({ kind: "microphone" });
+    expect(denied.lifecycle).toEqual(["end:failed"]);
+    const refused = setup("codex", { refuse: "Sign in to Codex first." });
+    await refused.controller.startCall(thread);
+    expect(refused.store.getState().error).toEqual({
+      kind: "server",
+      message: "Sign in to Codex first.",
+    });
+    expect(refused.fake.released).toEqual(["mic"]);
+  });
+
+  it("mutes the microphone and keeps muted speech off the local engine", async () => {
+    const { fake, controller } = setup("local");
+    await controller.startCall(thread);
+    expect(fake.calls[0]?.body).toEqual({ threadId: "thread-1", sdp: "", engine: "local" });
+    controller.toggleMute();
+    expect(fake.enabled).toEqual([false]);
+    await fake.local.routes?.hear(new Float32Array(4));
+    expect(fake.calls.some((call) => call.route.includes("/local/hear"))).toBe(false);
+    controller.setMuted(false);
+    await fake.local.routes?.hear(new Float32Array(4));
+    expect(fake.calls.at(-1)?.route).toBe("/api/personal/voice/local/hear?callId=call-1");
+  });
+});
+
+describe("the local voice loop", () => {
+  const loud = () => Float32Array.from({ length: 1_600 }, (_, index) => 0.3 * Math.sin(index / 3));
+
+  it("plays new speech in order and stops it when William talks over it", async () => {
+    vi.useFakeTimers();
+    const played: Array<string> = [];
+    let stops = 0;
+    let finishPlay: (() => void) | null = null;
+    let items = [
+      { id: 1, text: "Sent." },
+      { id: 2, text: "The answer is Paris." },
+    ];
+    const loop = createLocalVoiceLoop({
+      routes: {
+        hear: async () => undefined,
+        speech: async (after) => {
+          const fresh = items.filter((item) => item.id > after);
+          items = [];
+          return fresh;
+        },
+        audio: async (id) => `mp3-${id}`,
+      },
+      player: {
+        play: (mp3) =>
+          new Promise<void>((resolve) => {
+            played.push(mp3);
+            finishPlay = resolve;
+          }),
+        stop: () => {
+          stops++;
+          finishPlay?.();
+        },
+      },
+      onHeard: () => undefined,
+      onSpeaking: () => undefined,
+    });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(played).toEqual(["mp3-1"]);
+    // William starts talking: the voice stops and the queued item is dropped.
+    loop.push(loud());
+    loop.push(loud());
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(stops).toBe(1);
+    expect(played).toEqual(["mp3-1"]);
+    loop.stop();
+    vi.useRealTimers();
+  });
+});

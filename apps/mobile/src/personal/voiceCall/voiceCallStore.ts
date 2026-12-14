@@ -1,0 +1,235 @@
+import type { ScopedThreadRef } from "@t3tools/contracts";
+import {
+  base64ToPcm,
+  type CallPlatform,
+  type CallStore,
+  createVoiceCallController,
+  idleVoiceCall,
+  VOICE_CALL_ENGINES,
+  VOICE_CALL_REFRESH_MS,
+  type VoiceCallEngine,
+  type VoiceCallState,
+} from "@t3tools/shared/personal/voiceCall";
+import { createLocalVoiceLoop } from "@t3tools/shared/personal/voiceCall/localVoiceLoop";
+import { AudioModule } from "expo-audio";
+import { useSyncExternalStore } from "react";
+import { Settings } from "react-native";
+import { mediaDevices, type MediaStream, RTCPeerConnection } from "react-native-webrtc";
+
+import { requestEnvironmentRoute } from "../environmentRoute";
+import { type AudioRoute, nativeCall } from "./nativeCall";
+
+/**
+ * The phone's platform for the shared voice call (`packages/shared/src/personal/voiceCall/`):
+ * WebRTC straight to the voice layer (only SDP crosses the T3 server), native capture and playback
+ * for the local engine, and CallKit around both. Design: the README's `mobileVoiceCall`.
+ */
+export type PhoneCallState = VoiceCallState<ScopedThreadRef> & {
+  /** Whether CallKit carries the call, and where its audio goes. */
+  readonly callKit: boolean;
+  readonly route: AudioRoute | null;
+  readonly engine: VoiceCallEngine;
+};
+
+const ENGINE_KEY = "t3personal.voiceCallEngine";
+
+function savedEngine(): VoiceCallEngine {
+  const saved: unknown = Settings.get(ENGINE_KEY);
+  return VOICE_CALL_ENGINES.find((engine) => engine === saved) ?? "codex";
+}
+
+let state: PhoneCallState = {
+  ...(idleVoiceCall as VoiceCallState<ScopedThreadRef>),
+  callKit: false,
+  route: null,
+  engine: savedEngine(),
+};
+const listeners = new Set<() => void>();
+
+const store: CallStore<ScopedThreadRef> & { getState: () => PhoneCallState } = {
+  getState: () => state,
+  setState: (next) => {
+    const patch = typeof next === "function" ? next(state) : next;
+    state = { ...state, ...patch };
+    for (const listener of listeners) listener();
+    syncRefresh();
+  },
+};
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function useVoiceCall<T>(select: (state: PhoneCallState) => T): T {
+  return useSyncExternalStore(
+    subscribe,
+    () => select(state),
+    () => select(state),
+  );
+}
+
+export function setVoiceCallEngine(engine: VoiceCallEngine) {
+  Settings.set({ [ENGINE_KEY]: engine });
+  store.setState({ engine } as Partial<PhoneCallState>);
+}
+
+/** The microphone: a WebRTC stream for the peer engines; native capture needs none. */
+interface PhoneMicrophone {
+  readonly stream: MediaStream | null;
+}
+
+/** Waits for ICE gathering, so the offer the server forwards carries its candidates. */
+function gathered(peer: RTCPeerConnection): Promise<void> {
+  if (peer.iceGatheringState === "complete") return Promise.resolve();
+  return new Promise((resolve) => {
+    peer.onicegatheringstatechange = () => {
+      if (peer.iceGatheringState === "complete") resolve();
+    };
+    setTimeout(resolve, 2_000);
+  });
+}
+
+const MICROPHONE_DENIED = Symbol("microphone-denied");
+
+function phonePlatform(
+  engine: VoiceCallEngine,
+  title: string,
+): CallPlatform<PhoneMicrophone, ScopedThreadRef["environmentId"]> {
+  return {
+    request: requestEnvironmentRoute,
+    microphone: async () => {
+      const permission = await AudioModule.requestRecordingPermissionsAsync();
+      if (!permission.granted) throw MICROPHONE_DENIED;
+      // The system call first: its audio session is the one the call's audio runs in.
+      const begun = await nativeCall?.begin(title, engine === "local" ? "local" : "webrtc");
+      store.setState({
+        callKit: begun?.callKit === true,
+        route: nativeCall?.route() ?? null,
+      } as Partial<PhoneCallState>);
+      if (engine === "local") return { stream: null };
+      return { stream: await mediaDevices.getUserMedia({ audio: true, video: false }) };
+    },
+    releaseMicrophone: (microphone) => {
+      for (const track of microphone.stream?.getTracks() ?? []) track.stop();
+      microphone.stream?.release();
+    },
+    setMicrophoneEnabled: (microphone, enabled) => {
+      for (const track of microphone.stream?.getAudioTracks() ?? []) track.enabled = enabled;
+    },
+    isMicrophoneDenied: (error) => error === MICROPHONE_DENIED,
+    openPeer: (microphone, handlers) => {
+      const peer = new RTCPeerConnection();
+      const stream = microphone.stream;
+      // The voice's audio track plays through the call's audio session by itself.
+      for (const track of stream?.getAudioTracks() ?? []) peer.addTrack(track, stream!);
+      // The events channel must exist before the offer.
+      const channel = peer.createDataChannel("oai-events");
+      channel.onmessage = (message: { readonly data?: unknown }) => {
+        try {
+          handlers.onEvent(JSON.parse(String(message.data)));
+        } catch {
+          // A malformed event changes nothing on the call bar.
+        }
+      };
+      peer.onconnectionstatechange = () => {
+        if (peer.connectionState === "failed") handlers.onFailed();
+      };
+      return {
+        offer: async () => {
+          await peer.setLocalDescription(await peer.createOffer({}));
+          await gathered(peer);
+          return peer.localDescription?.sdp ?? "";
+        },
+        accept: (sdp) => peer.setRemoteDescription({ type: "answer", sdp }),
+        stop: () => peer.close(),
+      };
+    },
+    openLocal: async (_microphone, routes, handlers) => {
+      const native = nativeCall;
+      if (native === null) throw new Error("The local engine needs the T3 Personal build.");
+      const loop = createLocalVoiceLoop({
+        routes,
+        player: {
+          play: (mp3) => native.play(mp3),
+          stop: () => void native.stopPlayback(),
+        },
+        ...handlers,
+      });
+      const pcm = native.addListener("onPcm", ({ pcm }) => loop.push(base64ToPcm(pcm)));
+      await native.startCapture();
+      return {
+        stop: () => {
+          pcm.remove();
+          loop.stop();
+        },
+      };
+    },
+  };
+}
+
+let callTitle = "";
+
+const controller = createVoiceCallController({
+  store,
+  now: Date.now,
+  platform: () => phonePlatform(state.engine, callTitle),
+  engine: () => state.engine,
+  onLive: () => {
+    void nativeCall?.connected();
+    store.setState({ route: nativeCall?.route() ?? null } as Partial<PhoneCallState>);
+  },
+  onEnd: () => void nativeCall?.finish(),
+});
+
+// The car's or lock screen's hang-up and mute buttons.
+nativeCall?.addListener("onEnded", () => {
+  if (state.phase === "live" || state.phase === "connecting") void controller.hangUp();
+});
+nativeCall?.addListener("onMuted", ({ muted }) => {
+  if (state.muted !== muted) controller.setMuted(muted);
+});
+nativeCall?.addListener("onAudioActive", ({ route }) =>
+  store.setState({ route } as Partial<PhoneCallState>),
+);
+
+/** Starts a call on a thread; `title` names it in CallKit (the lock screen, CarPlay). */
+export function startCall(threadRef: ScopedThreadRef, title: string): Promise<void> {
+  callTitle = title;
+  return controller.startCall(threadRef);
+}
+
+export const { hangUp, dismissCall } = controller;
+
+/** Mute from the app; CallKit is told so the car and lock screen agree. */
+export function toggleMute() {
+  const muted = !state.muted;
+  controller.setMuted(muted);
+  void nativeCall?.setMuted(muted);
+}
+
+// While a call is live, read the server's view of it (agent at work, transcript, the idle
+// timeout's end). It runs outside React, so it keeps going with the screen locked: CallKit's
+// active audio session keeps the app running.
+let refreshTimer: ReturnType<typeof setInterval> | null = null;
+let endedTimer: ReturnType<typeof setTimeout> | null = null;
+const ENDED_BAR_MS = 4_000;
+
+function syncRefresh() {
+  const live = state.phase === "live";
+  if (live && refreshTimer === null) {
+    refreshTimer = setInterval(() => void controller.refreshCall(), VOICE_CALL_REFRESH_MS);
+  } else if (!live && refreshTimer !== null) {
+    clearInterval(refreshTimer);
+    refreshTimer = null;
+  }
+  // A normal end clears itself; a failure stays until dismissed, so it can be read.
+  if (state.phase === "ended" && state.error === null && endedTimer === null) {
+    endedTimer = setTimeout(() => {
+      endedTimer = null;
+      if (state.phase === "ended" && state.error === null) controller.dismissCall();
+    }, ENDED_BAR_MS);
+  }
+}

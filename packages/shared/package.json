@@ -352,6 +352,14 @@
       "types": "./src/personal/forkAttribution.ts",
       "import": "./src/personal/forkAttribution.ts"
     },
+    "./personal/voiceCall": {
+      "types": "./src/personal/voiceCall/voiceCall.ts",
+      "import": "./src/personal/voiceCall/voiceCall.ts"
+    },
+    "./personal/voiceCall/localVoiceLoop": {
+      "types": "./src/personal/voiceCall/localVoiceLoop.ts",
+      "import": "./src/personal/voiceCall/localVoiceLoop.ts"
+    },
     "./threadPullRequests": {
       "types": "./src/threadPullRequests.ts",
       "import": "./src/threadPullRequests.ts"

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { createUtteranceDetector } from "./utteranceDetector";
+import { createUtteranceDetector } from "./utteranceDetector.ts";
 
 const chunk = (amplitude: number) =>
   Float32Array.from({ length: 1_600 }, (_, index) => amplitude * Math.sin(index / 3));

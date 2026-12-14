@@ -1,0 +1,432 @@
+/**
+ * A voice call's client side, shared by the web app and the phone: state, call-bar words, and the
+ * controller over the fork's routes (apps/server/src/personal/voice/). Each client supplies a
+ * `CallPlatform`: route request, microphone, audio link. No credential reaches a client.
+ */
+
+/** Which voice layer a call uses, in the order both clients offer them. */
+export const VOICE_CALL_ENGINES = ["codex", "local", "openai"] as const;
+export type VoiceCallEngine = (typeof VOICE_CALL_ENGINES)[number];
+
+export const VOICE_CALL_ROUTE = "/api/personal/voice/call";
+export const VOICE_HANGUP_ROUTE = "/api/personal/voice/hangup";
+export const VOICE_LOCAL_ROUTE = "/api/personal/voice/local";
+/** How often a client reads the server's view of a live call. */
+export const VOICE_CALL_REFRESH_MS = 1_500;
+/** Speech heard or said within this long counts as "now" for the call bar. */
+const SPEECH_FRESH_MS = 1_200;
+
+/** A thread on one environment; structurally the contracts' `ScopedThreadRef`. */
+export interface CallThreadRef<EnvironmentId extends string = string> {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: string;
+}
+
+export interface CallLine {
+  readonly at: number;
+  readonly speaker: "you" | "voice" | "call";
+  readonly text: string;
+}
+
+/** Why a call didn't start; the bar words it. A server refusal carries its own sentence. */
+export type CallError =
+  | { readonly kind: "microphone" }
+  | { readonly kind: "start" }
+  | { readonly kind: "server"; readonly message: string };
+
+export interface VoiceCallState<Ref extends CallThreadRef = CallThreadRef> {
+  readonly phase: "idle" | "connecting" | "live" | "ended";
+  readonly threadRef: Ref | null;
+  readonly callId: string | null;
+  readonly startedAt: number | null;
+  readonly muted: boolean;
+  /** When the voice last spoke and when William was last heard. */
+  readonly voiceAt: number;
+  readonly heardAt: number;
+  /** The server's view: the agent at work, a request waiting on William, the transcript. */
+  readonly working: boolean;
+  readonly pending: "approval" | "question" | null;
+  readonly transcript: ReadonlyArray<CallLine>;
+  readonly endReason: string | null;
+  readonly error: CallError | null;
+  /** Call bars shown inline in a composer for the call's thread (web only). */
+  readonly inlineBars: number;
+}
+
+export const idleVoiceCall: VoiceCallState<never> = {
+  phase: "idle",
+  threadRef: null,
+  callId: null,
+  startedAt: null,
+  muted: false,
+  voiceAt: 0,
+  heardAt: 0,
+  working: false,
+  pending: null,
+  transcript: [],
+  endReason: null,
+  error: null,
+  inlineBars: 0,
+};
+
+/** What the call bar says, in William's terms: who has the floor right now. */
+export type CallStatus =
+  | "connecting"
+  | "speaking"
+  | "listening"
+  | "your-turn"
+  | "working"
+  | "muted";
+
+export function callStatus(state: VoiceCallState<CallThreadRef>, now: number): CallStatus {
+  if (state.phase === "connecting") return "connecting";
+  if (now - state.voiceAt < SPEECH_FRESH_MS) return "speaking";
+  if (state.pending !== null) return "your-turn";
+  if (state.muted) return "muted";
+  if (now - state.heardAt < SPEECH_FRESH_MS) return "listening";
+  return state.working ? "working" : "listening";
+}
+
+/** Elapsed call time as m:ss. */
+export function formatCallTime(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+/** One event from the voice layer's `oai-events` data channel. */
+export interface VoiceDataEvent {
+  readonly type?: string;
+  readonly delta?: string;
+  readonly reason?: string;
+}
+
+/** The voice is talking or William is heard; GPT-Live and Codex (quicksilver) name these differently. */
+const VOICE_EVENTS = new Set([
+  "session.output_transcript.delta",
+  "output_transcript.added",
+  "turn.delta",
+]);
+const HEARD_EVENTS = new Set(["session.input_transcript.delta", "input_transcript.added"]);
+
+/** What a data-channel event means for the call bar. */
+export function classifyVoiceEvent(event: VoiceDataEvent): "voice" | "heard" | "closed" | null {
+  if (event.type === undefined) return null;
+  if (VOICE_EVENTS.has(event.type)) return "voice";
+  if (HEARD_EVENTS.has(event.type)) return "heard";
+  if (event.type === "session.closed") return "closed";
+  return null;
+}
+
+/** The fork route request: JSON in, JSON out; rejects on any failure. */
+export type CallRequest<EnvironmentId extends string = string> = (
+  environmentId: EnvironmentId,
+  route: string,
+  init?: {
+    readonly method?: "GET" | "POST";
+    readonly body?: string;
+    readonly timeoutMs?: number;
+  },
+) => Promise<unknown>;
+
+/** A WebRTC link to the voice layer (Codex or GPT-Live); audio both ways, events on a channel. */
+export interface PeerLink {
+  /** The local offer, with its ICE candidates gathered. */
+  readonly offer: () => Promise<string>;
+  readonly accept: (answerSdp: string) => Promise<void>;
+  readonly stop: () => void;
+}
+
+/** The local engine's routes, as the platform's audio loop calls them. */
+export interface LocalVoiceRoutes {
+  readonly hear: (pcm: Float32Array) => Promise<void>;
+  readonly speech: (after: number) => Promise<ReadonlyArray<LocalSpeechItem>>;
+  /** MP3, base64. */
+  readonly audio: (id: number) => Promise<string | null>;
+}
+
+export interface LocalSpeechItem {
+  readonly id: number;
+  readonly text: string;
+}
+
+/** What a client provides: its route request, microphone and audio links. */
+export interface CallPlatform<Microphone, EnvironmentId extends string = string> {
+  readonly request: CallRequest<EnvironmentId>;
+  readonly microphone: () => Promise<Microphone>;
+  readonly releaseMicrophone: (microphone: Microphone) => void;
+  readonly setMicrophoneEnabled: (microphone: Microphone, enabled: boolean) => void;
+  readonly openPeer: (
+    microphone: Microphone,
+    handlers: { readonly onEvent: (event: VoiceDataEvent) => void; readonly onFailed: () => void },
+  ) => PeerLink;
+  readonly openLocal: (
+    microphone: Microphone,
+    routes: LocalVoiceRoutes,
+    handlers: { readonly onHeard: () => void; readonly onSpeaking: () => void },
+  ) => Promise<{ readonly stop: () => void }>;
+  /** Whether a start failure means the microphone permission was refused. */
+  readonly isMicrophoneDenied: (error: unknown) => boolean;
+}
+
+/** The smallest store the controller needs; a zustand store fits. */
+export interface CallStore<Ref extends CallThreadRef> {
+  readonly getState: () => VoiceCallState<Ref>;
+  readonly setState: (
+    next:
+      | Partial<VoiceCallState<Ref>>
+      | ((state: VoiceCallState<Ref>) => Partial<VoiceCallState<Ref>>),
+  ) => void;
+}
+
+interface StartedCall {
+  readonly callId: string;
+  readonly sdp: string;
+}
+
+interface ServerCall {
+  readonly live: boolean;
+  readonly endReason: string | null;
+  readonly working: boolean;
+  readonly pending: "approval" | "question" | null;
+  readonly transcript: ReadonlyArray<CallLine>;
+}
+
+export function callStartError(error: unknown, microphoneDenied: boolean): CallError {
+  if (microphoneDenied) return { kind: "microphone" };
+  if (typeof error === "object" && error !== null && "body" in error) {
+    const body = (error as { body?: { error?: string } }).body;
+    if (typeof body?.error === "string") return { kind: "server", message: body.error };
+  }
+  return { kind: "start" };
+}
+
+/** Float32 PCM as base64, for a JSON body. */
+export function pcmToBase64(pcm: Float32Array): string {
+  const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+  let binary = "";
+  for (let index = 0; index < bytes.length; index += 0x8000)
+    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+  return btoa(binary);
+}
+
+/** Base64 Float32 PCM back to samples (the phone's native capture sends it this way). */
+export function base64ToPcm(base64: string): Float32Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  return new Float32Array(bytes.buffer, 0, Math.floor(bytes.byteLength / 4));
+}
+
+export interface VoiceCallController<Ref extends CallThreadRef> {
+  /** Starts a call on a thread. Resolves once the call is live or has failed. */
+  readonly startCall: (threadRef: Ref) => Promise<void>;
+  /** Hangs up: the server closes the session; the microphone and link are released here. */
+  readonly hangUp: () => Promise<void>;
+  readonly setMuted: (muted: boolean) => void;
+  readonly toggleMute: () => void;
+  /** Clears an ended call's bar. */
+  readonly dismissCall: () => void;
+  /** Reads the server's state of the live call: agent at work, pending request, transcript, end. */
+  readonly refreshCall: () => Promise<void>;
+}
+
+/**
+ * The call's control flow over a client's platform. `platform` is read per call, so tests can
+ * swap it; `onLive` and `onEnd` let a client mirror the call elsewhere (the phone's CallKit call).
+ */
+export function createVoiceCallController<Ref extends CallThreadRef, Microphone>(input: {
+  readonly store: CallStore<Ref>;
+  readonly platform: () => CallPlatform<Microphone, Ref["environmentId"]>;
+  readonly engine: () => VoiceCallEngine;
+  /** The pause, in ms, that ends William's turn; omitted, the server's default applies. */
+  readonly endOfTurnMs?: () => number | undefined;
+  /** The wall clock, for the call bar's times. */
+  readonly now: () => number;
+  readonly onLive?: (callId: string) => void;
+  readonly onEnd?: (reason: string) => void;
+}): VoiceCallController<Ref> {
+  const { store } = input;
+  interface Connection {
+    readonly microphone: Microphone;
+    readonly platform: CallPlatform<Microphone, Ref["environmentId"]>;
+    readonly environmentId: Ref["environmentId"];
+    stop: () => void;
+  }
+  let connection: Connection | null = null;
+  const idle = idleVoiceCall as VoiceCallState<Ref>;
+
+  const release = () => {
+    const current = connection;
+    connection = null;
+    if (current === null) return;
+    current.platform.releaseMicrophone(current.microphone);
+    current.stop();
+  };
+
+  const end = (reason: string) => {
+    const wasActive = connection !== null || store.getState().phase === "live";
+    release();
+    store.setState((state) =>
+      state.phase === "idle" ? state : { phase: "ended", endReason: state.endReason ?? reason },
+    );
+    if (wasActive) input.onEnd?.(store.getState().endReason ?? reason);
+  };
+
+  const live = (callId: string) => {
+    store.setState({ phase: "live", callId, startedAt: input.now() });
+    input.onLive?.(callId);
+  };
+
+  const requestStart = (
+    platform: CallPlatform<Microphone, Ref["environmentId"]>,
+    threadRef: Ref,
+    engine: VoiceCallEngine,
+    sdp: string,
+  ) =>
+    platform.request(threadRef.environmentId, VOICE_CALL_ROUTE, {
+      method: "POST",
+      body: JSON.stringify({
+        threadId: threadRef.threadId,
+        sdp,
+        engine,
+        endOfTurnMs: input.endOfTurnMs?.(),
+      }),
+      timeoutMs: 20_000,
+    }) as Promise<StartedCall>;
+
+  const startPeerCall = async (current: Connection, threadRef: Ref, engine: VoiceCallEngine) => {
+    const link = current.platform.openPeer(current.microphone, {
+      onEvent: (event) => {
+        const kind = classifyVoiceEvent(event);
+        if (kind === "voice") store.setState({ voiceAt: input.now() });
+        else if (kind === "heard") store.setState({ heardAt: input.now() });
+        else if (kind === "closed") end(event.reason ?? "closed");
+      },
+      onFailed: () => end("connection-lost"),
+    });
+    current.stop = link.stop;
+    const offer = await link.offer();
+    const answer = await requestStart(current.platform, threadRef, engine, offer);
+    if (connection !== current) return;
+    await link.accept(answer.sdp);
+    live(answer.callId);
+  };
+
+  const startLocalCall = async (current: Connection, threadRef: Ref) => {
+    const { platform, environmentId } = current;
+    const answer = await requestStart(platform, threadRef, "local", "");
+    if (connection !== current) return;
+    const call = `callId=${encodeURIComponent(answer.callId)}`;
+    const voice = await platform.openLocal(
+      current.microphone,
+      {
+        hear: async (pcm) => {
+          if (store.getState().muted) return;
+          await platform.request(environmentId, `${VOICE_LOCAL_ROUTE}/hear?${call}`, {
+            method: "POST",
+            body: JSON.stringify({ callId: answer.callId, pcm: pcmToBase64(pcm) }),
+            timeoutMs: 30_000,
+          });
+        },
+        speech: async (after) =>
+          (
+            (await platform.request(
+              environmentId,
+              `${VOICE_LOCAL_ROUTE}/speech?${call}&after=${after}`,
+            )) as { items: ReadonlyArray<LocalSpeechItem> }
+          ).items,
+        audio: async (id) =>
+          (
+            (await platform.request(environmentId, `${VOICE_LOCAL_ROUTE}/audio?${call}&id=${id}`, {
+              timeoutMs: 30_000,
+            })) as { mp3?: string }
+          ).mp3 ?? null,
+      },
+      {
+        onHeard: () => store.setState({ heardAt: input.now() }),
+        onSpeaking: () => store.setState({ voiceAt: input.now() }),
+      },
+    );
+    if (connection !== current) {
+      voice.stop();
+      return;
+    }
+    current.stop = voice.stop;
+    live(answer.callId);
+  };
+
+  const hangUp = async () => {
+    const { callId } = store.getState();
+    const current = connection;
+    end("hung-up");
+    if (callId === null || current === null) return;
+    await current.platform
+      .request(current.environmentId, VOICE_HANGUP_ROUTE, {
+        method: "POST",
+        body: JSON.stringify({ callId }),
+      })
+      .catch(() => undefined);
+  };
+
+  const startCall = async (threadRef: Ref) => {
+    if (store.getState().phase === "connecting") return;
+    if (store.getState().phase === "live") await hangUp();
+    const { inlineBars } = store.getState();
+    store.setState({ ...idle, inlineBars, phase: "connecting", threadRef });
+    const platform = input.platform();
+    const engine = input.engine();
+    try {
+      const microphone = await platform.microphone();
+      const current: Connection = {
+        microphone,
+        platform,
+        environmentId: threadRef.environmentId,
+        stop: () => undefined,
+      };
+      connection = current;
+      if (engine === "local") await startLocalCall(current, threadRef);
+      else await startPeerCall(current, threadRef, engine);
+    } catch (error) {
+      release();
+      store.setState((state) => ({
+        ...idle,
+        inlineBars: state.inlineBars,
+        phase: "ended",
+        threadRef,
+        error: callStartError(error, platform.isMicrophoneDenied(error)),
+      }));
+      input.onEnd?.("failed");
+    }
+  };
+
+  const setMuted = (muted: boolean) => {
+    if (connection !== null)
+      connection.platform.setMicrophoneEnabled(connection.microphone, !muted);
+    store.setState({ muted });
+  };
+
+  return {
+    startCall,
+    hangUp,
+    setMuted,
+    toggleMute: () => setMuted(!store.getState().muted),
+    dismissCall: () => {
+      release();
+      store.setState((state) => ({ ...idle, inlineBars: state.inlineBars }));
+    },
+    refreshCall: async () => {
+      const { callId, phase } = store.getState();
+      const current = connection;
+      if (phase !== "live" || callId === null || current === null) return;
+      const call = (await current.platform
+        .request(current.environmentId, `${VOICE_CALL_ROUTE}?callId=${encodeURIComponent(callId)}`)
+        .catch(() => null)) as ServerCall | null;
+      if (call === null || store.getState().callId !== callId) return;
+      store.setState({ working: call.working, pending: call.pending, transcript: call.transcript });
+      if (!call.live) {
+        store.setState({ endReason: call.endReason });
+        end(call.endReason ?? "ended");
+      }
+    },
+  };
+}

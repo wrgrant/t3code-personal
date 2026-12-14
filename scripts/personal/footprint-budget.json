@@ -1,6 +1,6 @@
 {
   "about": "Upstream footprint budget for the fork. files: per upstream file, the changed-line allowance (added + deleted vs the merge base with origin/main), the README feature it serves, and why the hook sits in that file. core: paths where every entry must give a reason. forbidden: paths the fork never edits. See Maintenance budget in apps/web/src/personal/README.md.",
-  "forkOnly": ["bin/t3-items", "bin/t3-tools"],
+  "forkOnly": ["bin/t3-items", "bin/t3-tools", "apps/mobile/modules/t3-personal-call/**"],
   "forbidden": ["apps/web/src/i18n/translations/*.json"],
   "core": [
     "packages/contracts/**",
@@ -396,9 +396,15 @@
       "why": "McpProviderSessionTools is the one value the server hands each adapter, so the optional nativeBlocks field carries the per-thread blocks to it; CODEX_DIRECT_ONLY_T3_TOOLS is the one list that puts a T3 tool on Codex's direct registration, which is how thread_tools (and its off line) and vault_search reach a Codex model that defers MCP tools."
     },
     "packages/shared/package.json": {
-      "lines": 16,
-      "feature": ["messageSearch", "mobileAgents", "mobileDecisionCard", "forkAttribution"],
-      "why": "Exports the shared personal modules so web, server and phone import one ranking, one agent-row model, one decision-card rule and one fork attribution."
+      "lines": 24,
+      "feature": [
+        "messageSearch",
+        "mobileAgents",
+        "mobileDecisionCard",
+        "forkAttribution",
+        "mobileVoiceCall"
+      ],
+      "why": "Exports the shared personal modules so web, server and phone import one ranking, one agent-row model, one decision-card rule and one fork attribution, and one voice-call controller for desktop and phone."
     },
     "apps/mobile/src/state/use-selected-thread-requests.ts": {
       "lines": 5,
@@ -474,6 +480,21 @@
       "lines": 6,
       "feature": "mobileModelPicker",
       "why": "The model sheet's picker stack and session context are private to this file, so the quick list's route registers there behind QUICK_MODEL_PICKER."
+    },
+    "apps/mobile/src/features/threads/ThreadComposer.tsx": {
+      "lines": 10,
+      "feature": "mobileVoiceCall",
+      "why": "The composer row is built inline; the call button sits beside the dictation button and the call bar above the composer."
+    },
+    "apps/mobile/package.json": {
+      "lines": 1,
+      "feature": "mobileVoiceCall",
+      "why": "The phone holds the Codex and OpenAI voice WebRTC link itself, which needs react-native-webrtc."
+    },
+    "pnpm-lock.yaml": {
+      "lines": 40,
+      "feature": "mobileVoiceCall",
+      "why": "The lockfile entries for react-native-webrtc."
     }
   }
 }
