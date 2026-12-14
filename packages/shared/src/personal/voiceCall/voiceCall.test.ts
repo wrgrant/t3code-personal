@@ -9,6 +9,7 @@ import {
   callStatus,
   classifyVoiceEvent,
   createVoiceCallController,
+  cutOffEngine,
   formatCallTime,
   idleVoiceCall,
   pcmToBase64,
@@ -173,7 +174,71 @@ describe("the call controller", () => {
     const { store, fake, controller } = setup();
     await controller.startCall(thread);
     fake.failed?.();
-    expect(store.getState()).toMatchObject({ phase: "ended", endReason: "connection-lost" });
+    await vi.waitFor(() =>
+      expect(store.getState()).toMatchObject({ phase: "ended", endReason: "connection-lost" }),
+    );
+  });
+
+  describe("a cut-off call", () => {
+    it("is a remote engine's call that ended without William or the idle timeout", () => {
+      const ended = {
+        ...idleVoiceCall,
+        phase: "ended" as const,
+        callEngine: "codex" as const,
+        endReason: "engine-closed",
+      };
+      expect(cutOffEngine(ended)).toBe("codex");
+      expect(cutOffEngine({ ...ended, endReason: "hung-up" })).toBeNull();
+      expect(cutOffEngine({ ...ended, endReason: "idle" })).toBeNull();
+      expect(cutOffEngine({ ...ended, callEngine: "local" })).toBeNull();
+      expect(cutOffEngine({ ...ended, error: { kind: "start" } })).toBeNull();
+      expect(cutOffEngine({ ...ended, phase: "live" })).toBeNull();
+    });
+
+    it("takes the server's reason when the link closes, so its idle hangup isn't a cut-off", async () => {
+      const { store, fake, controller } = setup();
+      await controller.startCall(thread);
+      fake.server = { live: false, endReason: "idle", working: false };
+      fake.events?.({ type: "session.closed", reason: "server" });
+      await vi.waitFor(() => expect(store.getState().phase).toBe("ended"));
+      expect(store.getState().endReason).toBe("idle");
+      expect(cutOffEngine(store.getState())).toBeNull();
+    });
+
+    it("continues the same thread on the local engine, telling the server what was cut off", async () => {
+      const { store, fake, controller, lifecycle } = setup("codex");
+      await controller.startCall(thread);
+      expect(store.getState().callEngine).toBe("codex");
+      fake.events?.({ type: "session.closed", reason: "rate_limited" });
+      await vi.waitFor(() => expect(cutOffEngine(store.getState())).toBe("codex"));
+      fake.server = { live: true, endReason: null, working: false };
+      await controller.continueOnLocal();
+      const start = fake.calls.filter(
+        (call) => call.route === "/api/personal/voice/call" && call.body !== undefined,
+      );
+      expect(start.at(-1)?.body).toEqual({
+        threadId: "thread-1",
+        sdp: "",
+        engine: "local",
+        continuesFrom: "codex",
+      });
+      expect(store.getState()).toMatchObject({
+        phase: "live",
+        callEngine: "local",
+        threadRef: thread,
+      });
+      expect(lifecycle).toEqual(["live:call-1", "end:rate_limited", "live:call-1"]);
+    });
+
+    it("offers nothing after a normal end", async () => {
+      const { store, fake, controller } = setup("codex");
+      await controller.startCall(thread);
+      await controller.hangUp();
+      const before = fake.calls.length;
+      await controller.continueOnLocal();
+      expect(fake.calls).toHaveLength(before);
+      expect(store.getState().phase).toBe("ended");
+    });
   });
 
   it("words a refused microphone and a server refusal", async () => {

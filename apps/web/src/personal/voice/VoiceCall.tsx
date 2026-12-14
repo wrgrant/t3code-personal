@@ -13,6 +13,8 @@ import { cn } from "~/lib/utils";
 import {
   type CallStatus,
   callStatus,
+  continueOnLocal,
+  cutOffEngine,
   dismissCall,
   formatCallTime,
   hangUp,
@@ -117,6 +119,37 @@ export function CallBar({
   const state = useVoiceCallStore();
   const label = useStatusLabel();
   const now = useNow(state.phase === "connecting" || state.phase === "live");
+
+  const cutOff = cutOffEngine(state);
+  if (cutOff !== null) {
+    // Cut off by a limit or an error: say so plainly, and offer the same call on this Mac.
+    return (
+      <div
+        role="alert"
+        className={cn(
+          "flex items-center gap-1 text-sm text-foreground",
+          floating && "rounded-full border bg-popover px-1.5 py-1 shadow-lg",
+        )}
+        data-voice-call-bar="cut-off"
+      >
+        <span className="min-w-0 truncate px-1">
+          {cutOff === "codex" ? gt`Codex voice cut off` : gt`OpenAI voice cut off`}
+        </span>
+        <ComposerControl
+          size={size}
+          className="shrink-0"
+          aria-label={gt`Continue the call on this Mac`}
+          onClick={() => void continueOnLocal()}
+        >
+          <ComposerControlIcon icon={PhoneIcon} size={size} />
+          <span data-composer-control-label>{gt`Continue on this Mac`}</span>
+        </ComposerControl>
+        <ComposerControl size={size} aria-label={gt`Dismiss`} onClick={dismissCall}>
+          <ComposerControlIcon icon={XIcon} size={size} />
+        </ComposerControl>
+      </div>
+    );
+  }
 
   if (state.phase === "ended") {
     const message =
@@ -231,7 +264,8 @@ export function VoiceCallControl(props: {
  */
 export function VoiceCallHost() {
   const phase = useVoiceCallStore((state) => state.phase);
-  const failed = useVoiceCallStore((state) => state.error !== null);
+  // A failure or a cut-off stays until dismissed, so it can be read and acted on.
+  const failed = useVoiceCallStore((state) => state.error !== null || cutOffEngine(state) !== null);
   const inline = useVoiceCallStore((state) => state.inlineBars);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors the server's call state, which changes without any client event
@@ -245,7 +279,7 @@ export function VoiceCallHost() {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- an ended call clears itself after a pause, a timer no event drives
   useEffect(() => {
-    // A failure stays until dismissed, so it can be read; a normal end clears itself.
+    // A normal end clears itself.
     if (phase !== "ended" || failed) return;
     const timer = window.setTimeout(dismissCall, ENDED_BAR_MS);
     return () => window.clearTimeout(timer);

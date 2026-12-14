@@ -174,6 +174,47 @@ it("says why a call couldn't start and keeps it until dismissed", async () => {
   await expect.element(screen.getByRole("button", { name: "Call this thread" })).toBeVisible();
 });
 
+it("says plainly when Codex cuts a call off, and continues it on this Mac in one tap", async () => {
+  using call = fakeCall();
+  await using screen = await render(<Composer />, { router: false });
+  await userEvent.click(screen.getByRole("button", { name: "Call this thread" }));
+  await expect.element(screen.getByRole("button", { name: "Hang up" })).toBeVisible();
+
+  // Codex closes the session on its own: a limit or an error, not William and not the idle rule.
+  call.emit({ type: "session.closed", reason: "rate_limited" });
+  await expect.element(screen.getByText("Codex voice cut off")).toBeVisible();
+  const keep = import.meta.env.VITE_VOICE_CALL_SHOTS === "1";
+  for (const theme of ["light", "dark"] as const) {
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    document.body.style.background = theme === "dark" ? "#0b0b0c" : "#ffffff";
+    if (keep)
+      await screen
+        .getByTestId("composer")
+        .screenshot({ path: `__screenshots__/call-cut-off-${theme}.png` });
+  }
+  document.documentElement.classList.remove("dark");
+  document.body.style.background = "";
+
+  await expect
+    .element(screen.getByRole("button", { name: "Continue the call on this Mac" }))
+    .toBeVisible();
+
+  await userEvent.click(screen.getByRole("button", { name: "Continue the call on this Mac" }));
+  await expect.element(screen.getByRole("button", { name: "Hang up" })).toBeVisible();
+  const starts = call.calls.filter(
+    (request) => request.route === "/api/personal/voice/call" && request.body !== undefined,
+  );
+  expect(starts.at(-1)?.body).toMatchObject({
+    threadId: "thread-voice",
+    engine: "local",
+    continuesFrom: "codex",
+  });
+  // The setting is untouched: the next fresh call is Codex again.
+  expect(useVoiceCallSettings.getState().engine).toBe("codex");
+  await userEvent.click(screen.getByRole("button", { name: "Hang up" }));
+  await expect.element(screen.getByText("Call ended")).toBeVisible();
+});
+
 it("captures the call bar in light and dark", async () => {
   using call = fakeCall();
   await using screen = await render(<Composer />, { router: false });

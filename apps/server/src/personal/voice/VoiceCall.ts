@@ -50,6 +50,8 @@ const StartBody = Schema.Struct({
   engine: Schema.optional(Schema.Literals(VOICE_ENGINES)),
   /** How long William's silence ends his turn (Settings › Personal); the server default if absent. */
   endOfTurnMs: Schema.optional(Schema.Number),
+  /** The engine of a call that was cut off, when this call continues it. */
+  continuesFrom: Schema.optional(Schema.Literals(VOICE_ENGINES)),
 });
 /** End-of-turn windows outside this range are clamped: shorter cuts him off, longer drags. */
 const END_OF_TURN_RANGE = { min: 300, max: 5_000 } as const;
@@ -307,6 +309,7 @@ const routes = (broker: VoiceBroker) =>
             body.value.sdp,
             body.value.engine,
             clampEndOfTurn(body.value.endOfTurnMs),
+            body.value.continuesFrom,
           )
           .pipe(Effect.result);
         if (started._tag === "Failure") return failure(started.failure);

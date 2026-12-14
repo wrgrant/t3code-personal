@@ -37,6 +37,8 @@ export type CallError =
 export interface VoiceCallState<Ref extends CallThreadRef = CallThreadRef> {
   readonly phase: "idle" | "connecting" | "live" | "ended";
   readonly threadRef: Ref | null;
+  /** The engine the call runs on, from the moment it starts. */
+  readonly callEngine: VoiceCallEngine | null;
   readonly callId: string | null;
   readonly startedAt: number | null;
   readonly muted: boolean;
@@ -58,6 +60,7 @@ export interface VoiceCallState<Ref extends CallThreadRef = CallThreadRef> {
 export const idleVoiceCall: VoiceCallState<never> = {
   phase: "idle",
   threadRef: null,
+  callEngine: null,
   callId: null,
   startedAt: null,
   muted: false,
@@ -88,6 +91,20 @@ export function callStatus(state: VoiceCallState<CallThreadRef>, now: number): C
   if (state.muted) return "muted";
   if (now - state.heardAt < SPEECH_FRESH_MS) return "listening";
   return state.working ? "working" : "listening";
+}
+
+/** Ends William chose or expected: his hang-up and the idle timeout. */
+const NORMAL_ENDS = new Set(["hung-up", "idle"]);
+
+/**
+ * The engine of a call that was cut off (a limit, an error, a dropped link), or null. Only a
+ * remote engine counts: a cut-off call can continue on the local one.
+ */
+export function cutOffEngine(state: VoiceCallState<CallThreadRef>): VoiceCallEngine | null {
+  if (state.phase !== "ended" || state.error !== null) return null;
+  if (state.callEngine === null || state.callEngine === "local") return null;
+  if (state.endReason === null || NORMAL_ENDS.has(state.endReason)) return null;
+  return state.callEngine;
 }
 
 /** Elapsed call time as m:ss. */
@@ -224,6 +241,8 @@ export function base64ToPcm(base64: string): Float32Array {
 export interface VoiceCallController<Ref extends CallThreadRef> {
   /** Starts a call on a thread. Resolves once the call is live or has failed. */
   readonly startCall: (threadRef: Ref) => Promise<void>;
+  /** After a cut-off, starts the same thread's call again on the local engine. */
+  readonly continueOnLocal: () => Promise<void>;
   /** Hangs up: the server closes the session; the microphone and link are released here. */
   readonly hangUp: () => Promise<void>;
   readonly setMuted: (muted: boolean) => void;
@@ -276,6 +295,28 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     if (wasActive) input.onEnd?.(store.getState().endReason ?? reason);
   };
 
+  /**
+   * The link closed on its own: the server's reason wins (its idle hangup also closes the link),
+   * else the link's own reason, which marks a cut-off.
+   */
+  const endFromServer = async (current: Connection, fallback: string) => {
+    const { callId } = store.getState();
+    let reason = fallback;
+    if (callId !== null) {
+      const call = (await current.platform
+        .request(
+          current.environmentId,
+          `${VOICE_CALL_ROUTE}?callId=${encodeURIComponent(callId)}`,
+          {
+            timeoutMs: 3_000,
+          },
+        )
+        .catch(() => null)) as ServerCall | null;
+      if (call?.endReason) reason = call.endReason;
+    }
+    if (connection === current) end(reason);
+  };
+
   const live = (callId: string) => {
     store.setState({ phase: "live", callId, startedAt: input.now() });
     input.onLive?.(callId);
@@ -286,6 +327,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     threadRef: Ref,
     engine: VoiceCallEngine,
     sdp: string,
+    continuesFrom?: VoiceCallEngine,
   ) =>
     platform.request(threadRef.environmentId, VOICE_CALL_ROUTE, {
       method: "POST",
@@ -294,6 +336,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         sdp,
         engine,
         endOfTurnMs: input.endOfTurnMs?.(),
+        continuesFrom,
       }),
       timeoutMs: 20_000,
     }) as Promise<StartedCall>;
@@ -304,9 +347,9 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         const kind = classifyVoiceEvent(event);
         if (kind === "voice") store.setState({ voiceAt: input.now() });
         else if (kind === "heard") store.setState({ heardAt: input.now() });
-        else if (kind === "closed") end(event.reason ?? "closed");
+        else if (kind === "closed") void endFromServer(current, event.reason ?? "closed");
       },
-      onFailed: () => end("connection-lost"),
+      onFailed: () => void endFromServer(current, "connection-lost"),
     });
     current.stop = link.stop;
     const offer = await link.offer();
@@ -316,9 +359,13 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     live(answer.callId);
   };
 
-  const startLocalCall = async (current: Connection, threadRef: Ref) => {
+  const startLocalCall = async (
+    current: Connection,
+    threadRef: Ref,
+    continuesFrom?: VoiceCallEngine,
+  ) => {
     const { platform, environmentId } = current;
-    const answer = await requestStart(platform, threadRef, "local", "");
+    const answer = await requestStart(platform, threadRef, "local", "", continuesFrom);
     if (connection !== current) return;
     const call = `callId=${encodeURIComponent(answer.callId)}`;
     const voice = await platform.openLocal(
@@ -372,13 +419,17 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
       .catch(() => undefined);
   };
 
-  const startCall = async (threadRef: Ref) => {
+  const startCall = async (
+    threadRef: Ref,
+    options?: { readonly engine: VoiceCallEngine; readonly continuesFrom: VoiceCallEngine },
+  ) => {
     if (store.getState().phase === "connecting") return;
     if (store.getState().phase === "live") await hangUp();
     const { inlineBars } = store.getState();
-    store.setState({ ...idle, inlineBars, phase: "connecting", threadRef });
+    const engine = options?.engine ?? input.engine();
+    // Before the platform: a client may shape it by the call's engine (the phone's CallKit mode).
+    store.setState({ ...idle, inlineBars, phase: "connecting", threadRef, callEngine: engine });
     const platform = input.platform();
-    const engine = input.engine();
     try {
       const microphone = await platform.microphone();
       const current: Connection = {
@@ -388,7 +439,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         stop: () => undefined,
       };
       connection = current;
-      if (engine === "local") await startLocalCall(current, threadRef);
+      if (engine === "local") await startLocalCall(current, threadRef, options?.continuesFrom);
       else await startPeerCall(current, threadRef, engine);
     } catch (error) {
       release();
@@ -410,7 +461,13 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
   };
 
   return {
-    startCall,
+    startCall: (threadRef) => startCall(threadRef),
+    continueOnLocal: async () => {
+      const state = store.getState();
+      const from = cutOffEngine(state);
+      if (from === null || state.threadRef === null) return;
+      await startCall(state.threadRef, { engine: "local", continuesFrom: from });
+    },
     hangUp,
     setMuted,
     toggleMute: () => setMuted(!store.getState().muted),

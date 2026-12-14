@@ -939,6 +939,13 @@ The call's state and control flow (`voiceCallStore.ts`) and the local engine's l
 (`localVoice.ts`) run on the shared `packages/shared/src/personal/voiceCall/`, which the phone uses
 too (`mobileVoiceCall`).
 
+**Cut-off calls.** When a Codex or OpenAI call ends by itself (a limit, an error, a dropped link;
+not William's hang-up and not the idle timeout), both call bars say so ("Codex voice cut off") and
+stay until dismissed, with one tap to continue the same thread on the local engine
+(`continueOnLocal` in the shared controller). That call's start carries `continuesFrom`, so its
+first words are that the call was cut off and the thread is as he left it. A closed link reads the
+server's end reason first, so the idle hangup never shows as a cut-off.
+
 Files: `apps/server/src/personal/voice/`, `apps/web/src/personal/voice/`, `apps/server/src/server.ts`
 
 ### `callAnywhere`

@@ -4,6 +4,7 @@ import {
   type CallPlatform,
   type CallStore,
   createVoiceCallController,
+  cutOffEngine,
   idleVoiceCall,
   VOICE_CALL_ENGINES,
   VOICE_CALL_REFRESH_MS,
@@ -175,7 +176,8 @@ let callTitle = "";
 const controller = createVoiceCallController({
   store,
   now: Date.now,
-  platform: () => phonePlatform(state.engine, callTitle),
+  // The call's own engine: a call continued after a cut-off runs local whatever the default.
+  platform: () => phonePlatform(state.callEngine ?? state.engine, callTitle),
   engine: () => state.engine,
   onLive: () => {
     void nativeCall?.connected();
@@ -201,7 +203,7 @@ export function startCall(threadRef: ScopedThreadRef, title: string): Promise<vo
   return controller.startCall(threadRef);
 }
 
-export const { hangUp, dismissCall } = controller;
+export const { hangUp, dismissCall, continueOnLocal } = controller;
 
 /** Mute from the app; CallKit is told so the car and lock screen agree. */
 export function toggleMute() {
@@ -225,11 +227,12 @@ function syncRefresh() {
     clearInterval(refreshTimer);
     refreshTimer = null;
   }
-  // A normal end clears itself; a failure stays until dismissed, so it can be read.
-  if (state.phase === "ended" && state.error === null && endedTimer === null) {
+  // A normal end clears itself; a failure or a cut-off stays until dismissed, so it can be read.
+  const settled = () => state.phase === "ended" && state.error === null && !cutOffEngine(state);
+  if (settled() && endedTimer === null) {
     endedTimer = setTimeout(() => {
       endedTimer = null;
-      if (state.phase === "ended" && state.error === null) controller.dismissCall();
+      if (settled()) controller.dismissCall();
     }, ENDED_BAR_MS);
   }
 }

@@ -22,6 +22,7 @@ export {
   type CallLine,
   type CallStatus,
   callStatus,
+  cutOffEngine,
   formatCallTime,
 } from "@t3tools/shared/personal/voiceCall";
 
@@ -129,4 +130,5 @@ const controller = createVoiceCallController({
   endOfTurnMs: () => useVoiceCallSettings.getState().endOfTurnMs,
 });
 
-export const { startCall, hangUp, toggleMute, dismissCall, refreshCall } = controller;
+export const { startCall, continueOnLocal, hangUp, toggleMute, dismissCall, refreshCall } =
+  controller;

@@ -5,7 +5,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
-import { type CallSnapshot, makeVoiceBroker, type VoiceDispatch } from "./broker.ts";
+import { type CallSnapshot, continuedLine, makeVoiceBroker, type VoiceDispatch } from "./broker.ts";
 import {
   DEFAULT_END_OF_TURN_MS,
   DELEGATION_WAIT_MS,
@@ -121,6 +121,20 @@ describe("voice call broker", () => {
         "no-thread",
       );
       assert.strictEqual(noKey.fake.starts.length + noThread.fake.starts.length, 0);
+    }),
+  );
+
+  it.effect("a call continuing a cut-off one says so first; a fresh call says nothing", () =>
+    Effect.gen(function* () {
+      const fresh = yield* setup();
+      yield* fresh.broker.start("thread-1", "offer", "openai");
+      assert.deepStrictEqual(fresh.fake.said, []);
+      const continued = yield* setup();
+      yield* continued.broker.start("thread-1", "offer", "openai", undefined, "codex");
+      assert.deepStrictEqual(continued.fake.said, [
+        { text: continuedLine("codex"), delegationId: null },
+      ]);
+      assert.include(continuedLine("codex"), "Codex voice call was cut off");
     }),
   );
 

@@ -44,7 +44,11 @@ export function createLocalVoiceLoop(input: {
   let playingItem: number | null = null;
   // Items already skipped by a barge-in.
   let skipThrough = 0;
-  const timers = input.timers ?? { setTimeout, clearTimeout };
+  // Wrapped, not passed bare: a browser's timers throw "Illegal invocation" off `globalThis`.
+  const timers = input.timers ?? {
+    setTimeout: setTimeout.bind(globalThis),
+    clearTimeout: clearTimeout.bind(globalThis),
+  };
   let timer: unknown;
 
   const detector = createUtteranceDetector({

@@ -2,6 +2,7 @@ import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contract
 import {
   type CallStatus,
   callStatus,
+  cutOffEngine,
   formatCallTime,
   type VoiceCallEngine,
 } from "@t3tools/shared/personal/voiceCall";
@@ -13,6 +14,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { cn } from "../../lib/cn";
 import {
+  continueOnLocal,
   dismissCall,
   hangUp,
   type PhoneCallState,
@@ -178,6 +180,45 @@ export function VoiceCallBar(props: {
   const now = useNow(active);
   if (state.phase === "idle" || !sameThread(state.threadRef, props.environmentId, props.threadId))
     return null;
+
+  const cutOff = cutOffEngine(state);
+  if (cutOff !== null) {
+    // Cut off by a limit or an error: say so plainly, and offer the same call on the Mac's voice.
+    return (
+      <View
+        className="mb-2 items-center gap-2 self-center rounded-2xl bg-subtle-strong px-4 py-2"
+        testID="voice-call-bar-cut-off"
+      >
+        <Text accessibilityRole="alert" className="text-center text-sm text-foreground">
+          {cutOff === "codex"
+            ? gt`Codex voice cut off. The thread is untouched.`
+            : gt`OpenAI voice cut off. The thread is untouched.`}
+        </Text>
+        <View className="flex-row items-center gap-4">
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt`Continue the call on the Mac's voice`}
+            onPress={() => void continueOnLocal()}
+            testID="voice-call-continue-local"
+          >
+            <Text className="text-sm font-semibold text-primary">{gt`Continue on the Mac`}</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt`Dismiss`}
+            onPress={dismissCall}
+          >
+            <SymbolView
+              name="xmark"
+              size={14}
+              tintColorClassName="accent-icon-muted"
+              type="monochrome"
+            />
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
 
   if (state.phase === "ended") {
     const message =

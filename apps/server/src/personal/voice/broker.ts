@@ -49,6 +49,17 @@ export const VOICE_ENGINES = ["codex", "local", "openai"] as const;
 export type VoiceEngineName = (typeof VOICE_ENGINES)[number];
 export const DEFAULT_ENGINE: VoiceEngineName = "codex";
 
+const ENGINE_NAMES: Record<VoiceEngineName, string> = {
+  codex: "Codex voice",
+  local: "the Mac's voice",
+  openai: "OpenAI voice",
+};
+
+/** What a call says when it continues one that was cut off. */
+export function continuedLine(from: VoiceEngineName): string {
+  return `The ${ENGINE_NAMES[from]} call was cut off. I'm back on this Mac, and the thread is just as you left it.`;
+}
+
 export interface CallSnapshot {
   readonly callId: string;
   readonly threadId: string;
@@ -183,6 +194,8 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     sdpOffer: string,
     engineName: VoiceEngineName = DEFAULT_ENGINE,
     endOfTurnMs: number = DEFAULT_END_OF_TURN_MS,
+    /** The engine whose call was cut off, when this call continues it on another engine. */
+    continuesFrom?: VoiceEngineName,
   ) {
     // One call at a time keeps the cost and the audio obvious.
     for (const call of calls.values())
@@ -311,6 +324,9 @@ export function makeVoiceBroker(deps: BrokerDeps) {
       yield* Queue.offer(inputs, { type: "hangup", reason: "attach-failed" });
       return yield* Effect.fail<VoiceCallError>({ reason: "engine", message: "attach failed" });
     }
+    // A call that picks up after a cut-off says so before anything else.
+    if (continuesFrom !== undefined && continuesFrom !== engine.name)
+      session.say(continuedLine(continuesFrom), null);
     // A request already waiting when the call starts is the first thing said.
     if (relay.pending?.kind === "approval")
       session.say(`The agent needs approval: ${relay.pending.prompt}. Approve or deny?`, null);
