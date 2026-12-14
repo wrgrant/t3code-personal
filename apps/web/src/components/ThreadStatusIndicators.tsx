@@ -1343,7 +1343,7 @@ export function ThreadRowLeadingStatus({
       ) : rowStatus === "approval" ? (
         <ShieldQuestionIcon aria-hidden className="size-4 text-warning-foreground" />
       ) : rowStatus === "working" || rowStatus === "preparing" ? (
-        <ThreadWorkingDot delegated={personal.workersRunning} />
+        <ThreadWorkingDot />
       ) : rowStatus === "ready" && threadStatus?.completion ? (
         <PaletteDoneDot threadKey={scopedThreadKey(threadRef)} />
       ) : null;
