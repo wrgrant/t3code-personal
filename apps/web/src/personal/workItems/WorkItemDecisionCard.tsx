@@ -11,7 +11,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { msg, useGT } from "gt-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 
 import ChatMarkdown from "~/components/ChatMarkdown";
 import { ComposerBanner } from "~/components/chat/ComposerBanner";
@@ -25,7 +25,15 @@ import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { useCardAttachment } from "./CardAttachment";
-import { isDecisionCard, withoutAttachmentCopy } from "./decisionCards";
+import {
+  decisionItemId,
+  draftForCard,
+  isDecisionCard,
+  orphanedAnswers,
+  unsentAnswerKey,
+  unsentAnswers,
+  withoutAttachmentCopy,
+} from "./decisionCards";
 import { type CardAttachment, fetchDecisionAttachment } from "./workItemsClient";
 
 type AtomResult = AtomCommandResult<unknown, unknown>;
@@ -63,24 +71,40 @@ export function WorkItemDecisionCard({
   onAnswered?: ((text: string) => void) | undefined;
 }) {
   const projection = useQuietThreadProjection(threadRef)?.projection ?? null;
-  const decision =
-    projection === null
-      ? undefined
-      : derivePendingThreadRequests(projection).userInputs.find(
-          (input) =>
-            isDecisionCard(input) && (requestId === undefined || input.requestId === requestId),
-        );
-  if (decision === undefined) return projection === null ? null : (closed ?? null);
+  const pending = projection === null ? [] : derivePendingThreadRequests(projection).userInputs;
+  const decision = pending.find(
+    (input) => isDecisionCard(input) && (requestId === undefined || input.requestId === requestId),
+  );
+  const notices =
+    projection === null ? null : (
+      <UnsentAnswerNotices
+        threadRef={threadRef}
+        itemId={requestId === undefined ? undefined : decisionItemId(requestId)}
+        openRequestIds={pending.filter(isDecisionCard).map((input) => input.requestId)}
+      />
+    );
+  if (decision === undefined) {
+    if (projection === null) return null;
+    return (
+      <>
+        {notices}
+        {closed ?? null}
+      </>
+    );
+  }
   return (
-    <DecisionCard
-      key={decision.requestId}
-      prompt={decision}
-      threadRef={threadRef}
-      cwd={cwd}
-      label={label}
-      onOpenFile={onOpenFile}
-      onAnswered={onAnswered}
-    />
+    <>
+      {notices}
+      <DecisionCard
+        key={decision.requestId}
+        prompt={decision}
+        threadRef={threadRef}
+        cwd={cwd}
+        label={label}
+        onOpenFile={onOpenFile}
+        onAnswered={onAnswered}
+      />
+    </>
   );
 }
 
@@ -117,6 +141,9 @@ function DecisionCard({
   const { requestId } = prompt;
   const loaded = useDecisionAttachment(threadRef, requestId, question?.question);
   const attachment = useCardAttachment(loaded?.attachment, threadRef, onOpenFile);
+  const answerKey = unsentAnswerKey(environmentId, threadId, requestId);
+  // Read once: the card owns its draft from here, and writes it back as it changes.
+  const [start] = useState(() => draftForCard(unsentAnswers.get(answerKey), requestId));
   if (question === undefined) return null;
   return (
     <DecisionCardView
@@ -134,7 +161,11 @@ function DecisionCard({
       actions={attachment.actions}
       options={question.options}
       canOperate={canOperate}
+      initialDraft={start.text}
+      carried={start.carried}
+      onDraftChange={(text) => unsentAnswers.set(answerKey, requestId, text)}
       onSend={async (text) => {
+        unsentAnswers.set(answerKey, requestId, text, true);
         const failure = failureOf(
           await respond({
             environmentId,
@@ -142,7 +173,12 @@ function DecisionCard({
           }),
           m(msg("Failed to submit user input.")),
         );
-        if (failure === undefined) onAnswered?.(text);
+        if (failure === undefined) {
+          unsentAnswers.clear(answerKey);
+          onAnswered?.(text);
+        } else {
+          unsentAnswers.set(answerKey, requestId, text);
+        }
         return failure;
       }}
       onDismiss={async () =>
@@ -219,6 +255,9 @@ export function DecisionCardView({
   canOperate,
   onSend,
   onDismiss,
+  initialDraft = "",
+  carried = false,
+  onDraftChange,
 }: {
   header: string;
   /** A short accent label in front of the question, such as "Next action". */
@@ -232,9 +271,15 @@ export function DecisionCardView({
   canOperate: boolean;
   onSend: (text: string) => Promise<string | undefined>;
   onDismiss: () => Promise<string | undefined>;
+  /** Words already written for this item: this card's own, or an earlier card's (`carried`). */
+  initialDraft?: string;
+  /** `initialDraft` was written for an earlier card on the item, before it changed. */
+  carried?: boolean;
+  onDraftChange?: ((text: string) => void) | undefined;
 }) {
   const gt = useGT();
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(initialDraft);
+  const [kept, setKept] = useState(carried);
   const [responding, setResponding] = useState(false);
   const [chosen, setChosen] = useState<string | undefined>(undefined);
   const [failure, setFailure] = useState<Failure | undefined>(undefined);
@@ -322,12 +367,21 @@ export function DecisionCardView({
               placeholder={gt`Your answer`}
               value={draft}
               disabled={disabled}
-              onChange={(event) => setDraft(event.currentTarget.value)}
+              onChange={(event) => {
+                setDraft(event.currentTarget.value);
+                setKept(false);
+                onDraftChange?.(event.currentTarget.value);
+              }}
             />
             <Button type="submit" size="sm" disabled={disabled || !draft.trim()}>
               {gt`Send`}
             </Button>
           </form>
+          {kept && draft.trim() !== "" && (
+            <div role="status" className="text-muted-foreground">
+              {gt`Kept your unsent answer from the earlier card. The ask changed since you wrote it, so check it before you send.`}
+            </div>
+          )}
           {withdrawn && failure !== undefined && (
             <div role="alert" className="text-muted-foreground">
               {failure.message.slice(failure.message.indexOf(WITHDRAWN))}
@@ -358,4 +412,79 @@ export function DecisionCardView({
 /** The accent label in front of an ask's question, on the Work page's rows and its card. */
 export function NextActionLabel({ children }: { children: ReactNode }) {
   return <span className="font-medium text-info-foreground text-xs">{children}</span>;
+}
+
+/**
+ * Answers written in this thread (or for `itemId`) whose card closed before they were sent, each
+ * as a "Not sent" notice until William dismisses it.
+ */
+function UnsentAnswerNotices({
+  threadRef,
+  itemId,
+  openRequestIds,
+}: {
+  threadRef: ScopedThreadRef;
+  itemId?: string | undefined;
+  openRequestIds: ReadonlyArray<string>;
+}) {
+  const kept = useSyncExternalStore(unsentAnswers.subscribe, unsentAnswers.all, unsentAnswers.all);
+  const orphans = orphanedAnswers(
+    kept,
+    { environmentId: threadRef.environmentId, threadId: threadRef.threadId, itemId },
+    openRequestIds,
+  );
+  return orphans.map(([key, answer]) => (
+    <UnsentAnswerView key={key} text={answer.text} onDismiss={() => unsentAnswers.clear(key)} />
+  ));
+}
+
+/** On the Work page, an item with no open card: its unsent answer, if any. */
+export function ItemUnsentAnswer({
+  threadRef,
+  itemId,
+}: {
+  threadRef: ScopedThreadRef;
+  itemId: string;
+}) {
+  return <UnsentAnswerNotices threadRef={threadRef} itemId={itemId} openRequestIds={[]} />;
+}
+
+/**
+ * Words William wrote on a card that closed before they reached the agent (answered elsewhere,
+ * withdrawn, or replaced while he was offline). Shown, with a copy, until he dismisses them.
+ */
+export function UnsentAnswerView({ text, onDismiss }: { text: string; onDismiss: () => void }) {
+  const gt = useGT();
+  const [copied, setCopied] = useState(false);
+  return (
+    <div
+      role="alert"
+      aria-label={gt`Unsent answer`}
+      className="mb-2 space-y-2 rounded-lg border border-border bg-card px-3 py-2 text-sm"
+    >
+      <p className="text-destructive-foreground">
+        {gt`Not sent: this card closed before your answer reached the agent. Your answer:`}
+      </p>
+      <p className="whitespace-pre-wrap break-words rounded-md bg-muted px-2 py-1 text-foreground">
+        {text}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() =>
+            void navigator.clipboard.writeText(text).then(
+              () => setCopied(true),
+              () => undefined,
+            )
+          }
+        >
+          {copied ? gt`Copied` : gt`Copy`}
+        </Button>
+        <Button size="sm" variant="ghost" onClick={onDismiss}>
+          {gt`Dismiss`}
+        </Button>
+      </div>
+    </div>
+  );
 }

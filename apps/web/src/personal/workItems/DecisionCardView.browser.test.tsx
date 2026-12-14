@@ -7,7 +7,7 @@ import type { ReactNode } from "react";
 
 import { render } from "../../../test/render";
 import { CardAttachmentView, OpenButtons } from "./CardAttachment";
-import { DecisionCardView } from "./WorkItemDecisionCard";
+import { DecisionCardView, UnsentAnswerView } from "./WorkItemDecisionCard";
 
 const options = [
   { label: "Matte", description: "Matches the trim" },
@@ -51,6 +51,50 @@ it("keeps a failed answer on the card with the reason and a Retry", async () => 
   await userEvent.click(alert.getByRole("button", { name: "Retry" }));
   expect(onSend.mock.calls).toEqual([["Matte"], ["Matte"]]);
   await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+});
+
+it("starts a revised item's card from the words written on the earlier card, and says so", async () => {
+  const words = "Two fixes on v1: swap the headline, cut pricing. Does the CTA still work?";
+  const onSend = vi.fn<(text: string) => Promise<string | undefined>>(() =>
+    Promise.resolve(undefined),
+  );
+  const onDraftChange = vi.fn<(text: string) => void>();
+  await using screen = await render(
+    <DecisionCardView
+      header="Launch post"
+      body={<p>Review v2?</p>}
+      options={[]}
+      canOperate
+      initialDraft={words}
+      carried
+      onDraftChange={onDraftChange}
+      onSend={onSend}
+      onDismiss={() => Promise.resolve(undefined)}
+    />,
+    { router: false },
+  );
+  await expect.element(screen.getByRole("textbox", { name: "Your answer" })).toHaveValue(words);
+  await expect
+    .element(screen.getByText(/Kept your unsent answer from the earlier card/u))
+    .toBeVisible();
+  // Editing it makes it this card's answer.
+  await userEvent.type(screen.getByRole("textbox", { name: "Your answer" }), " (v2 too)");
+  await expect.element(screen.getByText(/Kept your unsent answer/u)).not.toBeInTheDocument();
+  expect(onDraftChange).toHaveBeenLastCalledWith(`${words} (v2 too)`);
+  await userEvent.click(screen.getByRole("button", { name: "Send" }));
+  expect(onSend.mock.calls).toEqual([[`${words} (v2 too)`]]);
+});
+
+it("shows words whose card closed before they were sent, until William dismisses them", async () => {
+  const onDismiss = vi.fn();
+  await using screen = await render(<UnsentAnswerView text="Approve" onDismiss={onDismiss} />, {
+    router: false,
+  });
+  const notice = screen.getByRole("alert", { name: "Unsent answer" });
+  await expect.element(notice.getByText(/^Not sent: this card closed/u)).toBeVisible();
+  await expect.element(notice.getByText("Approve", { exact: true })).toBeVisible();
+  await userEvent.click(notice.getByRole("button", { name: "Dismiss" }));
+  expect(onDismiss).toHaveBeenCalledOnce();
 });
 
 it("shows a thrown failure too, never nothing", async () => {

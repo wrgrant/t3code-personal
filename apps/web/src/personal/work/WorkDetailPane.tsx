@@ -10,7 +10,11 @@ import { isMarkdownPreviewFile } from "~/components/files/filePreviewMode";
 import { useProjectFileQuery } from "~/components/files/projectFilesQueryState";
 import { Button } from "~/components/ui/button";
 import { primaryServerKeybindingsAtom } from "~/state/server";
-import { useDecisionAttachment, WorkItemDecisionCard } from "../workItems/WorkItemDecisionCard";
+import {
+  ItemUnsentAnswer,
+  useDecisionAttachment,
+  WorkItemDecisionCard,
+} from "../workItems/WorkItemDecisionCard";
 import type { IndexedWorkItem } from "./workSearch";
 
 // T3's own file viewer (markdown, images, video, PDFs), as the thread's side panel shows files.
@@ -97,7 +101,9 @@ export function WorkDetailPane(props: {
             </p>
           }
         />
-      ) : null}
+      ) : (
+        <ItemUnsentAnswer threadRef={threadRef} itemId={item.id} />
+      )}
       {file !== undefined && (
         <AttachedFile path={file} item={item} threadRef={threadRef} onClose={() => setFile(null)} />
       )}
