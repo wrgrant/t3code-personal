@@ -316,9 +316,11 @@ voice and the idle timeout are the desktop's; the server is unchanged.
   CallKit hang-up or mute (car, lock screen) reaches the call through `onEnded` and `onMuted`; an
   incoming phone call that is answered ends the voice call. Where CallKit refuses (some
   simulators) the module runs the session itself and the call goes on without the system UI.
-  No CarPlay entitlement is needed for this: CallKit calls appear in CarPlay on their own. A
-  CarPlay app of its own (a list of threads to call from the car's screen) needs Apple's CarPlay
-  communication entitlement; see the voice receipt for whether that is worth asking for.
+  CallKit needs no CarPlay entitlement and routes the call's audio to the car; whether the car's
+  screen shows the call is unconfirmed until a drive test (a developer reports an outgoing CallKit
+  call on iOS 27.2 beta did not). A CarPlay app of its own needs an Apple CarPlay entitlement
+  (communication, or the newer voice-based conversational category); the voice receipt
+  (`outputs/t3-personal-phone-voice/`) has the recommendation.
 - **The bar:** the phone button sits beside the mic; long-press picks the engine (kept on the
   phone). On a call the bar above the composer shows who has the floor (the desktop's words),
   the time, where the audio goes (CarPlay, a Bluetooth device, Speaker), mute and hang up; its
