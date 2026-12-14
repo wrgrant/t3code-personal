@@ -819,6 +819,34 @@ option's number or label answers a question. Anything unclear is asked again, ne
 
 Files: `apps/server/src/personal/voice/`, `apps/web/src/personal/voice/`, `apps/server/src/server.ts`
 
+### `crossProjectDelegate`
+
+`delegate_task` can start a child in another local project: `target.projectId` names it, with or
+without `isolation: "worktree"`. Upstream runs every local child in the caller's project and
+refuses any other `target.projectId` (it was added for linked environments). Area agents live in
+the Vault project while their workers build in code repositories, so the fork lifts that.
+
+The child is a full child of the caller: its task node, completion wake, `task_status`,
+`task_cancel` and `t3_thread_send` all key on the parent thread, as for a same-project child.
+Without isolation it starts in the target project's root; with `worktree`, T3 prepares the
+worktree in the target repository from its checked-out commit, and storage cleanup removes it
+when the parent settles, as for a same-project child. Provider enablement, runtime policy and
+worktree cleanup settings follow the child's project; the runtime-mode ceiling is still the
+caller's. An unknown, deleted or archived project is refused with `invalid_request`.
+
+- **Hooks:** `OrchestratorMcpService.ts` `delegateTask` calls `placeDelegation`
+  (`apps/server/src/personal/crossProjectDelegate.ts`), which returns the caller placed in the
+  target project's root (no worktree, no branch); the rest of `delegateTask` reads that view, so
+  upstream's model scan, enablement filter and worktree base all see the target project. The
+  command carries `projectId` only when it differs.
+- **Core edits:** `orchestrationV2.ts` adds optional `projectId` to `delegated_task.request`;
+  `Orchestrator.ts` builds the child thread in that project with no worktree or branch;
+  `ThreadManagementService.ts` checks provider enablement for the child's project;
+  `storageCleanup.ts` drops the same-project condition from the parent-settlement chain. No
+  generic seam fits: the child's project is part of the command that creates it.
+
+Files: `apps/server/src/personal/crossProjectDelegate.ts`, `apps/server/src/mcp/OrchestratorMcpService.ts`, `apps/server/src/mcp/OrchestratorMcpService.test.ts`, `packages/contracts/src/orchestratorMcp.ts`, `packages/contracts/src/orchestrationV2.ts`, `apps/server/src/orchestration-v2/Orchestrator.ts`, `apps/server/src/orchestration-v2/ThreadManagementService.ts`, `apps/server/src/storageCleanup.ts`, `apps/server/src/storageCleanup.test.ts`
+
 ### `personalSettings`
 
 Settings › Personal holds the fork's own settings: Default tools (each server's default, its

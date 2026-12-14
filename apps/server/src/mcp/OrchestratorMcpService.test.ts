@@ -2508,6 +2508,103 @@ describe("OrchestratorMcpService provider resolution", () => {
       ),
   );
 
+  // Fork (personal/crossProjectDelegate.ts): target.projectId names another local project.
+  it.live.each(["worktree", "shared", "same project"] as const)(
+    "delegates into another local project (%s)",
+    (isolation) =>
+      Effect.gen(function* () {
+        const git = yield* GitVcsDriver.GitVcsDriver;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const codeRoot = yield* fileSystem.realPath(
+          yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-mcp-cross-project-" }),
+        );
+        for (const args of [
+          ["init", "-b", "main"],
+          ["commit", "--allow-empty", "-m", "main"],
+        ]) {
+          yield* git.execute({ operation: "cross-project-test", cwd: codeRoot, args: [...args] });
+        }
+        const head = yield* git.resolveCommit({ cwd: codeRoot, revision: "HEAD" });
+        const codeProject = ProjectId.make("project:mcp-cross-code");
+        const commands: Array<Record<string, unknown>> = [];
+        const task = { id: taskId, threadId: parentThreadId, origin: "app_owned", childThreadId };
+        const fullTask = { ...task, providerInstanceId: codexInstanceId, model: "gpt-5.4" };
+        const dependencies = Layer.mergeAll(
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            getThreadRecords: (threadId) =>
+              Effect.succeed(
+                threadId === parentThreadId
+                  ? parentProjection(
+                      commands.length > 0 ? [{ ...fullTask, status: "running", result: null }] : [],
+                    )
+                  : childProjection,
+              ),
+            dispatch: (command) =>
+              Effect.sync(() => {
+                commands.push(command as never);
+                return { storedEvents: [{ event: { type: "subagent.updated", payload: task } }] };
+              }) as never,
+          }),
+          ServerSettings.layerTest(),
+          providerRegistryLayer([
+            providerSnapshot({
+              instanceId: codexInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "gpt-5.4",
+            }),
+          ]),
+          adapterRegistryLayer([codexInstanceId]),
+          Layer.mock(ProjectService.ProjectService)({
+            getById: (id) =>
+              Effect.succeedSome({
+                id,
+                title: id,
+                workspaceRoot: id === codeProject ? codeRoot : "/notes",
+              } as never),
+          }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+          Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+            isNonGitProject: () => Effect.succeed(false),
+          }),
+          Layer.succeed(GitVcsDriver.GitVcsDriver, git),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          yield* service.delegateTask(scope, {
+            task: "Change the code.",
+            ...(isolation === "worktree" ? { isolation } : {}),
+            ...(isolation === "same project" ? {} : { target: { projectId: codeProject } }),
+            mode: "async",
+            clientRequestId: `cross-project-${isolation}`,
+          });
+        }).pipe(Effect.provide(OrchestratorMcpService.layer.pipe(Layer.provide(dependencies))));
+        assert.deepEqual(
+          [commands[0]?.projectId, commands[0]?.workspaceStrategy],
+          {
+            worktree: [
+              codeProject,
+              { type: "worktree", baseRef: head.commitSha, startFromOrigin: false },
+            ],
+            shared: [codeProject, undefined],
+            "same project": [undefined, undefined],
+          }[isolation],
+        );
+      }).pipe(
+        Effect.provide(
+          GitVcsDriver.layer.pipe(
+            Layer.provideMerge(
+              ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-cross-project-" }),
+            ),
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ),
+        Effect.scoped,
+      ),
+  );
+
   it.effect("driver-only delegation skips an instance the project turned off", () =>
     Effect.gen(function* () {
       const altInstanceId = ProviderInstanceId.make("codex-alt");

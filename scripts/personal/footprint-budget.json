@@ -10,6 +10,31 @@
     "apps/server/src/persistence/**"
   ],
   "files": {
+    "apps/server/src/mcp/OrchestratorMcpService.ts": {
+      "lines": 14,
+      "feature": "crossProjectDelegate",
+      "why": "delegate_task replaces upstream's same-project refusal with placeDelegation (personal/crossProjectDelegate.ts), which hands the rest of delegateTask the caller placed in the target project, and passes that projectId on the command."
+    },
+    "apps/server/src/mcp/OrchestratorMcpService.test.ts": {
+      "lines": 97,
+      "feature": "crossProjectDelegate",
+      "why": "The delegate_task wiring test needs this file's mocked service fixtures, which new fork test files may not use (the no-mock rule)."
+    },
+    "packages/contracts/src/orchestratorMcp.ts": {
+      "lines": 2,
+      "feature": "crossProjectDelegate",
+      "why": "delegate_task's target.projectId description tells agents it now names a local project too."
+    },
+    "apps/server/src/storageCleanup.ts": {
+      "lines": 1,
+      "feature": "crossProjectDelegate",
+      "why": "A child's worktree is removed when its parent settles even when the parent is in another project; the same-project condition blocked that for cross-project children."
+    },
+    "apps/server/src/storageCleanup.test.ts": {
+      "lines": 5,
+      "feature": "crossProjectDelegate",
+      "why": "Adds a cross-project scenario to upstream's subagent settlement cases, which own the cleanup fixture."
+    },
     "README.md": {
       "lines": 3,
       "feature": "maintenance",
@@ -161,9 +186,9 @@
       "why": "The worker runs outbox effects; the decision.close case is one line that delegates to the fork's decisionEffect."
     },
     "apps/server/src/orchestration-v2/Orchestrator.ts": {
-      "lines": 20,
-      "feature": "workItems",
-      "why": "Runtime requests, queued runs and their commit under the thread lock belong to the orchestrator and have no seam, so one-line hooks plan the fork's extension.dispatch command, refuse a late answer to a withdrawn decision card with its reason before upstream's not-pending check, shape a decision answer, revalidate a queued work-item wake, allow those commands to commit no events, and keep work-item cards open when the thread is settled; the logic is in personal/workItems/orchestratorHooks.ts."
+      "lines": 24,
+      "feature": ["workItems", "crossProjectDelegate"],
+      "why": "Runtime requests, queued runs and their commit under the thread lock belong to the orchestrator and have no seam, so one-line hooks plan the fork's extension.dispatch command, refuse a late answer to a withdrawn decision card with its reason before upstream's not-pending check, shape a decision answer, revalidate a queued work-item wake, allow those commands to commit no events, and keep work-item cards open when the thread is settled; the logic is in personal/workItems/orchestratorHooks.ts. A delegated_task.request that names another project builds its child thread in that project's root, never the parent's checkout (4 lines where the child is built)."
     },
     "apps/server/src/orchestration-v2/ProviderTurnStartService.ts": {
       "lines": 14,
@@ -171,9 +196,9 @@
       "why": "The provider turn's text is built only here, so the fork's turn context (first-message recall, then the state-of-play block) and the decision preface (derived from the answer's message id) wrap it with one call each; the call passes the message so recall knows the user's own words and its id."
     },
     "apps/server/src/orchestration-v2/ThreadManagementService.ts": {
-      "lines": 2,
-      "feature": "workItems",
-      "why": "Carries a queued wake's notification onto the stored message so the orchestrator can revalidate it when the run starts."
+      "lines": 4,
+      "feature": ["workItems", "crossProjectDelegate"],
+      "why": "Carries a queued wake's notification onto the stored message so the orchestrator can revalidate it when the run starts. The provider-enablement check for delegated_task.request reads the child's project when the command names one."
     },
     "apps/server/src/orchestration-v2/ThreadSearch.test.ts": {
       "lines": 17,
@@ -381,9 +406,9 @@
       "why": "Knip has no include file, so fork-only entry points (scripts/personal, the work-items and thread-tools CLIs) are listed here or flagged unused."
     },
     "packages/contracts/src/orchestrationV2.ts": {
-      "lines": 7,
-      "feature": "workItems",
-      "why": "A generic internal extension.dispatch command (opaque Json payload) is the one way fork code can have the orchestrator commit events under the thread lock with a receipt; decision cards need that because the pending runtime request drives the non-blocking card and the relay's push. Everything else rides in request and message ids or fork storage."
+      "lines": 9,
+      "feature": ["workItems", "crossProjectDelegate"],
+      "why": "A generic internal extension.dispatch command (opaque Json payload) is the one way fork code can have the orchestrator commit events under the thread lock with a receipt; decision cards need that because the pending runtime request drives the non-blocking card and the relay's push. Everything else rides in request and message ids or fork storage. delegated_task.request carries an optional projectId so a local child can run in another project (2 lines)."
     },
     "packages/provider-core/src/server/mcpSession.ts": {
       "lines": 13,
