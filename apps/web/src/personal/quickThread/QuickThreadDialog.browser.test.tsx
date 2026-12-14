@@ -38,11 +38,6 @@ vi.mock(
   },
 );
 
-vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
-  ...(await original()),
-  trackRpcRequestSent: () => {},
-}));
-
 async function openOnThread(name: string) {
   await page.viewport(1280, 800);
   const thread = threadWithHistory(name, 1);

@@ -2,7 +2,7 @@ import type { ProviderOptionDescriptor } from "@t3tools/contracts";
 import { getProviderOptionCurrentValue } from "@t3tools/shared/model";
 import * as Haptics from "expo-haptics";
 import { useGT } from "gt-react-native";
-import { type Context, use, useEffect, useRef } from "react";
+import { type Context, use } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -25,10 +25,8 @@ export interface QuickModelSession {
   readonly displayedDescriptors: ReadonlyArray<ProviderOptionDescriptor>;
   readonly displayedModelSelection: Parameters<typeof getProviderOptionCurrentValue>[1];
   readonly reportedModelSelection: Parameters<typeof getProviderOptionCurrentValue>[2];
-  readonly pendingModel: ModelOption | null;
   readonly isApplied: (option: ModelOption) => boolean;
   readonly pressModel: (option: ModelOption) => void;
-  readonly commitPendingModel: () => boolean;
   readonly applyOptionChange: (id: string, value: string | boolean) => void;
 }
 
@@ -135,17 +133,6 @@ function QuickModelList(props: {
     recent: recentModelRefs(threads),
     current: applied?.selection ?? null,
   });
-  // A tap stages the model in upstream's session; once staged, commit it and close.
-  const tapped = useRef<string | null>(null);
-  const { commitPendingModel, pendingModel } = session;
-  const { onClose } = props;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- commits the model upstream's session staged for the tap, which lands a render later
-  useEffect(() => {
-    if (tapped.current === null || pendingModel?.key !== tapped.current) return;
-    tapped.current = null;
-    if (commitPendingModel()) onClose();
-  }, [pendingModel, commitPendingModel, onClose]);
-
   const descriptors = session.displayedDescriptors.filter(
     (descriptor) => descriptor.type !== "select" || descriptor.options.length > 1,
   );
@@ -182,7 +169,7 @@ function QuickModelList(props: {
                       props.onClose();
                       return;
                     }
-                    tapped.current = option.key;
+                    // Upstream's session applies the model and closes the sheet.
                     session.pressModel(option);
                   }}
                 >

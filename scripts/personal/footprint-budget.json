@@ -346,7 +346,7 @@
       "why": "QUIET_SIDEBAR guards tighten the thread search header where it is styled."
     },
     "apps/web/src/components/sidebar/SidebarThreadRow.tsx": {
-      "lines": 129,
+      "lines": 127,
       "feature": ["sidebar", "settleWhenDone", "messageSearch"],
       "why": "The row is rendered here; QuietRowTrailing, the settle mark and the search match's age mount inside it."
     },
@@ -466,7 +466,7 @@
       "why": "HomeScreen builds the thread list's input and header inline, so agents are filtered from the input and the Agents section mounts in the header there."
     },
     "apps/mobile/src/features/threads/ThreadSettingsSheet.tsx": {
-      "lines": 5,
+      "lines": 6,
       "feature": "mobileModelPicker",
       "why": "The model sheet's picker stack and session context are private to this file, so the quick list's route registers there behind QUICK_MODEL_PICKER."
     }

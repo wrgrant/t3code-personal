@@ -5,6 +5,14 @@ import { type QuickModelSession, QuickModelScreen } from "./QuickModelScreen";
 /** Guarded swap: true opens the sheet on the quick list; false restores upstream's catalog first. */
 export const QUICK_MODEL_PICKER = true;
 
+/** The sheet's picker stack routes: upstream's catalog plus the quick list. */
+export type PickerRoutes = { PersonalQuickModels: undefined; ThreadSettingsModels: undefined };
+
+/** The route the sheet opens on. */
+export const pickerRoute: keyof PickerRoutes = QUICK_MODEL_PICKER
+  ? "PersonalQuickModels"
+  : "ThreadSettingsModels";
+
 interface PickerStack {
   readonly Screen: (props: {
     readonly name: "PersonalQuickModels";

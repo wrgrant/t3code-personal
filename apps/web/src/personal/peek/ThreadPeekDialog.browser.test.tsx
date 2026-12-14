@@ -32,11 +32,6 @@ vi.mock(
   },
 );
 
-vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
-  ...(await original()),
-  trackRpcRequestSent: () => {},
-}));
-
 it("Option-click on a sidebar thread peeks at it and replies without leaving", async () => {
   await page.viewport(1280, 800);
   const origin = threadWithHistory("peek-origin", 1);
