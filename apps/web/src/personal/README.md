@@ -455,7 +455,10 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
   never cut; over 100,000 characters the tool refuses and asks for a page.
 
   A click on a withdrawn, superseded or expired card (a stale window, the phone) is refused with
-  `This card was withdrawn: <reason>`, shown on the card, and sends nothing.
+  `This card was withdrawn: <reason>`, shown on the card, and sends nothing. Words typed on a card
+  that leaves before they are sent are kept per item (`decisionCards.ts` `unsentAnswers`): the
+  item's next card starts from them, marked as written for the earlier card, and an item with no
+  open card shows them as `Not sent` with Copy and Dismiss, so they never vanish.
   `t3_list_decisions` and `bin/t3-items decisions` list open cards with their age. A withdrawal
   made outside the thread lock (the CLI, an item closing, expiry) marks the card closed in the store
   at once, so a late answer is refused from then; the five-second wake check takes the card down
