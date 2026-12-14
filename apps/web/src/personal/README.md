@@ -84,14 +84,26 @@ The quiet sidebar: plainer rows, a working dot, Pinned and Active shelves drawn 
   copying it.
 - **Hidden work shows on its row:** a row, and an Agents shelf row, shows working while a
   delegated task, subagent, side chat or workflow step under it (at any depth) has a running turn.
-  When only that hidden work runs, the dot is a ring and reads "Subagent working".
+  When only that hidden work runs, the dot is a ring and reads "Subagent working". A thread that
+  ended its own turn to wait on its `delegate_task` workers is parked at idle (its pending
+  `subagent` tasks hold it), which upstream calls "waiting" and the quiet sidebar draws as nothing;
+  `remoteWorking` stays off for it because its own runtime is idle (`ownState`). `rowStatus.ts`
+  shows it as working with the ring.
+- **Row status corrections:** rows (`useQuietRow` in `SidebarThreadRow.tsx`), collapsed
+  group headings (`personalThreadStatus` in `SidebarThreadGroup.tsx`, which picks a group's most
+  urgent member), Agents shelf rows and Cmd+K (the glyph in `ThreadStatusIndicators.tsx`, the
+  attention filter in `CommandPaletteThreadItems.tsx`) all take their status through
+  `personal/sidebar/rowStatus.ts`: the workers' ring above, and an open decision card as upstream's
+  input status and icon (an approval still ranks first). `rowStatus.test.ts` covers the rules;
+  `QuietSidebar.browser.test.tsx` covers a parked parent and a card thread on a row, the Agents
+  shelf and Cmd+K.
 - **Core edits:** `client-runtime` `threadShell.ts` adds those ancestors to `remoteWorkAtom`, the
   set upstream already uses to mark a parent working while its task on a linked environment runs,
   so the rows, shelves, inbox and phone all read one flag (`remoteWorking`); `models.ts` corrects
   that field's comment. A web-only hook would need one per surface, and the counts and sections
   would disagree with the rows.
 
-Files: `apps/web/src/personal/sidebar/`, `packages/client-runtime/src/state/threadShell.ts`, `packages/client-runtime/src/state/models.ts`, `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/Sidebar.logic.ts`, `apps/web/src/components/sidebar/SidebarThreadRow.tsx`, `apps/web/src/components/sidebar/SidebarThreadHeader.tsx`, `apps/web/src/components/sidebar/SidebarListMarkers.tsx`, `apps/web/src/components/ui/collapsible-section-header.tsx`, `apps/web/src/components/ThreadStatusIndicators.tsx`, `apps/web/test/fakeEnvironment.ts`, `apps/web/src/components/Sidebar.browser.test.tsx`, `apps/web/src/components/Sidebar.search.browser.test.tsx`
+Files: `apps/web/src/personal/sidebar/`, `apps/web/src/components/sidebar/SidebarThreadGroup.tsx`, `apps/web/src/components/CommandPaletteThreadItems.tsx`, `packages/client-runtime/src/state/threadShell.ts`, `packages/client-runtime/src/state/models.ts`, `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/Sidebar.logic.ts`, `apps/web/src/components/sidebar/SidebarThreadRow.tsx`, `apps/web/src/components/sidebar/SidebarThreadHeader.tsx`, `apps/web/src/components/sidebar/SidebarListMarkers.tsx`, `apps/web/src/components/ui/collapsible-section-header.tsx`, `apps/web/src/components/ThreadStatusIndicators.tsx`, `apps/web/test/fakeEnvironment.ts`, `apps/web/src/components/Sidebar.browser.test.tsx`, `apps/web/src/components/Sidebar.search.browser.test.tsx`
 
 ### `commandPalette`
 
@@ -393,14 +405,14 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
 - **Card lifecycle:** each decision card has one record in the item store (`decision_cards`:
   state, reason, raised and expiry times, and a history of events), which every path reads.
 
-  | State      | How it gets there                                                                                                                      | What the thread and agent see                                                                                                       |
-  | ---------- | -------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-  | open       | `t3_request_decision`; asking again at the same revision amends it in place                                                            | The card above the composer and on the Work page, with no signal anywhere else (below). An amendment changes the text               |
-  | answered   | William answers on the card, or in chat through `t3_record_answer`                                                                     | The queued follow-up `Work-item decision for <item id>, revision N.`; a changed item adds the stale-answer sentence                 |
-  | dismissed  | William dismisses it                                                                                                                   | Nothing; asking again reopens it                                                                                                    |
-  | withdrawn  | `t3_withdraw_decision`, `bin/t3-items withdraw`, or the item moving to done or dropped by any writer (reason `item closed (<status>)`) | One quiet row, `Withdrawn: <reason>` (or `Card withdrawn`); nothing goes to the agent; the item's status stays                      |
-  | superseded | Asking after the item changed                                                                                                          | One quiet row on the old card, `Replaced by a newer card`, and the new card                                                         |
-  | expired    | `expiresAt` passed                                                                                                                     | The quiet row `Withdrawn: expired`, and one wake row for the asking thread (`Decision expired W3 …`) to re-ask or decide without it |
+  | State      | How it gets there                                                                                                                      | What the thread and agent see                                                                                                                    |
+  | ---------- | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+  | open       | `t3_request_decision`; asking again at the same revision amends it in place                                                            | The card above the composer and on the Work page, and the input icon on its thread's row; no notification (below). An amendment changes the text |
+  | answered   | William answers on the card, or in chat through `t3_record_answer`                                                                     | The queued follow-up `Work-item decision for <item id>, revision N.`; a changed item adds the stale-answer sentence                              |
+  | dismissed  | William dismisses it                                                                                                                   | Nothing; asking again reopens it                                                                                                                 |
+  | withdrawn  | `t3_withdraw_decision`, `bin/t3-items withdraw`, or the item moving to done or dropped by any writer (reason `item closed (<status>)`) | One quiet row, `Withdrawn: <reason>` (or `Card withdrawn`); nothing goes to the agent; the item's status stays                                   |
+  | superseded | Asking after the item changed                                                                                                          | One quiet row on the old card, `Replaced by a newer card`, and the new card                                                                      |
+  | expired    | `expiresAt` passed                                                                                                                     | The quiet row `Withdrawn: expired`, and one wake row for the asking thread (`Decision expired W3 …`) to re-ask or decide without it              |
 
 - **Asking files the item:** an item becomes `waiting on William` only through a card.
   `t3_request_decision` takes `needs` (`input`, `review`, `go`, `do`; `rules.ts` `askOnItem`) and an
@@ -479,6 +491,16 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
   that leaves before they are sent are kept per item (`decisionCards.ts` `unsentAnswers`): the
   item's next card starts from them, marked as written for the earlier card, and an item with no
   open card shows them as `Not sent` with Copy and Dismiss, so they never vanish.
+
+  **Minimize:** above the composer, the chevron beside the card's X folds it to one row: the
+  title, "Waiting on you" (or "3 cards waiting on you" when the thread has several), and "Draft
+  kept" when an answer is typed. Clicking the row, or Enter on it, expands it. It is compact, never
+  hidden, and the draft stays in the card while folded. The state is per card and revision
+  (`cardMinimize.ts`, keyed by environment, thread and request id `decision:<item>:<revision>`),
+  kept in local storage (`t3-personal:decision-cards-minimized`, the newest 200), so it survives
+  switching threads and reloading, and a new card or revision shows expanded. The Work page's card
+  doesn't fold. The phone app's card has its own tap-to-collapse header and a 40% height cap, not
+  persisted (`apps/mobile/src/personal/decisionCard/DecisionCard.tsx`).
   `t3_list_decisions` and `bin/t3-items decisions` list open cards with their age. A withdrawal
   made outside the thread lock (the CLI, an item closing, expiry) marks the card closed in the store
   at once, so a late answer is refused from then; the five-second wake check takes the card down
@@ -517,10 +539,12 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
     revision N.`: the provider's text is built only there.
   - `ThreadManagementService.ts` carries a wake's notification onto the stored message.
   - `ProjectionStore.ts` leaves work-item cards (`decision:` request ids) out of the thread
-    shell's pending request, in its SQL and its projection path. The shell drives the sidebar's
-    needs-input dot, desktop notifications, the Agents shelf and the phone relay's push, so one
-    filter at the source keeps the inbox silent and pull-only: William sees a card in its thread or
-    on the Work page, when he looks. Ordinary questions keep their signals. Settlement still
+    shell's pending request, in its SQL and its projection path. The shell drives desktop
+    notifications and the phone relay's push, so one filter at the source keeps cards silent:
+    nothing pings William. The sidebar still marks a card's thread with the input icon, read
+    apart from the shell: `GET /api/personal/work-items/open-cards` lists the threads with an open
+    card, and `decisionThreadsStore.ts` (mounted by `PersonalHost`) polls it every 15 s and when
+    the window shows. Ordinary questions keep their signals. Settlement still
     counts every pending request in its own SQL, so a thread with an open card doesn't settle.
   - `EffectOutbox.ts` and `EffectWorker.ts` add a `decision.close` effect (schema in
     `schemas.ts`, runner in `decisionEffect.ts`), so closing the item revision commits with the
@@ -532,8 +556,10 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
   from chat and their refusals, option intents clicked and typed, two answers queued in one thread); `WorkItems.test.ts` covers wakes and their revalidation hooks;
   `cardAttachments.test.ts` the attachment's schema, checks, markdown copy and file copies;
   `apps/web/src/personal/workItems/decisionCards.test.ts` covers the question-panel filter and the
-  copy's stripping, and `DecisionCardView.browser.test.tsx` the card's failure state and each
-  attachment kind.
+  copy's stripping, `DecisionCardView.browser.test.tsx` the card's failure state and each
+  attachment kind, `cardMinimize.test.ts` and `DecisionCardMinimize.browser.test.tsx` minimize
+  (per revision, the kept draft, expand by key, then answer), and `decisionThreadsStore.test.ts`
+  and `workIndex.test.ts` the card threads the sidebar reads.
 
 Files: `apps/server/src/personal/workItems/`, `apps/web/src/personal/workItems/`, `bin/t3-items`, `apps/server/src/server.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/mcp/toolkits/thread/handlers.ts`, `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`, `apps/server/src/orchestration-v2/Orchestrator.ts`, `apps/server/src/orchestration-v2/ThreadManagementService.ts`, `apps/server/src/orchestration-v2/EffectOutbox.ts`, `apps/server/src/orchestration-v2/EffectWorker.ts`, `apps/server/src/orchestration-v2/ProjectionStore.ts`, `packages/contracts/src/orchestrationV2.ts`, `apps/web/src/components/ChatView.tsx`, `apps/web/src/components/chat/usePendingThreadRequests.ts`
 
@@ -541,7 +567,8 @@ Files: `apps/server/src/personal/workItems/`, `apps/web/src/personal/workItems/`
 
 Look up any work item across every thread and answer what waits on William: a Work page with a
 pull-only inbox, Cmd+K results, and a filter field in a long strip. No count in the sidebar, no
-notifications: William walks the pile when he chooses.
+notifications: William walks the pile when he chooses. A thread showing a card has the input icon
+on its row (`workItems`).
 
 - **The page** (`/work`, `personal/work/WorkPage.tsx`) searches title, note and ref, filters by
   status (Open by default; Waiting on you, Worker on it, Blocked, Closed), owner and requester,

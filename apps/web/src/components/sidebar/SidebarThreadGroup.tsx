@@ -7,7 +7,6 @@ import {
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import {
   hasUnseenCompletion,
-  resolveThreadListRowStatus,
   type ThreadListStatus,
 } from "@t3tools/client-runtime/state/thread-status";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
@@ -40,6 +39,8 @@ import {
   UngroupIcon,
 } from "lucide-react";
 import { cn } from "~/lib/utils";
+import { personalThreadStatus } from "~/personal/sidebar/rowStatus";
+import { useDecisionCardThreadKeys } from "~/personal/workItems/decisionThreadsStore";
 import { textDirection } from "~/textDirection";
 import {
   animateSidebarLayoutChanges,
@@ -98,6 +99,7 @@ const UNREAD_DONE_RANK = 6;
 function resolveHeadingStatus(
   members: readonly Thread[],
   localLastVisitedAtById: Readonly<Record<string, string>>,
+  decisionCardThreads: ReadonlySet<string>,
 ) {
   let best: { status: ThreadListStatus; unread: boolean; goal: boolean; rank: number } | null =
     null;
@@ -107,7 +109,7 @@ function resolveHeadingStatus(
       localLastVisitedAtById[scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))],
     );
     const row = { ...thread, lastVisitedAt };
-    const status = resolveThreadListRowStatus(row);
+    const status = personalThreadStatus(row, decisionCardThreads);
     const unread = status === "ready" && hasUnseenCompletion(row);
     const rank =
       status === "ready" ? (unread ? UNREAD_DONE_RANK : undefined) : HEADING_STATUS_RANK[status];
@@ -264,8 +266,9 @@ export function SidebarThreadGroup(props: {
   const localLastVisitedAtById = useUiStateStore((state) =>
     collapsed ? state.threadLastVisitedAtById : null,
   );
+  const decisionCardThreads = useDecisionCardThreadKeys();
   const headingStatus = localLastVisitedAtById
-    ? resolveHeadingStatus(members, localLastVisitedAtById)
+    ? resolveHeadingStatus(members, localLastVisitedAtById, decisionCardThreads)
     : null;
   const status = headingStatus
     ? resolveThreadStatusPresentation(gt, { ...headingStatus, woke: false })

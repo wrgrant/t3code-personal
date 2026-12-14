@@ -1,6 +1,7 @@
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { QuietConversationJoin, QuietRowTrailing } from "~/personal/sidebar/QuietRow";
-import { QUIET_SIDEBAR, quietRowStatus } from "~/personal/sidebar/quietSidebar";
+import { QUIET_SIDEBAR } from "~/personal/sidebar/quietSidebar";
+import { useQuietRow } from "~/personal/sidebar/usePersonalRowStatus";
 
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -1107,9 +1108,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     ? resolveThreadCurrentPullRequestLink(thread.pullRequests)
     : null;
 
-  const { isUnread, status, isWoke, topStatus, needsInput } = quietRowStatus(
+  const { isUnread, status, isWoke, topStatus, needsInput, workersRunning } = useQuietRow(
     resolveSidebarThreadStatus(thread, lastVisitedAt, props.wokeAt, gt),
-    thread,
+    { ...thread, lastVisitedAt },
+    (input) => resolveThreadStatusPresentation(gt, input),
   );
   const shouldRecede = shouldRecedeThreadListRow({
     status,
@@ -2024,7 +2026,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 }
                 jumpHint={jumpHintLabel ? <JumpHintBadge label={jumpHintLabel} /> : null}
                 workingLabel={topStatus?.icon === "working" ? topStatus.label : null}
-                workingDelegated={thread.remoteWorking === true}
+                workingDelegated={workersRunning}
                 unread={variantAction === "settle" && topStatus?.icon === "done"}
                 action={
                   canTriageThread &&

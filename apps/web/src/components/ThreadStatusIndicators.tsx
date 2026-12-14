@@ -1,4 +1,5 @@
 import { ThreadWorkingDot } from "~/personal/sidebar/QuietRow";
+import { personalStatusLabel, usePersonalRowStatus } from "~/personal/sidebar/usePersonalRowStatus";
 import { PaletteDoneDot } from "~/personal/watch/WatchMark";
 
 import { changeRequestTermKind, type ChangeRequestTermKind } from "./pullRequest/changeRequestTerm";
@@ -74,7 +75,6 @@ import {
   useSharedPullRequestSummary,
   useSharedThreadPullRequestBadge,
 } from "../state/pullRequests";
-import { resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-status";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { vcsEnvironment } from "../state/vcs";
 import { useUiStateStore } from "../uiStateStore";
@@ -1325,7 +1325,8 @@ export function ThreadRowLeadingStatus({
       lastVisitedAt,
     },
   });
-  const rowStatus = inPalette ? resolveThreadListRowStatus({ ...thread, lastVisitedAt }) : null;
+  const personal = usePersonalRowStatus({ ...thread, lastVisitedAt });
+  const rowStatus = inPalette ? personal.status : null;
 
   const supportsMultiplePullRequests = useSupportsMultiplePullRequests(thread.environmentId);
   const pendingLink =
@@ -1334,14 +1335,15 @@ export function ThreadRowLeadingStatus({
       : null;
 
   if (inPalette) {
-    const label = threadStatus ? m(threadStatus.label) : null;
+    const shownStatus = personalStatusLabel(personal) ?? threadStatus?.label;
+    const label = shownStatus ? m(shownStatus) : null;
     const glyph =
       rowStatus === "input" ? (
         <MessageCircleQuestionIcon aria-hidden className="size-4 text-info-foreground" />
       ) : rowStatus === "approval" ? (
         <ShieldQuestionIcon aria-hidden className="size-4 text-warning-foreground" />
       ) : rowStatus === "working" || rowStatus === "preparing" ? (
-        <ThreadWorkingDot />
+        <ThreadWorkingDot delegated={personal.workersRunning} />
       ) : rowStatus === "ready" && threadStatus?.completion ? (
         <PaletteDoneDot threadKey={scopedThreadKey(threadRef)} />
       ) : null;

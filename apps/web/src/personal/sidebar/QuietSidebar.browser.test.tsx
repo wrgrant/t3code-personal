@@ -9,11 +9,13 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 
 import { AppRoot } from "~/AppRoot";
+import { openCommandPalette } from "~/commandPaletteBus";
 // The thread route loads ChatView lazily; its first transform would eat the test's timeout.
 import "~/components/ChatView";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
 import { useAgentRolesStore } from "../agents/agentRolesStore";
+import { setDecisionCardThreads } from "../workItems/decisionThreadsStore";
 import {
   ENVIRONMENT_ID,
   installFakeEnvironment,
@@ -242,4 +244,68 @@ it("shows a row as working while a delegated task under it, at any depth, is run
   const agentItem = agentRow.element().closest("[data-agent-row]")!;
   expect(agentItem.querySelector('[aria-label="Subagent working"]')).not.toBeNull();
   useAgentRolesStore.setState({ roles: {} });
+});
+
+/**
+ * A thread that handed work to `delegate_task` workers ends its own turn and waits on them: the
+ * server lists each worker as a pending `subagent` task, so the thread's runtime parks at idle
+ * ("waiting") and `remoteWorking` stays off. The row must still show the workers' ring.
+ */
+function waitingOnWorkers(name: string, workers: ReadonlyArray<FakeThread>): FakeThread {
+  return {
+    ...threadWithHistory(name, 1),
+    shell: {
+      pendingBackgroundTasks: workers.map((worker) => ({
+        taskId: `node:delegated-task:${worker.id}`,
+        kind: "subagent" as const,
+        description: worker.title,
+        childThreadId: worker.id,
+      })),
+    },
+  };
+}
+
+it("shows the workers' ring on a thread waiting on its delegated workers, row, shelf and palette", async () => {
+  await page.viewport(1400, 900);
+  const parentBase = threadWithHistory("waiting-parent", 1);
+  const agentBase = threadWithHistory("waiting-area-agent", 1);
+  const worker = delegatedTask("parked-worker", parentBase, true);
+  const agentWorker = delegatedTask("parked-agent-worker", agentBase, true);
+  const parent = { ...waitingOnWorkers("waiting-parent", [worker]), id: parentBase.id };
+  const agent = { ...waitingOnWorkers("waiting-area-agent", [agentWorker]), id: agentBase.id };
+  const asking = threadWithHistory("card-thread", 1);
+  using _environment = installFakeEnvironment([parent, worker, agent, agentWorker, asking]);
+  useAgentRolesStore.setState({ roles: { [`${ENVIRONMENT_ID}:${agent.id}`]: "area" } });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    boringSidebarEnabled: true,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(createMemoryHistory({ initialEntries: ["/"] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  // The server reports which threads show an open decision card (`/open-cards`).
+  setDecisionCardThreads(ENVIRONMENT_ID, [asking.id]);
+  const rowOf = (thread: FakeThread) =>
+    page.getByTestId("sidebar-row-folder").filter({ hasText: thread.title });
+
+  await expect.element(rowOf(parent).getByRole("img", { name: "Subagent working" })).toBeVisible();
+  // The card thread shows the same needs-you icon as an upstream question.
+  await expect.element(rowOf(asking).getByRole("img", { name: "Input" })).toBeVisible();
+
+  const shelf = page.getByRole("list", { name: "Area agents" });
+  await userEvent.click(page.getByRole("button", { name: /Area agents/u }));
+  await expect.element(shelf.getByText(agent.title)).toBeVisible();
+  const agentItem = shelf.getByText(agent.title).element().closest("[data-agent-row]")!;
+  expect(agentItem.querySelector('[aria-label="Subagent working"]')).not.toBeNull();
+
+  // Cmd+K shows the same status as the row.
+  openCommandPalette();
+  const paletteRow = page.getByRole("option", { name: new RegExp(parent.title, "u") });
+  await expect.element(paletteRow.getByRole("img", { name: "Subagent working" })).toBeVisible();
+  const cardRow = page.getByRole("option", { name: new RegExp(asking.title, "u") });
+  await expect.element(cardRow.getByRole("img", { name: "Awaiting Input" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  useAgentRolesStore.setState({ roles: {} });
+  setDecisionCardThreads(ENVIRONMENT_ID, []);
 });

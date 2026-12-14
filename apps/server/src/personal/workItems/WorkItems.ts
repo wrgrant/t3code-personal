@@ -369,6 +369,11 @@ export const workIndex = Effect.fn("WorkItems.workIndex")(function* (includeClos
   return WorkIndex.presentWorkIndex(items, titles, store.openCards());
 });
 
+/** The threads with an open decision card; none without a store. */
+export const openCardThreadIds = Effect.sync(() =>
+  WorkIndex.cardThreadIds(current?.openCards() ?? []),
+);
+
 /** Other threads' open items a message is about, for first-message recall; none without a store. */
 export const openItemsAbout = (message: string, excludeThreadId: string, limit: number) =>
   current === undefined

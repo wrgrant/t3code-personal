@@ -80,3 +80,8 @@ export function presentWorkIndex(
     threads: Object.fromEntries(titles),
   };
 }
+
+/** The threads showing an open card, once each: the sidebar marks them as waiting on William. */
+export const cardThreadIds = (openCards: ReadonlyArray<Pick<DecisionCard, "threadId">>) => [
+  ...new Set(openCards.map((card) => card.threadId)),
+];

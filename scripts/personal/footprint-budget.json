@@ -271,9 +271,9 @@
       "why": "Palette rows render here; the activity hint is one element per row. Upstream's inline description is removed here because it repeats a thread's project on every row."
     },
     "apps/web/src/components/CommandPaletteThreadItems.tsx": {
-      "lines": 100,
+      "lines": 102,
       "feature": ["commandPalette", "messageSearch"],
-      "why": "The palette's thread items are created here, so attention, quick-jump and recency are set as each item is built."
+      "why": "The palette's thread items are created here, so attention, quick-jump and recency are set as each item is built. The attention filter reads personalThreadStatus, so card threads and running workers count."
     },
     "apps/web/src/components/ComposerPromptEditorTiptap.tsx": {
       "lines": 2,
@@ -316,9 +316,9 @@
       "why": "Toasts, popups and chimes all present from this coordinator, so one gate covers the three."
     },
     "apps/web/src/components/ThreadStatusIndicators.tsx": {
-      "lines": 54,
+      "lines": 56,
       "feature": ["sidebar", "watch"],
-      "why": "Status dots render here; the fork's working and done dots sit beside upstream's."
+      "why": "Status dots render here; the fork's working and done dots sit beside upstream's. The palette's status glyph reads usePersonalRowStatus for the workers' ring and card input."
     },
     "apps/web/src/components/chat/ComposerControlsBar.tsx": {
       "lines": 9,
@@ -346,9 +346,14 @@
       "why": "QUIET_SIDEBAR guards tighten the thread search header where it is styled."
     },
     "apps/web/src/components/sidebar/SidebarThreadRow.tsx": {
-      "lines": 127,
+      "lines": 131,
       "feature": ["sidebar", "settleWhenDone", "messageSearch"],
-      "why": "The row is rendered here; QuietRowTrailing, the settle mark and the search match's age mount inside it."
+      "why": "The row is rendered here; QuietRowTrailing, the settle mark and the search match's age mount inside it. useQuietRow wraps upstream's resolveSidebarThreadStatus with the fork's status, so an open decision card and running workers show on it."
+    },
+    "apps/web/src/components/sidebar/SidebarThreadGroup.tsx": {
+      "lines": 9,
+      "feature": "sidebar",
+      "why": "A collapsed group's heading picks its most urgent member's status inline here; personalThreadStatus counts decision cards and running workers, as the rows do."
     },
     "apps/web/src/components/ui/collapsible-section-header.tsx": {
       "lines": 18,
