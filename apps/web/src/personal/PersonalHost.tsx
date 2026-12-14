@@ -5,6 +5,7 @@ import { QuickThreadDialogHost } from "./quickThread/QuickThreadDialog";
 import { SettleWhenDoneSync } from "./settleWhenDone/SettleWhenDoneSync";
 import { UpdateSwapBanner } from "./updateSwap/UpdateSwapBanner";
 import { VimScrollHost } from "./vimScroll/VimScrollHost";
+import { DesktopCallSync } from "./voice/DesktopCallSync";
 import { VoiceCallHost } from "./voice/VoiceCall";
 import { WatchSync } from "./watch/WatchSync";
 import { DecisionThreadsSync } from "./workItems/decisionThreadsStore";
@@ -22,6 +23,7 @@ export function PersonalHost() {
       <UpdateSwapBanner />
       <VimScrollHost />
       <VoiceCallHost />
+      <DesktopCallSync />
       <WatchSync />
     </>
   );

@@ -941,6 +941,38 @@ too (`mobileVoiceCall`).
 
 Files: `apps/server/src/personal/voice/`, `apps/web/src/personal/voice/`, `apps/server/src/server.ts`
 
+### `callAnywhere`
+
+Call controls outside the window, so William can run a voice call from any app. While a call is
+live the menu bar shows three items, left to right: the running time, a mute toggle (a red
+slashed mic when muted) and end call, one click each. The time opens a menu: the thread's name,
+the last line said by either side, the held updates ("2 updates"), Open Thread (brings the window
+forward on the call's thread) and Floating Call Controls. That switch, off by default, shows the
+pill: a small draggable window with the thread, the time, mute and end, on top of every app,
+on every Space and over full-screen apps. It never takes focus (a non-activating panel) and
+remembers where it was dragged (`<userData>/personal/call-anywhere.json`, with the switch).
+
+- **One state:** the window's call store (`voiceCallStore.ts`) is the only source. `DesktopCallSync`
+  (mounted in `PersonalHost`) publishes a `CallAnywhereSnapshot`
+  (`packages/shared/src/personal/callAnywhere.ts`) on every change; main draws the menu bar and
+  pill from it (`createCallAnywhere`, pure and unit-tested) and sends each click back as an action,
+  which runs the same `toggleMute` and `hangUp` as the in-window bar. Nothing outside the window
+  changes until the next snapshot, so the three surfaces can't drift. The server's call state adds
+  `held` (the count of held updates) for the menu.
+- **Hooks:** `apps/desktop/src/main.ts` imports `personal/callAnywhere/install.ts` (Tray items,
+  pill window, IPC); `apps/desktop/src/preload.ts` imports `personal/callAnywhere/preload.ts`
+  (`window.personalCallAnywhere`); `apps/desktop/vite.config.ts` builds the pill's sandboxed preload
+  beside the picture-in-picture one; `packages/shared/package.json` exports the model.
+- **Why there:** a Tray and a window only exist in main, and only the app preload reaches the
+  window's renderer; a sandboxed preload has to be its own bundle.
+- **Icons:** `trayIcons.generated.ts` holds Lucide's phone, mic, mic-off and phone-off as 16 pt PNGs
+  (1x, 2x); the black ones are template images that follow the menu bar's look.
+- **Tests:** `callAnywhere.test.ts` (shared: the snapshot, the menu bar items, the menu, the pill's
+  switch and position) and `desktopCall.test.ts` (web: mute from the window, the menu bar or the
+  pill lands in all three; end; held updates; open thread).
+
+Files: `apps/desktop/src/personal/`, `apps/web/src/personal/voice/`, `packages/shared/src/personal/`, `packages/shared/package.json`, `apps/desktop/src/main.ts`, `apps/desktop/src/preload.ts`, `apps/desktop/vite.config.ts`
+
 ### `personalSettings`
 
 Settings › Personal holds the fork's own settings: Default tools (each server's default, its

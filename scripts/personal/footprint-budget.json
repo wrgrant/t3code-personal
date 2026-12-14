@@ -71,9 +71,19 @@
       "why": "This script is what spawns dev Electron, so the responsible-process launch (microphone) has to wrap that spawn."
     },
     "apps/desktop/src/main.ts": {
+      "lines": 2,
+      "feature": ["quietChecks", "callAnywhere"],
+      "why": "main.ts is the desktop's entry, so its first imports install check mode before any window, reveal or focus path exists, and the call controls outside the window, without touching each call site."
+    },
+    "apps/desktop/src/preload.ts": {
       "lines": 1,
-      "feature": "quietChecks",
-      "why": "main.ts is the desktop's entry, so its first import installs check mode before any window, reveal or focus path exists, without touching each call site."
+      "feature": "callAnywhere",
+      "why": "Only the app preload reaches the window's renderer, so one import there gives the web app's call store its bridge to the menu bar and pill."
+    },
+    "apps/desktop/vite.config.ts": {
+      "lines": 2,
+      "feature": "callAnywhere",
+      "why": "A sandboxed preload must be its own bundle, and this list is where the desktop's preloads are built, so the pill's preload joins the picture-in-picture one."
     },
     "apps/desktop/src/window/DesktopWindow.ts": {
       "lines": 3,
@@ -396,15 +406,16 @@
       "why": "McpProviderSessionTools is the one value the server hands each adapter, so the optional nativeBlocks field carries the per-thread blocks to it; CODEX_DIRECT_ONLY_T3_TOOLS is the one list that puts a T3 tool on Codex's direct registration, which is how thread_tools (and its off line) and vault_search reach a Codex model that defers MCP tools."
     },
     "packages/shared/package.json": {
-      "lines": 24,
+      "lines": 28,
       "feature": [
         "messageSearch",
         "mobileAgents",
         "mobileDecisionCard",
         "forkAttribution",
-        "mobileVoiceCall"
+        "mobileVoiceCall",
+        "callAnywhere"
       ],
-      "why": "Exports the shared personal modules so web, server and phone import one ranking, one agent-row model, one decision-card rule and one fork attribution, and one voice-call controller for desktop and phone."
+      "why": "Exports the shared personal modules so web, server and phone import one ranking, one agent-row model, one decision-card rule, one fork attribution, one voice-call controller for desktop and phone, and one desktop call-controls model."
     },
     "apps/mobile/src/state/use-selected-thread-requests.ts": {
       "lines": 5,

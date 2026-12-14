@@ -360,6 +360,10 @@
       "types": "./src/personal/voiceCall/localVoiceLoop.ts",
       "import": "./src/personal/voiceCall/localVoiceLoop.ts"
     },
+    "./personal/callAnywhere": {
+      "types": "./src/personal/callAnywhere.ts",
+      "import": "./src/personal/callAnywhere.ts"
+    },
     "./threadPullRequests": {
       "types": "./src/threadPullRequests.ts",
       "import": "./src/threadPullRequests.ts"

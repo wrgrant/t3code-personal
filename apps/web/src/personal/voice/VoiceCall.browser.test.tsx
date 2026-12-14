@@ -4,9 +4,19 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
+import {
+  type CallAnywhereAction,
+  type CallAnywhereSnapshot,
+  createCallAnywhere,
+  DEFAULT_CALL_ANYWHERE_SETTINGS,
+  parseCallAnywhereSnapshot,
+} from "@t3tools/shared/personal/callAnywhere";
+
 import { render } from "../../../test/render";
+import { connectCallAnywhere } from "./desktopCall";
 import { VoiceCallControl, VoiceCallHost } from "./VoiceCall";
 import { replaceVoiceCallTransport, useVoiceCallStore } from "./voiceCallStore";
+import { useVoiceCallSettings } from "./voiceCallSettings";
 
 /**
  * The call bar against a fake fork route and a fake peer connection, through the store's transport
@@ -57,6 +67,9 @@ function fakeCall(options: { failPeer?: boolean } = {}) {
       if (route === "/api/personal/voice/call" && init?.body !== undefined)
         return Promise.resolve({ callId: "live_test", sdp: "v=0 answer" });
       if (route.startsWith("/api/personal/voice/call?")) return Promise.resolve({ ...server });
+      // The local engine: nothing for the voice to say, so nothing ever plays.
+      if (route.startsWith("/api/personal/voice/local/speech"))
+        return Promise.resolve({ items: [] });
       return Promise.resolve({ ended: true });
     },
     microphone: () => Promise.resolve(new AudioContext().createMediaStreamDestination().stream),
@@ -177,4 +190,72 @@ it("captures the call bar in light and dark", async () => {
   }
   document.documentElement.classList.remove("dark");
   document.body.style.background = "";
+});
+
+it("drives the desktop's menu bar for a Codex call and a local call, silently", async () => {
+  for (const engine of ["codex", "local"] as const) {
+    useVoiceCallSettings.setState({ engine });
+    using call = fakeCall();
+    await using screen = await render(<Composer />, { router: false });
+    // The desktop's menu bar on paper, fed through the same bridge main uses.
+    let mute: CallAnywhereSnapshot["muted"] | null = null;
+    let live = false;
+    const main: { send: ((action: CallAnywhereAction) => void) | null } = { send: null };
+    const desktop = createCallAnywhere({
+      createTray: () => ({
+        setIcon: (icon) => void (mute = icon === "micOff"),
+        setTitle: () => undefined,
+        setToolTip: () => undefined,
+        setMenu: () => undefined,
+        onClick: () => undefined,
+        destroy: () => void (live = false),
+      }),
+      createPill: () => ({
+        show: () => undefined,
+        hide: () => undefined,
+        destroy: () => undefined,
+      }),
+      sendAction: (action) => main.send?.(action),
+      focusOwner: () => undefined,
+      loadSettings: () => DEFAULT_CALL_ANYWHERE_SETTINGS,
+      saveSettings: () => undefined,
+      now: () => 0,
+      every: () => () => undefined,
+    });
+    const connection = connectCallAnywhere(
+      {
+        publish: (snapshot) => {
+          live = snapshot.live;
+          desktop.update(parseCallAnywhereSnapshot(structuredClone(snapshot)));
+        },
+        onAction: (listener) => {
+          main.send = listener;
+          return () => void (main.send = null);
+        },
+      },
+      { threadTitle: () => "Voice thread", openThread: () => undefined },
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Call this thread" }));
+    await expect.element(screen.getByRole("button", { name: "Hang up" })).toBeVisible();
+    expect(call.calls[0]?.body).toMatchObject({ engine });
+    // The bar shows while connecting; the menu bar waits for the call to be live.
+    await expect.poll(() => live).toBe(true);
+    expect(mute).toBe(false);
+
+    // Mute from the menu bar: the window's bar and the microphone follow.
+    main.send?.("toggle-mute");
+    await expect
+      .element(screen.getByRole("button", { name: "Unmute" }))
+      .toHaveAttribute("aria-pressed", "true");
+    expect(mute).toBe(true);
+
+    // End from the menu bar hangs up on the server and clears the menu bar.
+    main.send?.("hang-up");
+    await expect.element(screen.getByText("Call ended")).toBeVisible();
+    expect(call.calls.at(-1)?.route).toBe("/api/personal/voice/hangup");
+    expect(live).toBe(false);
+    connection.dispose();
+  }
+  useVoiceCallSettings.setState({ engine: "codex" });
 });

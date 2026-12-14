@@ -100,6 +100,8 @@ describe("voice call broker", () => {
       const started = yield* broker.start("thread-1", "v=0 offer", "openai");
       assert.deepStrictEqual(started, { callId: "live_1", sdpAnswer: "v=0 answer" });
       assert.deepStrictEqual(fake.starts, [{ apiKey: "sk-test", sdpOffer: "v=0 offer" }]);
+      // The desktop's call controls read the held-update count from the call's state.
+      assert.strictEqual((yield* broker.get("live_1"))?.held, 0);
       // One call at a time.
       const second = yield* broker.start("thread-1", "v=0 offer", "openai").pipe(Effect.flip);
       assert.strictEqual(second.reason, "busy");

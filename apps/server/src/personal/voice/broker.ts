@@ -60,6 +60,8 @@ export interface CallSnapshot {
   readonly billedSeconds: number;
   readonly working: boolean;
   readonly pending: "approval" | "question" | null;
+  /** Other agents' updates held while William talks, offered when he is free. */
+  readonly held: number;
   readonly transcript: ReadonlyArray<TranscriptLine>;
 }
 
@@ -172,6 +174,7 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     billedSeconds: call.state.billedSeconds,
     working: call.state.working,
     pending: call.state.relay.pending?.kind ?? null,
+    held: call.state.held.length,
     transcript: call.state.transcript,
   });
 

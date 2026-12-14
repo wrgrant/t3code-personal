@@ -46,6 +46,8 @@ export interface VoiceCallState<Ref extends CallThreadRef = CallThreadRef> {
   /** The server's view: the agent at work, a request waiting on William, the transcript. */
   readonly working: boolean;
   readonly pending: "approval" | "question" | null;
+  /** Other agents' updates the call holds while William talks. */
+  readonly held: number;
   readonly transcript: ReadonlyArray<CallLine>;
   readonly endReason: string | null;
   readonly error: CallError | null;
@@ -63,6 +65,7 @@ export const idleVoiceCall: VoiceCallState<never> = {
   heardAt: 0,
   working: false,
   pending: null,
+  held: 0,
   transcript: [],
   endReason: null,
   error: null,
@@ -188,6 +191,7 @@ interface ServerCall {
   readonly endReason: string | null;
   readonly working: boolean;
   readonly pending: "approval" | "question" | null;
+  readonly held?: number;
   readonly transcript: ReadonlyArray<CallLine>;
 }
 
@@ -422,7 +426,12 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         .request(current.environmentId, `${VOICE_CALL_ROUTE}?callId=${encodeURIComponent(callId)}`)
         .catch(() => null)) as ServerCall | null;
       if (call === null || store.getState().callId !== callId) return;
-      store.setState({ working: call.working, pending: call.pending, transcript: call.transcript });
+      store.setState({
+        working: call.working,
+        pending: call.pending,
+        held: call.held ?? 0,
+        transcript: call.transcript,
+      });
       if (!call.live) {
         store.setState({ endReason: call.endReason });
         end(call.endReason ?? "ended");
