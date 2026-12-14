@@ -302,7 +302,6 @@ function worktreeSettlementChain(
     if (
       parent === undefined ||
       chain.some((member) => member.id === parent.id) ||
-      parent.projectId !== thread.projectId ||
       parent.lineage.rootThreadId !== thread.lineage.rootThreadId ||
       !threadIdle(parent, now, settings)
     )

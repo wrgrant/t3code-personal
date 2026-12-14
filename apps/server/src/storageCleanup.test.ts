@@ -1673,6 +1673,7 @@ describe("subagent worktree ownership", () => {
     "child",
     "grandchild",
     "immediate",
+    "cross-project",
     "active-parent",
     "recent-settle",
     "settle-grace",
@@ -1694,6 +1695,8 @@ describe("subagent worktree ownership", () => {
         worktreeSettledAfterDays: scenario === "immediate" ? 0 : 8,
       });
       const root = shell({
+        // A task delegated from a thread in another project (the fork's cross-project delegate_task).
+        ...(scenario === "cross-project" ? { projectId: ProjectId.make("project-notes") } : {}),
         settledAt:
           scenario === "active-parent"
             ? null
@@ -1741,7 +1744,7 @@ describe("subagent worktree ownership", () => {
       });
       fixture.setThreads([child, middle, root]);
       const report = yield* fixture.service.runNow;
-      const removed = ["child", "grandchild", "immediate"].includes(scenario);
+      const removed = ["child", "grandchild", "immediate", "cross-project"].includes(scenario);
       expect(yield* fixture.fs.exists(fixture.worktree)).toBe(!removed);
       expect(report.entries[0]).toMatchObject({
         threadId: child.id,
