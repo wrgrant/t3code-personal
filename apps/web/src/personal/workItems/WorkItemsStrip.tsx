@@ -266,7 +266,9 @@ export function WorkItemsStrip({
   return (
     <>
       <ItemsStrip threadRef={threadRef} />
-      {threadRef === null ? null : <WorkItemDecisionCard threadRef={threadRef} cwd={cwd} />}
+      {threadRef === null ? null : (
+        <WorkItemDecisionCard threadRef={threadRef} cwd={cwd} minimizable />
+      )}
     </>
   );
 }

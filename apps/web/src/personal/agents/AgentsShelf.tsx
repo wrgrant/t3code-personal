@@ -35,6 +35,8 @@ import { useUiStateStore } from "~/uiStateStore";
 import { resolveHour12 } from "~/timestampFormat";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { QuietConversationJoin, QuietRowTrailing, ThreadWorkingDot } from "../sidebar/QuietRow";
+import { hasRunningWorkers, personalThreadStatus } from "../sidebar/rowStatus";
+import { useDecisionCardThreadKeys } from "../workItems/decisionThreadsStore";
 import { fetchWorkItemsWithWakes } from "../workItems/workItemsClient";
 import { setThreadWorkItems } from "../workItems/workItemsStore";
 import { setAgentSoul, useAgentRolesStore, useAgentSoul } from "./agentRolesStore";
@@ -74,9 +76,10 @@ interface Agent {
 function agentAttention(
   thread: EnvironmentThreadShell,
   localLastVisitedAt: string | undefined,
+  decisionCardThreads: ReadonlySet<string>,
 ): AgentAttention {
   const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt);
-  const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt });
+  const status = personalThreadStatus({ ...thread, lastVisitedAt }, decisionCardThreads);
   return {
     working: status === "working" || status === "preparing",
     needsInput:
@@ -191,7 +194,13 @@ function AgentRow(props: {
   const nowMinute = useNowMinute();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[key]);
-  const { working, needsInput, unread } = agentAttention(thread, localLastVisitedAt);
+  const decisionCardThreads = useDecisionCardThreadKeys();
+  const { working, needsInput, unread } = agentAttention(
+    thread,
+    localLastVisitedAt,
+    decisionCardThreads,
+  );
+  const workersRunning = working && hasRunningWorkers(resolveThreadListRowStatus(thread), thread);
   const asleep = !working && !unread && !needsInput && !props.active;
   const wakes = useAgentWakesStore((state) => state.byThread[thread.id]);
   const showWakeTimes = useShowAgentWakeTimes((state) => state.showAgentWakeTimes);
@@ -274,7 +283,7 @@ function AgentRow(props: {
                 status={null}
                 jumpHint={null}
                 workingLabel={working ? gt({ context: "thread status" })`Working` : null}
-                workingDelegated={thread.remoteWorking === true}
+                workingDelegated={workersRunning}
                 unread={unread}
                 action={null}
               />
@@ -298,8 +307,11 @@ function AgentRow(props: {
 function SectionAttentionMark(props: { agents: ReadonlyArray<Agent> }) {
   const gt = useGT();
   const lastVisited = useUiStateStore((state) => state.threadLastVisitedAtById);
+  const decisionCardThreads = useDecisionCardThreadKeys();
   const attention = sectionAttention(
-    props.agents.map((agent) => agentAttention(agent.thread, lastVisited[agent.key])),
+    props.agents.map((agent) =>
+      agentAttention(agent.thread, lastVisited[agent.key], decisionCardThreads),
+    ),
   );
   if (attention === "input") {
     return (

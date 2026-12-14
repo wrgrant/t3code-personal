@@ -107,4 +107,35 @@ describe("workIndex", () => {
         WorkItems.setTitleFinderForTests(undefined);
       }),
   );
+
+  it.effect("lists each thread showing an open card once, for the sidebar's needs-you icon", () =>
+    Effect.gen(function* () {
+      const store = new WorkItemStore(":memory:");
+      WorkItems.setStoreForTests(store);
+      const raise = (thread: string, title: string, at: number) => {
+        const item = store.add({ ownerThreadId: thread, requester: "william", title }, at);
+        store.raiseCard(
+          {
+            requestId: `decision:${item.id}:0`,
+            itemId: item.id,
+            threadId: thread,
+            revision: 0,
+            question: title,
+          },
+          at + 1,
+        );
+        return item;
+      };
+      raise("owner-a", "One", 1);
+      raise("owner-a", "Two", 3);
+      const closed = raise("owner-b", "Closed", 5);
+      store.add({ ownerThreadId: "owner-c", requester: "william", title: "No card" }, 7);
+      store.closeCard(`decision:${closed.id}:0`, "withdrawn", "settled", 8, {
+        pendingClose: false,
+      });
+      assert.deepEqual(yield* WorkItems.openCardThreadIds, ["owner-a"]);
+      WorkItems.setStoreForTests(undefined);
+      assert.deepEqual(yield* WorkItems.openCardThreadIds, []);
+    }),
+  );
 });

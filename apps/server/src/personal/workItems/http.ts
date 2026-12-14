@@ -19,6 +19,8 @@ const WORK_ITEMS_ROUTE = "/api/personal/work-items";
 const DECISION_ATTACHMENT_ROUTE = `${WORK_ITEMS_ROUTE}/decision-attachment`;
 /** The Work page and Cmd+K read every thread's items here. */
 const WORK_INDEX_ROUTE = `${WORK_ITEMS_ROUTE}/all`;
+/** The sidebar polls which threads have an open card here, for its needs-you icon. */
+const OPEN_CARDS_ROUTE = `${WORK_ITEMS_ROUTE}/open-cards`;
 
 const NO_STORE = { "cache-control": "no-store" };
 const refusal = (status: number, error: string) =>
@@ -83,6 +85,17 @@ const indexRoute = HttpRouter.add(
   }),
 );
 
+/** The threads with an open decision card. */
+const openCardsRoute = HttpRouter.add(
+  "GET",
+  OPEN_CARDS_ROUTE,
+  Effect.gen(function* () {
+    yield* admit(AuthOrchestrationReadScope);
+    const threadIds = yield* WorkItems.openCardThreadIds;
+    return HttpServerResponse.jsonUnsafe({ threadIds }, { headers: NO_STORE });
+  }),
+);
+
 const decodeAttachment = Schema.decodeUnknownOption(CardAttachment);
 
 /**
@@ -136,6 +149,7 @@ const updateRoute = HttpRouter.add(
 export const layer = Layer.mergeAll(
   listRoute,
   indexRoute,
+  openCardsRoute,
   updateRoute,
   attachmentRoute,
   WorkItemEvents.layer,

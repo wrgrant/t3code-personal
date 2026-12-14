@@ -11,6 +11,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { msg, useGT } from "gt-react";
+import { ChevronDownIcon, MessageCircleQuestionIcon } from "lucide-react";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 
 import ChatMarkdown from "~/components/ChatMarkdown";
@@ -25,6 +26,7 @@ import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { useCardAttachment } from "./CardAttachment";
+import { minimizedCardKey, setCardMinimized, useCardMinimized } from "./cardMinimize";
 import {
   decisionItemId,
   draftForCard,
@@ -56,9 +58,12 @@ export function WorkItemDecisionCard({
   onOpenFile,
   closed,
   onAnswered,
+  minimizable = false,
 }: {
   threadRef: ScopedThreadRef;
   cwd: string | undefined;
+  /** Above the composer: the card can fold to one row (`cardMinimize.ts`). */
+  minimizable?: boolean;
   /** One card of the thread, such as the Work page's selected item's; else the thread's first. */
   requestId?: string | undefined;
   /** Shown in front of the question, as the Work page's "Next action". */
@@ -75,6 +80,7 @@ export function WorkItemDecisionCard({
   const decision = pending.find(
     (input) => isDecisionCard(input) && (requestId === undefined || input.requestId === requestId),
   );
+  const openCards = pending.filter(isDecisionCard).length;
   const notices =
     projection === null ? null : (
       <UnsentAnswerNotices
@@ -103,6 +109,8 @@ export function WorkItemDecisionCard({
         label={label}
         onOpenFile={onOpenFile}
         onAnswered={onAnswered}
+        minimizable={minimizable}
+        openCards={openCards}
       />
     </>
   );
@@ -115,7 +123,11 @@ function DecisionCard({
   label,
   onOpenFile,
   onAnswered,
+  minimizable,
+  openCards,
 }: {
+  minimizable: boolean;
+  openCards: number;
   prompt: {
     readonly requestId: RuntimeRequestId;
     readonly questions: ReadonlyArray<{
@@ -144,6 +156,8 @@ function DecisionCard({
   const answerKey = unsentAnswerKey(environmentId, threadId, requestId);
   // Read once: the card owns its draft from here, and writes it back as it changes.
   const [start] = useState(() => draftForCard(unsentAnswers.get(answerKey), requestId));
+  const minimizeKey = minimizedCardKey(environmentId, threadId, requestId);
+  const minimized = useCardMinimized(minimizeKey);
   if (question === undefined) return null;
   return (
     <DecisionCardView
@@ -163,6 +177,15 @@ function DecisionCard({
       canOperate={canOperate}
       initialDraft={start.text}
       carried={start.carried}
+      minimize={
+        minimizable
+          ? {
+              minimized,
+              openCards,
+              onChange: (next) => setCardMinimized(minimizeKey, next),
+            }
+          : undefined
+      }
       onDraftChange={(text) => unsentAnswers.set(answerKey, requestId, text)}
       onSend={async (text) => {
         unsentAnswers.set(answerKey, requestId, text, true);
@@ -258,6 +281,7 @@ export function DecisionCardView({
   initialDraft = "",
   carried = false,
   onDraftChange,
+  minimize,
 }: {
   header: string;
   /** A short accent label in front of the question, such as "Next action". */
@@ -276,6 +300,18 @@ export function DecisionCardView({
   /** `initialDraft` was written for an earlier card on the item, before it changed. */
   carried?: boolean;
   onDraftChange?: ((text: string) => void) | undefined;
+  /**
+   * Folds the card to one row that keeps its title, that it waits on William, and how many cards
+   * the thread has open. Minimized means compact, never hidden; the draft stays while folded.
+   */
+  minimize?:
+    | {
+        readonly minimized: boolean;
+        /** Open cards in the thread, this one included. */
+        readonly openCards: number;
+        readonly onChange: (minimized: boolean) => void;
+      }
+    | undefined;
 }) {
   const gt = useGT();
   const [draft, setDraft] = useState(initialDraft);
@@ -310,6 +346,52 @@ export function DecisionCardView({
     void run(onDismiss);
   }
 
+  if (minimize?.minimized) {
+    const waiting =
+      minimize.openCards > 1
+        ? gt`${{ count: minimize.openCards }} cards waiting on you`
+        : gt`Waiting on you`;
+    return (
+      <ComposerBanner.Root
+        detached
+        variant={failure === undefined || withdrawn ? "default" : "error"}
+        className="mb-2"
+        role="region"
+        aria-label={header}
+        data-decision-card="minimized"
+      >
+        <ComposerBanner.Row
+          render={
+            <button
+              type="button"
+              aria-expanded={false}
+              aria-label={gt`Expand card`}
+              onClick={() => minimize.onChange(false)}
+            />
+          }
+        >
+          <ComposerBanner.Icon className="text-info-foreground">
+            <MessageCircleQuestionIcon />
+          </ComposerBanner.Icon>
+          <ComposerBanner.Content>
+            <span className="min-w-0 truncate text-foreground">{header}</span>
+            <ComposerBanner.Separator />
+            <span className="shrink-0 text-info-foreground">{waiting}</span>
+            {draft.trim() !== "" && (
+              <>
+                <ComposerBanner.Separator />
+                <span className="shrink-0 text-muted-foreground">{gt`Draft kept`}</span>
+              </>
+            )}
+          </ComposerBanner.Content>
+          <ComposerBanner.Actions>
+            <ComposerBanner.ToggleIcon expanded={false} />
+          </ComposerBanner.Actions>
+        </ComposerBanner.Row>
+      </ComposerBanner.Root>
+    );
+  }
+
   return (
     <ComposerBanner.Root
       detached
@@ -317,6 +399,7 @@ export function DecisionCardView({
       className="mb-2"
       role="region"
       aria-label={header}
+      data-decision-card="expanded"
     >
       <ComposerBanner.Row className="px-3">
         <ComposerBanner.Content>
@@ -324,6 +407,14 @@ export function DecisionCardView({
         </ComposerBanner.Content>
         <ComposerBanner.Actions>
           {actions}
+          {minimize && (
+            <ComposerBanner.Dismiss
+              aria-label={gt`Minimize card`}
+              onClick={() => minimize.onChange(true)}
+            >
+              <ChevronDownIcon className="size-3.5" />
+            </ComposerBanner.Dismiss>
+          )}
           <ComposerBanner.Dismiss
             aria-label={gt`Dismiss question without answering`}
             disabled={disabled}

@@ -7,12 +7,14 @@ import { UpdateSwapBanner } from "./updateSwap/UpdateSwapBanner";
 import { VimScrollHost } from "./vimScroll/VimScrollHost";
 import { VoiceCallHost } from "./voice/VoiceCall";
 import { WatchSync } from "./watch/WatchSync";
+import { DecisionThreadsSync } from "./workItems/decisionThreadsStore";
 
 /** Every fork-only overlay and watcher, mounted once in `routes/__root.tsx`. */
 export function PersonalHost() {
   return (
     <>
       <AgentRolesSync />
+      <DecisionThreadsSync />
       <QuickThreadDialogHost />
       <SettleWhenDoneSync />
       <SoulDialogHost />

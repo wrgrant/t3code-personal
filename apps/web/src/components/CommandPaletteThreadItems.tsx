@@ -1,5 +1,4 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-status";
 import { findForMessageMatch, openThreadFindOnQuery } from "./chat/threadFindStore";
 import {
   claimThreadOpen,
@@ -9,6 +8,8 @@ import {
 } from "@t3tools/client-runtime/state/thread-search";
 import { foldSearchQuery, PALETTE_MESSAGE_LIMIT, pickedQuery } from "@t3tools/shared/paletteSearch";
 import { rankMessageMatchesNewestFirst } from "@t3tools/shared/personal/messageSearchRecency";
+import { personalThreadStatus } from "~/personal/sidebar/rowStatus";
+import { useDecisionCardThreadKeys } from "~/personal/workItems/decisionThreadsStore";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { MessageSquareIcon } from "lucide-react";
@@ -86,6 +87,7 @@ function useThreadActionItems(input: {
   const { environments } = useEnvironments();
   const { projectEnvironmentLocationById } = useEnvironmentLookups();
   const { projectByKey } = useProjectLookups();
+  const decisionCardThreads = useDecisionCardThreadKeys();
   return buildThreadActionItems(
     {
       threads,
@@ -99,7 +101,7 @@ function useThreadActionItems(input: {
       projectByKey,
       icon: <MessageSquareIcon className={ITEM_ICON_CLASS} />,
       threadAttention: (thread) => {
-        const status = resolveThreadListRowStatus(thread);
+        const status = personalThreadStatus(thread, decisionCardThreads);
         if (status === "preparing") return "working";
         return status === "input" || status === "approval" || status === "working"
           ? status
