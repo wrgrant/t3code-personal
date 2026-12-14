@@ -111,13 +111,13 @@ describe("GpuGate", () => {
     for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   });
 
-  async function setup(leaseBody: string, piMode = "print") {
+  async function setup(leaseBody: string, piMode = "print", extraEnv: Record<string, string> = {}) {
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "gpu-gate-"));
     cleanups.push(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
     const leaseScript = NodePath.join(dir, "lease.py");
     NodeFS.writeFileSync(
       leaseScript,
-      `import json, os, sys, time\nopen(${JSON.stringify(NodePath.join(dir, "spawned"))}, "a").write(os.environ.get("GPUQ_OLLAMA_TARGET", "") + "\\n")\nGRANTED = ${JSON.stringify(NodePath.join(dir, "granted"))}\ndef emit(**e):\n    print(json.dumps(e), flush=True)\n${leaseBody}\n`,
+      `import json, os, sys, time\nopen(${JSON.stringify(NodePath.join(dir, "spawned"))}, "a").write(os.environ.get("GPUQ_OLLAMA_TARGET", "") + "\\n")\nGRANTED = ${JSON.stringify(NodePath.join(dir, "granted"))}\nJOB = ${JSON.stringify(NodePath.join(dir, "jobs", "j1.json"))}\nos.makedirs(os.path.dirname(JOB), exist_ok=True)\ndef emit(**e):\n    print(json.dumps(e), flush=True)\n${leaseBody}\n`,
     );
     // Each hit records whether the fake lease had already granted, so order needs no clock.
     const upstreamHits: boolean[] = [];
@@ -134,7 +134,12 @@ describe("GpuGate", () => {
     const statuses: Array<string | undefined> = [];
     const gate = new GpuGate(
       readGateConfig(
-        { QWEN_OLLAMA_URL: `http://127.0.0.1:${port}`, QWEN_GPUQ_LEASE_SCRIPT: leaseScript },
+        {
+          QWEN_OLLAMA_URL: `http://127.0.0.1:${port}`,
+          QWEN_GPUQ_LEASE_SCRIPT: leaseScript,
+          GPUQ_HOME: dir,
+          ...extraEnv,
+        },
         dir,
       ),
       { onStatus: (text) => statuses.push(text) },
@@ -166,8 +171,55 @@ describe("GpuGate", () => {
       NodeFS.existsSync(NodePath.join(dir, "spawned"))
         ? NodeFS.readFileSync(NodePath.join(dir, "spawned"), "utf8").trim().split("\n")
         : [];
-    return { gate, ask, upstreamHits, statuses, spawned, upstreamPort: port };
+    const jobFile = NodePath.join(dir, "jobs", "j1.json");
+    return { gate, ask, upstreamHits, statuses, spawned, upstreamPort: port, jobFile };
   }
+
+  // A granted helper that records its job like gpuq does and finishes it on "release".
+  const grantThenFinish = (finishes: boolean) =>
+    [
+      `emit(event="submitted", id="j1")`,
+      `json.dump({"id": "j1", "status": "running", "kind": "llm"}, open(JOB, "w"))`,
+      `emit(event="granted", id="j1")`,
+      `sys.stdin.readline()`,
+      finishes ? `os.remove(JOB)` : `pass`,
+    ].join("\n");
+
+  it("gives a gate-owned grant back before a tool, confirmed in the queue, and asks again after", async () => {
+    const { gate, ask, spawned, jobFile } = await setup(grantThenFinish(true));
+    gate.runStarted(true);
+    await ask();
+    expect(gate.holding).toEqual({ id: "j1", state: "granted", owner: "gate" });
+    expect(await gate.beforeTool()).toBeNull();
+    expect(NodeFS.existsSync(jobFile)).toBe(false);
+    expect(gate.holding).toBeNull();
+    await ask();
+    expect(spawned()).toHaveLength(2);
+    gate.runSettled();
+  });
+
+  it("refuses the tool when the queue still shows the grant after release", async () => {
+    const { gate, ask } = await setup(grantThenFinish(false), "print", {
+      QWEN_GPUQ_RELEASE_CONFIRM_S: "0.5",
+    });
+    gate.runStarted(true);
+    await ask();
+    expect(await gate.beforeTool()).toContain(
+      "reservation j1 still shows in the queue after release",
+    );
+    gate.runSettled();
+  });
+
+  it("keeps a caller-owned grant across tools and never ends it", async () => {
+    const { gate, ask, spawned } = await setup(`emit(event="reuse", id="outer")\nsys.exit(0)`);
+    gate.runStarted(true);
+    await ask();
+    expect(await gate.beforeTool()).toBeNull();
+    expect(gate.holding).toEqual({ id: "outer", state: "reused", owner: "caller" });
+    await ask();
+    expect(spawned()).toHaveLength(1);
+    gate.runSettled();
+  });
 
   it("never reaches Ollama when the lease fails", async () => {
     const { ask, upstreamHits } = await setup(
@@ -195,7 +247,7 @@ describe("GpuGate", () => {
     expect(statuses).toContain("Waiting for GPU: podcast render (p0) running");
     expect(statuses.at(-1)).toBeUndefined();
     expect(spawned()).toEqual([`${upstreamPort}/qwen4:35b-a3b`]);
-    expect(gate.holding).toEqual({ id: "j1", state: "granted" });
+    expect(gate.holding).toEqual({ id: "j1", state: "granted", owner: "gate" });
     gate.runSettled();
     expect(gate.holding).toBeNull();
   });

@@ -23,17 +23,14 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
-            "xhigh": "high",
-            "max": null
+            "xhigh": "xhigh",
+            "max": "max"
           },
           "input": ["text"],
-          "contextWindow": 49152,
-          "maxTokens": 8192,
+          "contextWindow": 262144,
+          "maxTokens": 32768,
           "samplingParams": {
-            "keep_alive": "15m"
-          },
-          "samplingParamsByThinkingLevel": {
-            "xhigh": { "max_tokens": 16384 }
+            "keep_alive": "30m"
           },
           "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 }
         }

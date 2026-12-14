@@ -1,11 +1,14 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- a Pi extension loaded by jiti inside the pi-qwen runtime, which has no Effect.
 /**
- * gpu-gate: Pi's only route to Ollama. Each unattended run (rpc, print, json) holds a GPU queue
- * reservation from its first model request until agent_settled; live TUI use passes straight
- * through. Design, overrides and tests: README.md, "GPU queue".
+ * gpu-gate: Pi's only route to Ollama. An unattended run (rpc, print, json) holds a GPU queue
+ * reservation only while it talks to the model: from a model request until the next tool call or
+ * agent_settled. Live TUI use passes straight through. Design, overrides and tests: README.md,
+ * "GPU queue".
  */
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
 import * as NodeURL from "node:url";
@@ -21,6 +24,9 @@ export interface GateConfig {
   readonly upstream: URL;
   readonly python: string;
   readonly leaseScript: string;
+  /** gpuq's state dir, where the gate confirms a released job is no longer running. */
+  readonly queueHome: string;
+  readonly releaseConfirmS: number;
 }
 
 export const STATUS_KEY = "gpu-queue";
@@ -43,6 +49,8 @@ export function readGateConfig(env: NodeJS.ProcessEnv, here: string): GateConfig
     upstream: new URL(env["QWEN_OLLAMA_URL"]?.trim() || "http://127.0.0.1:11435"),
     python: env["GPUQ_PYTHON"]?.trim() || "python3",
     leaseScript: env["QWEN_GPUQ_LEASE_SCRIPT"]?.trim() || NodePath.join(here, "gpuq_lease.py"),
+    queueHome: env["GPUQ_HOME"]?.trim() || NodePath.join(NodeOS.homedir(), "llm", "queue"),
+    releaseConfirmS: Math.max(0, numberFrom(env["QWEN_GPUQ_RELEASE_CONFIRM_S"], 5)),
   };
 }
 
@@ -104,11 +112,22 @@ export function parseLeaseEvent(line: string): LeaseEvent | null {
 
 type LeaseResult = { readonly ok: true } | { readonly ok: false; readonly reason: string };
 
+/**
+ * Who may end a grant. `gate`: this gate's own lease helper acquired it, so the gate releases it
+ * before every tool call and acquires again for the next model request. `caller`: inherited from
+ * whoever started Pi (`GPUQ_JOB` from `gpuq.py run` or a script's `gpuq.hold()`,
+ * `QWEN_GPUQ_LEASE`) and validated; it is the caller's to end, so the gate never releases it.
+ */
+export type GrantOwner = "gate" | "caller";
+
 interface Lease {
   readonly proc: NodeChildProcess.ChildProcess | null;
   id: string | null;
+  owner: GrantOwner;
   state: "waiting" | "granted" | "reused" | "failed" | "ended";
   readonly ready: Promise<LeaseResult>;
+  /** Resolves when the helper process has exited (its job is finished or withdrawn by then). */
+  readonly exited: Promise<void>;
 }
 
 interface StatusUi {
@@ -131,8 +150,7 @@ export class GpuGate {
   private readonly upstreamRequests = new Set<NodeHttp.ClientRequest>();
   private readonly waitingResponses = new Set<NodeHttp.ServerResponse>();
   private server: NodeHttp.Server | null = null;
-  /** The lease id this gate put in QWEN_GPUQ_LEASE for its tool processes, if any. */
-  private exportedLease: string | null = null;
+  private idleWaiters: Array<() => void> = [];
   /** A hard reservation failure in this run: Pi's retries fail fast instead of re-queueing. */
   private runFailure: string | null = null;
   piMode: string | undefined;
@@ -147,8 +165,10 @@ export class GpuGate {
     this.env = env;
   }
 
-  get holding(): { id: string | null; state: Lease["state"] } | null {
-    return this.lease === null ? null : { id: this.lease.id, state: this.lease.state };
+  get holding(): { id: string | null; state: Lease["state"]; owner: GrantOwner } | null {
+    return this.lease === null
+      ? null
+      : { id: this.lease.id, state: this.lease.state, owner: this.lease.owner };
   }
 
   async listen(): Promise<number> {
@@ -161,7 +181,7 @@ export class GpuGate {
   }
 
   async close(): Promise<void> {
-    this.release();
+    void this.release();
     const server = this.server;
     this.server = null;
     if (server !== null) {
@@ -181,22 +201,59 @@ export class GpuGate {
   runSettled() {
     this.runActive = false;
     this.runFailure = null;
-    this.release();
+    void this.release();
   }
 
-  /** Ends the lease: a waiting reservation is withdrawn, a granted one is finished. */
-  release() {
+  /**
+   * Before a tool runs, a gate-owned grant goes back to the queue, confirmed in
+   * `$GPUQ_HOME/jobs`, so what the tool waits on gets its own turn. A caller-owned grant stays.
+   * Returns the reason when the release can't be confirmed; the tool is then refused.
+   */
+  async beforeTool(): Promise<string | null> {
+    await this.whenIdle();
+    const lease = this.lease;
+    if (lease === null || lease.owner === "caller") return null;
+    const id = lease.id;
+    await this.release();
+    if (id === null) return null;
+    for (let waited = 0; this.jobActive(id); waited += 50) {
+      if (waited >= this.config.releaseConfirmS * 1_000)
+        return `reservation ${id} still shows in the queue after release; tool refused so it can't wait on this run`;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return null;
+  }
+
+  private whenIdle(): Promise<void> {
+    return this.inflight === 0
+      ? Promise.resolve()
+      : new Promise<void>((resolve) => this.idleWaiters.push(resolve));
+  }
+
+  private jobActive(id: string): boolean {
+    try {
+      const job = JSON.parse(
+        NodeFS.readFileSync(NodePath.join(this.config.queueHome, "jobs", `${id}.json`), "utf8"),
+      ) as { status?: unknown };
+      return job.status === "running" || job.status === "queued";
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Ends a gate-owned lease: a waiting reservation is withdrawn, a granted one is finished.
+   * Resolves when the helper has exited. A caller-owned grant is only forgotten, never ended.
+   */
+  release(): Promise<void> {
     this.clearIdleTimer();
     const lease = this.lease;
     this.lease = null;
-    if (this.exportedLease !== null && this.env["QWEN_GPUQ_LEASE"] === this.exportedLease)
-      delete this.env["QWEN_GPUQ_LEASE"];
-    this.exportedLease = null;
     this.hooks.onStatus?.(undefined);
-    if (lease === null || lease.proc === null || lease.state === "reused") return;
+    if (lease === null || lease.proc === null || lease.owner === "caller") return Promise.resolve();
     const proc = lease.proc;
     lease.state = "ended";
-    if (proc.exitCode !== null || proc.signalCode !== null) return;
+    if (proc.exitCode !== null || proc.signalCode !== null) return lease.exited;
     try {
       proc.stdin?.end("release\n");
     } catch {
@@ -220,6 +277,7 @@ export class GpuGate {
       proc.kill("SIGKILL");
     }, 2_000);
     timer.unref();
+    return lease.exited;
   }
 
   /** Kill the helper without waiting; for process exit. Its closed stdin also ends the job. */
@@ -253,6 +311,9 @@ export class GpuGate {
       owner,
       "--timeout",
       String(this.config.timeoutS),
+      // Re-acquiring after every tool call: notice the grant soon after the dispatcher writes it.
+      "--poll",
+      "0.25",
     ];
     const target = ollamaTarget(this.config.upstream, model);
     const env: NodeJS.ProcessEnv = {
@@ -275,7 +336,8 @@ export class GpuGate {
     proc.stdin?.on("error", () => {});
     let settle: (result: LeaseResult) => void = () => {};
     const ready = new Promise<LeaseResult>((resolve) => (settle = resolve));
-    const lease: Lease = { proc, id: null, state: "waiting", ready };
+    const exited = new Promise<void>((resolve) => proc.once("exit", () => resolve()));
+    const lease: Lease = { proc, id: null, owner: "gate", state: "waiting", ready, exited };
     this.lease = lease;
     let settled = false;
     let stderr = "";
@@ -309,8 +371,6 @@ export class GpuGate {
           lease.id = event.id;
           if (lease.state === "waiting") {
             lease.state = "granted";
-            this.env["QWEN_GPUQ_LEASE"] = event.id;
-            this.exportedLease = event.id;
             this.hooks.onStatus?.(undefined);
             if ((event.waited_s ?? 0) > 0)
               this.hooks.onNotice?.(`gpu-queue: granted ${event.id} after ${event.waited_s} s`);
@@ -319,6 +379,7 @@ export class GpuGate {
           break;
         case "reuse":
           lease.id = event.id;
+          lease.owner = "caller";
           lease.state = "reused";
           finish({ ok: true });
           break;
@@ -450,9 +511,10 @@ export class GpuGate {
       if (keepalive !== null) clearInterval(keepalive);
       this.waitingResponses.delete(res);
       this.inflight -= 1;
+      if (this.inflight === 0) for (const resolve of this.idleWaiters.splice(0)) resolve();
       if (this.inflight === 0 && !this.runActive && this.lease !== null) {
         // A request outside a run (compaction, a title): release once nothing follows it.
-        this.idleTimer = setTimeout(() => this.release(), 1_500);
+        this.idleTimer = setTimeout(() => void this.release(), 1_500);
         this.idleTimer.unref();
       }
     }
@@ -562,6 +624,12 @@ export default async function gpuGateExtension(pi: PiApi) {
   pi.on("agent_start", (event, next) => {
     remember(event, next);
     gate.runStarted();
+  });
+  // Pi awaits tool_call before the tool executes, and a returned block refuses the call.
+  pi.on("tool_call", async (event, next) => {
+    remember(event, next);
+    const refused = await gate.beforeTool();
+    return refused === null ? undefined : { block: true, reason: gateErrorMessage(refused) };
   });
   pi.on("agent_settled", (event, next) => {
     remember(event, next);
