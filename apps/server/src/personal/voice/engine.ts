@@ -3,6 +3,8 @@ import * as Schema from "effect/Schema";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import { WebSocket } from "undici";
 
+import type { CallUsageReading } from "./usageSummary.ts";
+
 /**
  * The voice layer behind a call: Codex subscription voice (`codexEngine.ts`, the default) and
  * GPT-Live with an OpenAI key (below, the fallback) share this interface. Credentials stay on the
@@ -44,6 +46,8 @@ export interface VoiceEngineSession {
   readonly say: (text: string, delegationId: string | null) => void;
   /** A behavior instruction for the voice, such as "the next answer is about this approval". */
   readonly instruct: (text: string) => void;
+  /** The Codex plan's windows as this session's own connection reads them; Codex engine only. */
+  readonly readUsage?: () => Effect.Effect<CallUsageReading | null>;
   readonly close: () => void;
 }
 

@@ -44,6 +44,7 @@ import * as Rules from "./rules.ts";
 import * as WorkItems from "./WorkItems.ts";
 import * as MemoryRecall from "../memoryRecall/MemoryRecall.ts";
 import { WITHDRAWN_STATES } from "./WorkItemStore.ts";
+import { parseVoiceUsagePayload, voiceUsageNotice } from "../voice/usageSummary.ts";
 
 export { decisionAnswerText, isDecisionRequestId, isWakeMessageId } from "./schemas.ts";
 
@@ -182,14 +183,29 @@ const rowRun = Effect.fn("WorkItems.rowRun")(function* (
 });
 
 /**
- * Plans the fork's `extension.dispatch` commands: open (or amend) a decision card, or take down a
- * card the item store has closed (withdrawn, expired, or its item closed).
+ * Plans the fork's `extension.dispatch` commands: open (or amend) a decision card, take down a
+ * card the item store has closed (withdrawn, expired, or its item closed), or add a voice call's
+ * quiet usage row.
  */
 export const plan = Effect.fn("WorkItems.plan")(function* <E>(
   command: ExtensionDispatch,
   projectionStore: PlanStore,
   emit: Emit<E>,
 ) {
+  const voiceUsage = parseVoiceUsagePayload(command.payload);
+  if (voiceUsage !== null) {
+    yield* emit(
+      voiceUsageNotice({
+        threadId: command.threadId,
+        callId: voiceUsage.callId,
+        text: voiceUsage.text,
+        occurredAt: yield* DateTime.now,
+        ordinal: yield* projectionStore.getNextTurnItemOrdinal(command.threadId),
+        runId: yield* rowRun(projectionStore, command.threadId),
+      }),
+    );
+    return;
+  }
   const payload = yield* decodeDecision(command.payload).pipe(
     Effect.mapError(() => "The decision card's fields are not valid."),
   );

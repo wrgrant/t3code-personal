@@ -9,17 +9,21 @@ import { type CallSnapshot, makeVoiceBroker, type VoiceDispatch } from "./broker
 import { DELEGATION_WAIT_MS, IDLE_HANGUP_MS, PROGRESS_EVERY_MS } from "./callSession.ts";
 import type { VoiceEngine, VoiceEngineEvent } from "./engine.ts";
 import { initialRelayState, type RelayState } from "./relay.ts";
+import type { CallUsageReading } from "./usageSummary.ts";
 
 /** A voice engine that records what the broker tells it and lets the test speak for OpenAI. */
-function fakeEngine() {
+function fakeEngine(
+  options: { name?: string; needsApiKey?: boolean; readings?: CallUsageReading[] } = {},
+) {
+  const readings = [...(options.readings ?? [])];
   const said: Array<{ text: string; delegationId: string | null }> = [];
   const instructions: string[] = [];
   const starts: Array<{ apiKey: string; sdpOffer: string }> = [];
   let closed = 0;
   let emit: (event: VoiceEngineEvent, eventId?: string) => void = () => undefined;
   const engine: VoiceEngine = {
-    name: "fake-live",
-    needsApiKey: true,
+    name: options.name ?? "fake-live",
+    needsApiKey: options.needsApiKey ?? true,
     start: ({ apiKey, sdpOffer }) =>
       Effect.sync(() => {
         starts.push({ apiKey: apiKey ?? "", sdpOffer });
@@ -32,6 +36,9 @@ function fakeEngine() {
             }),
           say: (text, delegationId) => said.push({ text, delegationId }),
           instruct: (text) => instructions.push(text),
+          ...(options.readings === undefined
+            ? {}
+            : { readUsage: () => Effect.sync(() => readings.shift() ?? null) }),
           close: () => {
             closed++;
           },
@@ -51,9 +58,16 @@ function fakeEngine() {
 const threadEvent = (type: string, payload: Record<string, unknown>, threadId = "thread-1") =>
   ({ type, threadId, payload }) as unknown as OrchestrationV2DomainEvent;
 
-const setup = (options: { relay?: RelayState | null; apiKey?: string | null } = {}) =>
+const setup = (
+  options: {
+    relay?: RelayState | null;
+    apiKey?: string | null;
+    engine?: Parameters<typeof fakeEngine>[0];
+  } = {},
+) =>
   Effect.gen(function* () {
-    const fake = fakeEngine();
+    const fake = fakeEngine(options.engine);
+    const posted: Array<{ threadId: string; callId: string; text: string }> = [];
     const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
     const dispatched: VoiceDispatch[] = [];
     const records: CallSnapshot[] = [];
@@ -65,6 +79,9 @@ const setup = (options: { relay?: RelayState | null; apiKey?: string | null } = 
       threadEvents: Stream.fromQueue(events),
       dispatch: (command) => Effect.sync(() => (dispatched.push(command), true)),
       saveRecord: (snapshot) => Effect.sync(() => void records.push(snapshot)),
+      postUsage: (threadId, callId, text) =>
+        Effect.sync(() => void posted.push({ threadId, callId, text })),
+      usageTimeZone: "America/Chicago",
     });
     // Lets the call's fiber take what was just offered.
     const settle = Effect.gen(function* () {
@@ -82,7 +99,7 @@ const setup = (options: { relay?: RelayState | null; apiKey?: string | null } = 
         fake.emit({ type: "delegation", id: delegationId, offsetMs: endMs }, `del-${delegationId}`);
         yield* settle;
       });
-    return { fake, events, dispatched, records, broker, settle, speak };
+    return { fake, events, dispatched, records, posted, broker, settle, speak };
   });
 
 describe("voice call broker", () => {
@@ -260,4 +277,77 @@ describe("voice call broker", () => {
       assert.strictEqual((yield* broker.start("thread-1", "offer", "openai")).callId, "live_2");
     }),
   );
+
+  describe("usage row", () => {
+    const weekly = (usedPercent: number): CallUsageReading => ({
+      windows: [
+        {
+          id: "primary",
+          label: "Weekly",
+          usedPercent,
+          resetsAt: "2026-12-19T04:27:59.000Z",
+        },
+      ],
+      realtimeTokens: null,
+    });
+
+    it.effect("posts a Codex call's length and the plan's change once it ends", () =>
+      Effect.gen(function* () {
+        const { broker, posted, records, settle } = yield* setup({
+          engine: {
+            name: "codex-subscription",
+            needsApiKey: false,
+            readings: [weekly(28), weekly(29.4)],
+          },
+        });
+        yield* broker.start("thread-1", "offer", "openai");
+        yield* settle;
+        yield* TestClock.adjust("132 seconds");
+        assert.isTrue(yield* broker.hangup("live_1"));
+        assert.strictEqual(records.length, 1);
+        assert.deepStrictEqual(posted, [
+          {
+            threadId: "thread-1",
+            callId: "live_1",
+            text:
+              "Voice call 2m 12s · Codex subscription · Weekly 28% → 29%, resets Fri, Dec 18, " +
+              "10:27 PM · ended: hung up",
+          },
+        ]);
+      }),
+    );
+
+    it.effect("says a local call was free", () =>
+      Effect.gen(function* () {
+        const { broker, posted, settle } = yield* setup({
+          engine: { name: "local", needsApiKey: false },
+        });
+        yield* broker.start("thread-1", "offer", "openai");
+        yield* settle;
+        yield* TestClock.adjust("65 seconds");
+        yield* broker.hangup("live_1");
+        assert.strictEqual(posted[0]?.text, "Voice call 1m 05s · local, free · ended: hung up");
+      }),
+    );
+
+    it.effect("still posts when the voice fails, with the error", () =>
+      Effect.gen(function* () {
+        const { broker, fake, posted, settle } = yield* setup({
+          engine: { name: "codex-subscription", needsApiKey: false, readings: [weekly(40)] },
+        });
+        yield* broker.start("thread-1", "offer", "openai");
+        yield* settle;
+        yield* TestClock.adjust("30 seconds");
+        fake.emit({ type: "error", message: "Codex app-server exited" });
+        fake.emit({ type: "closed", reason: "codex-exited" });
+        yield* settle;
+        assert.strictEqual(fake.closed(), 1);
+        assert.strictEqual(
+          posted[0]?.text,
+          "Voice call 0m 30s · Codex subscription · Weekly 40% (start only), resets Fri, " +
+            "Dec 18, 10:27 PM · ended: voice closed · error: Codex app-server exited",
+        );
+      }),
+    );
+  });
 });

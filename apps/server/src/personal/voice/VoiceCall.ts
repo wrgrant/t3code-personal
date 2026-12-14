@@ -1,5 +1,6 @@
 import {
   AuthOrchestrationOperateScope,
+  CommandId,
   AuthOrchestrationReadScope,
   DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
   ThreadId,
@@ -27,6 +28,7 @@ import { makeGptLiveEngine, VoiceEngineError } from "./engine.ts";
 import { CodexInstallation } from "../../provider/CodexInstallation.ts";
 import { initialRelayState, type RelayState } from "./relay.ts";
 import { type LocalVoiceSession, makeLocalEngine } from "./localEngine.ts";
+import { voiceUsagePayload } from "./usageSummary.ts";
 import * as LocalSpeechSynthesis from "../../speech/LocalSpeechSynthesis.ts";
 import * as SpeechService from "../../speech/SpeechService.ts";
 
@@ -168,6 +170,20 @@ const make = Effect.gen(function* () {
         Effect.provideService(Path.Path, path),
         Effect.catchCause((cause) => Effect.logWarning("Voice call record not saved", { cause })),
       ),
+    postUsage: (threadId, callId, text) =>
+      engine
+        .dispatch({
+          type: "extension.dispatch",
+          commandId: CommandId.make(`personal-voice-usage:${callId}`),
+          threadId: ThreadId.make(threadId),
+          payload: voiceUsagePayload(callId, text),
+        })
+        .pipe(
+          Effect.asVoid,
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Voice call usage row not added", { callId, cause }),
+          ),
+        ),
   });
   return { broker, localSession: local.session };
 });

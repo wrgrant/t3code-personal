@@ -37,6 +37,7 @@ import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import type * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
+import { voiceUsagePayload } from "../voice/usageSummary.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ProviderRuntimeRecoveryService from "../../orchestration-v2/ProviderRuntimeRecoveryService.ts";
@@ -864,6 +865,30 @@ const quietRows = (threadId: ThreadId) =>
       item.type === "system_notice" ? [item.message] : [],
     );
   });
+
+it.effect("a voice call's usage row is one quiet notice: no message, no run, no wake", () => {
+  const threadId = ThreadId.make("cedar-voice-usage");
+  return withThread(threadId, () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const row = "Voice call 2m 12s · Codex subscription · Weekly 28% → 29% · ended: hung up";
+      const command = {
+        type: "extension.dispatch",
+        commandId: CommandId.make("personal-voice-usage:codex-1"),
+        threadId,
+        payload: voiceUsagePayload("codex-1", row),
+      } as const;
+      yield* orchestrator.dispatch(command);
+      // A replay of the same command adds nothing.
+      yield* orchestrator.dispatch(command);
+      assert.deepEqual(yield* quietRows(threadId), [row]);
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.lengthOf(projection.messages, 0);
+      assert.lengthOf(projection.runs, 0);
+      assert.lengthOf(projection.runtimeRequests, 0);
+    }),
+  );
+});
 
 it.effect(
   "withdraws a card: no answer, one quiet row, nothing to the agent, item unchanged; a late answer is told why",

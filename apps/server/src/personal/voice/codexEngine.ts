@@ -2,14 +2,17 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeOS from "node:os";
 
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
+import { codexRateLimitsToLimits } from "../../provider/codexUsageLimits.ts";
 import {
   type VoiceEngine,
   VoiceEngineError,
   type VoiceEngineEvent,
   type VoiceEngineSession,
 } from "./engine.ts";
+import type { CallUsageReading } from "./usageSummary.ts";
 
 /**
  * Codex subscription voice, the default engine: William's ChatGPT plan, no API key. Each call runs
@@ -44,6 +47,76 @@ interface RpcMessage {
   readonly params?: Record<string, unknown>;
   readonly result?: unknown;
   readonly error?: { readonly message?: string };
+}
+
+const USAGE_READ_TIMEOUT_MS = 5_000;
+
+/**
+ * Tokens in a realtime notification's `usage` object, if Codex sends one. The app-server protocol
+ * defines no realtime usage event (codex-cli 0.177); realtime items are open JSON, so any `usage`
+ * they carry, at the top or one level down, is counted.
+ */
+export function realtimeUsageTokens(params: Record<string, unknown>): number | null {
+  const candidates = [
+    params.usage,
+    ...Object.values(params).map((value) =>
+      typeof value === "object" && value !== null
+        ? (value as Record<string, unknown>).usage
+        : undefined,
+    ),
+  ];
+  for (const usage of candidates) {
+    if (typeof usage !== "object" || usage === null) continue;
+    const fields = usage as Record<string, unknown>;
+    const number = (key: string) => (typeof fields[key] === "number" ? (fields[key] as number) : 0);
+    const total = number("total_tokens") || number("totalTokens");
+    const parts =
+      number("input_tokens") +
+      number("output_tokens") +
+      number("inputTokens") +
+      number("outputTokens");
+    if (total > 0 || parts > 0) return total > 0 ? total : parts;
+  }
+  return null;
+}
+
+type CodexSnapshot = Parameters<typeof codexRateLimitsToLimits>[0]["snapshot"];
+
+/**
+ * An `account/rateLimits/read` answer in the call's terms: the plan's `codex` windows, then any
+ * other limit Codex reports (none today; a separate voice allowance would show up here).
+ */
+export function codexUsageReading(
+  response: unknown,
+  realtimeTokens: number | null,
+): CallUsageReading | null {
+  if (typeof response !== "object" || response === null) return null;
+  const answer = response as Record<string, unknown>;
+  if (typeof answer.rateLimits !== "object" || answer.rateLimits === null) return null;
+  const checkedAt = DateTime.formatIso(DateTime.nowUnsafe());
+  const byId =
+    typeof answer.rateLimitsByLimitId === "object" && answer.rateLimitsByLimitId !== null
+      ? (answer.rateLimitsByLimitId as Record<
+          string,
+          CodexSnapshot & { limitName?: string | null }
+        >)
+      : {};
+  const windowsOf = (snapshot: CodexSnapshot, prefix: string) =>
+    codexRateLimitsToLimits({ snapshot, checkedAt }).windows.map((window) => ({
+      id: `${prefix}${window.id}`,
+      label: prefix === "" ? window.label : `${prefix}${window.label}`,
+      usedPercent: window.usedPercent,
+      ...(window.resetsAt === undefined ? {} : { resetsAt: window.resetsAt }),
+    }));
+  const others = Object.entries(byId).flatMap(([limitId, snapshot]) =>
+    limitId === "codex"
+      ? []
+      : windowsOf({ ...snapshot, limitId: "codex" }, `${snapshot.limitName ?? limitId} `),
+  );
+  return {
+    windows: [...windowsOf(byId.codex ?? (answer.rateLimits as CodexSnapshot), ""), ...others],
+    realtimeTokens,
+  };
 }
 
 /** Maps one app-server realtime notification to the broker's terms. */
@@ -99,7 +172,9 @@ export const makeCodexEngine = (
       if (child.stdin.writable)
         child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
     };
-    const request = (method: string, params: Record<string, unknown>) =>
+    let realtimeTokens: number | null = null;
+    let rateLimitUpdates = 0;
+    const request = (method: string, params: Record<string, unknown> | null) =>
       new Promise<unknown>((resolve, reject) => {
         const id = ++nextId;
         pending.set(id, { resolve, reject });
@@ -141,6 +216,11 @@ export const makeCodexEngine = (
           continue;
         }
         if (message.method === "thread/realtime/error") failWaiter?.(String(params.message ?? ""));
+        if (message.method === "account/rateLimits/updated") rateLimitUpdates++;
+        if (message.method.startsWith("thread/realtime/")) {
+          const tokens = realtimeUsageTokens(params);
+          if (tokens !== null) realtimeTokens = (realtimeTokens ?? 0) + tokens;
+        }
         const event = mapCodexNotification(message.method, params, () => `utt-${++utterances}`);
         if (event !== null) onEvent?.(event, undefined);
       }
@@ -213,6 +293,23 @@ export const makeCodexEngine = (
       instruct: (text) =>
         void request("thread/realtime/appendText", { threadId, text, role: "developer" }).catch(
           () => undefined,
+        ),
+      readUsage: () =>
+        Effect.tryPromise({
+          try: () => request("account/rateLimits/read", null),
+          catch: (cause) => failed(cause instanceof Error ? cause.message : String(cause)),
+        }).pipe(
+          Effect.map((response) => codexUsageReading(response, realtimeTokens)),
+          Effect.timeoutOrElse({
+            duration: USAGE_READ_TIMEOUT_MS,
+            orElse: () => Effect.succeed(null),
+          }),
+          Effect.tap(() =>
+            rateLimitUpdates > 0
+              ? Effect.logInfo("Codex voice saw rate-limit updates", { rateLimitUpdates })
+              : Effect.void,
+          ),
+          Effect.orElseSucceed(() => null),
         ),
       close: () => {
         if (closed) return;

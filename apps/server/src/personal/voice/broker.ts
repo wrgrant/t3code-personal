@@ -25,6 +25,7 @@ import {
 } from "./callSession.ts";
 import { RELAY_INSTRUCTIONS, type VoiceEngine, type VoiceEngineEvent } from "./engine.ts";
 import type { RelayState, VoiceAction } from "./relay.ts";
+import { callUsageSummary } from "./usageSummary.ts";
 
 /**
  * The session broker: starts a call for a thread, runs it, and ends it. One fiber per call reads
@@ -76,7 +77,13 @@ export interface BrokerDeps {
   /** Sends a command to the thread; false when the thread refused it. */
   readonly dispatch: (command: VoiceDispatch) => Effect.Effect<boolean>;
   readonly saveRecord: (snapshot: CallSnapshot) => Effect.Effect<void>;
+  /** Adds the call's quiet usage row to its thread; it never reaches the thread's agent. */
+  readonly postUsage: (threadId: string, callId: string, text: string) => Effect.Effect<void>;
+  /** The zone the usage row gives reset times in; the server's own when omitted. */
+  readonly usageTimeZone?: string;
 }
+
+const VOICE_ERROR = "Voice error: ";
 
 type Input =
   | { readonly type: "engine"; readonly event: VoiceEngineEvent; readonly eventId?: string }
@@ -269,10 +276,15 @@ export function makeVoiceBroker(deps: BrokerDeps) {
       Effect.asVoid,
     );
 
+    const readUsage = session.readUsage ?? (() => Effect.succeed(null));
     call.fiber = yield* Effect.gen(function* () {
+      // The plan's windows before and after the call, read on the call's own Codex connection.
+      const usageBefore = yield* Effect.forkChild(readUsage());
       const feeders = yield* Effect.forkChild(Effect.all([feedThread, ticks], { concurrency: 2 }));
       yield* loop;
       yield* Fiber.interrupt(feeders);
+      const before = yield* Fiber.join(usageBefore);
+      const after = yield* readUsage();
       session.close();
       const ended = snapshot(call, yield* Clock.currentTimeMillis);
       yield* Effect.logInfo("Voice call ended", {
@@ -281,6 +293,23 @@ export function makeVoiceBroker(deps: BrokerDeps) {
         seconds: Math.round(ended.elapsedMs / 1000),
       });
       yield* deps.saveRecord(ended);
+      const lastError = ended.transcript.findLast(
+        (entry) => entry.speaker === "call" && entry.text.startsWith(VOICE_ERROR),
+      );
+      yield* deps.postUsage(
+        threadId,
+        callId,
+        callUsageSummary({
+          engine: ended.engine,
+          elapsedMs: ended.elapsedMs,
+          billedSeconds: ended.billedSeconds,
+          endReason: ended.endReason,
+          lastError: lastError === undefined ? null : lastError.text.slice(VOICE_ERROR.length),
+          before,
+          after,
+          ...(deps.usageTimeZone === undefined ? {} : { timeZone: deps.usageTimeZone }),
+        }),
+      );
     }).pipe(Effect.forkDetach);
 
     const attached = yield* session
