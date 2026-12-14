@@ -26,10 +26,35 @@ describe("utterance detector", () => {
     const { events, utterances, feed } = detector();
     feed(0.002, 10);
     feed(0.2, 10);
-    feed(0.002, 10);
+    feed(0.002, 16);
     expect(events).toEqual(["start", "utterance"]);
-    // 10 loud chunks, up to 3 of lead-in and the 8 quiet chunks that ended it.
-    expect(utterances[0]!.length).toBeGreaterThanOrEqual(18 * 1_600);
+    // 10 loud chunks, up to 3 of lead-in and the 15 quiet chunks (1.5 s) that ended it.
+    expect(utterances[0]!.length).toBeGreaterThanOrEqual(25 * 1_600);
+  });
+
+  it("keeps one utterance through a mid-sentence pause shorter than the end-of-turn window", () => {
+    const { events, utterances, feed } = detector();
+    feed(0.002, 10);
+    feed(0.2, 10);
+    // A one-second pause to think: not the end of the turn.
+    feed(0.002, 10);
+    feed(0.2, 10);
+    expect(events).toEqual(["start"]);
+    feed(0.002, 15);
+    expect(events).toEqual(["start", "utterance"]);
+    expect(utterances[0]!.length).toBeGreaterThanOrEqual(45 * 1_600);
+  });
+
+  it("takes a shorter window from the call's setting", () => {
+    const events: Array<string> = [];
+    const detect = createUtteranceDetector({
+      endSilenceMs: 800,
+      onSpeechStart: () => events.push("start"),
+      onUtterance: () => events.push("utterance"),
+    });
+    for (let index = 0; index < 10; index++) detect.push(chunk(0.2));
+    for (let index = 0; index < 8; index++) detect.push(chunk(0.002));
+    expect(events).toEqual(["start", "utterance"]);
   });
 
   it("ignores a click too short to be speech", () => {

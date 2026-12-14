@@ -48,7 +48,15 @@ const StartBody = Schema.Struct({
   threadId: Schema.String,
   sdp: Schema.String,
   engine: Schema.optional(Schema.Literals(VOICE_ENGINES)),
+  /** How long William's silence ends his turn (Settings › Personal); the server default if absent. */
+  endOfTurnMs: Schema.optional(Schema.Number),
 });
+/** End-of-turn windows outside this range are clamped: shorter cuts him off, longer drags. */
+const END_OF_TURN_RANGE = { min: 300, max: 5_000 } as const;
+const clampEndOfTurn = (ms: number | undefined) =>
+  ms === undefined || !Number.isFinite(ms)
+    ? undefined
+    : Math.min(END_OF_TURN_RANGE.max, Math.max(END_OF_TURN_RANGE.min, Math.round(ms)));
 const HangupBody = Schema.Struct({ callId: Schema.String });
 /** One utterance: 16 kHz mono Float32 PCM, base64. */
 const HearBody = Schema.Struct({ callId: Schema.String, pcm: Schema.String });
@@ -294,7 +302,12 @@ const routes = (broker: VoiceBroker) =>
         );
         if (body._tag === "None") return HttpServerResponse.text("Bad Request", { status: 400 });
         const started = yield* broker
-          .start(body.value.threadId, body.value.sdp, body.value.engine)
+          .start(
+            body.value.threadId,
+            body.value.sdp,
+            body.value.engine,
+            clampEndOfTurn(body.value.endOfTurnMs),
+          )
           .pipe(Effect.result);
         if (started._tag === "Failure") return failure(started.failure);
         return HttpServerResponse.jsonUnsafe({

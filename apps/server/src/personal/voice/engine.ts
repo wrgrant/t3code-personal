@@ -53,6 +53,8 @@ export interface VoiceEngine {
   readonly needsApiKey: boolean;
   /** The engine sends every finished utterance as a delegation with its text (Codex, local). */
   readonly finalTranscripts?: boolean;
+  /** The engine finds the end of William's turn itself, with the call's window (local). */
+  readonly endpointsItself?: boolean;
   readonly start: (input: {
     /** The OpenAI speech key, for engines that need one; null otherwise. */
     readonly apiKey: string | null;

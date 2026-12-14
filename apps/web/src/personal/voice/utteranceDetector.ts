@@ -1,8 +1,10 @@
 /** Voice-activity detection for the local engine, over the shared PCM worklet's chunks. */
 
-/** Chunks are 100 ms at 16 kHz, from the shared PCM worklet. Speech must last this long to start an utterance, and this much silence ends one. */
+/** Chunks are 100 ms at 16 kHz, from the shared PCM worklet. Speech must last this long to start an utterance. */
+const CHUNK_MS = 100;
 const START_CHUNKS = 2;
-const END_CHUNKS = 8;
+/** Silence that ends an utterance unless the call sets its own (Settings › Personal). */
+export const DEFAULT_END_SILENCE_MS = 1_500;
 const PRE_ROLL_CHUNKS = 3;
 const MIN_SPEECH_CHUNKS = 4;
 const MAX_UTTERANCE_CHUNKS = 300;
@@ -28,7 +30,13 @@ export interface UtteranceDetector {
 export function createUtteranceDetector(handlers: {
   readonly onSpeechStart: () => void;
   readonly onUtterance: (pcm: Float32Array) => void;
+  /** This much silence ends an utterance; a mid-thought pause shorter than it doesn't. */
+  readonly endSilenceMs?: number | undefined;
 }): UtteranceDetector {
+  const endChunks = Math.max(
+    1,
+    Math.round((handlers.endSilenceMs ?? DEFAULT_END_SILENCE_MS) / CHUNK_MS),
+  );
   let floor = MIN_THRESHOLD / FLOOR_FACTOR;
   let playing = false;
   let loud = 0;
@@ -84,7 +92,7 @@ export function createUtteranceDetector(handlers: {
         speechChunks++;
         quiet = 0;
       } else quiet++;
-      if (quiet >= END_CHUNKS || utterance.length >= MAX_UTTERANCE_CHUNKS) finish();
+      if (quiet >= endChunks || utterance.length >= MAX_UTTERANCE_CHUNKS) finish();
     },
   };
 }

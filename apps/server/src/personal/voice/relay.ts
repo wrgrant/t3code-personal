@@ -61,7 +61,8 @@ export interface RelayStep {
   readonly working?: boolean;
 }
 
-const LIVE_RUN = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+/** Run statuses that mean the run is still going (queued or working). */
+export const LIVE_RUN = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 
 /** A reply as a listener needs it: prose only, the first few sentences, no code or paths. */
 export function spokenSummary(markdown: string, limit = MAX_SPOKEN_CHARS): string {
@@ -189,6 +190,23 @@ const NO =
   /^(?:no|nope|nah|deny|denied|decline|reject|don't|do not|dont|cancel that)(?: (?:please|it|that|thanks|don't do it|do not))*$/;
 const SMALL_TALK =
   /^(?:hi|hello|hey|thanks|thank you|thanks a lot|cheers|ok|okay|cool|great|nice|got it|bye|goodbye|good|alright|all right|mm+|hmm+|uh+|um+)(?: (?:there|so much|then|again|voice))*$/;
+const READ_HELD =
+  /^(?:(?:yes|yeah|yep|yup|sure|ok|okay|go ahead|go on|please)(?: |$))*(?:read (?:them|it)|tell me|what (?:are they|is it)|let's hear (?:them|it)|what came in)?(?: please)?$/;
+const SKIP_HELD =
+  /^(?:no|nope|nah|not now|later|skip (?:them|it)|no thanks)(?: (?:thanks|thank you|please))*$/;
+
+/**
+ * William's answer to "Two updates came in. Want them?": "yes" reads them, "no" drops them, and
+ * anything else is an ordinary request (the updates stay held and are offered again later).
+ */
+export function answersOffer(utterance: string): "yes" | "no" | null {
+  const words = normalize(utterance);
+  if (words === "") return null;
+  if (SKIP_HELD.test(words)) return "no";
+  if (READ_HELD.test(words)) return "yes";
+  return null;
+}
+
 const ORDINALS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
 
 function chooseOption(words: string, question: OrchestrationV2UserInputQuestion) {

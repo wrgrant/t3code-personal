@@ -8,12 +8,18 @@ import { createJSONStorage, persist } from "zustand/middleware";
 export const VOICE_CALL_ENGINES = ["codex", "local", "openai"] as const;
 export type VoiceCallEngine = (typeof VOICE_CALL_ENGINES)[number];
 
+/** How long a silence ends William's turn: the choices Settings offers, and the default. */
+export const END_OF_TURN_CHOICES_MS = [1_000, 1_500, 2_000, 2_500, 3_000] as const;
+export const DEFAULT_END_OF_TURN_MS = 1_500;
+
 export interface VoiceCallSettings {
   readonly engine: VoiceCallEngine;
+  /** Silence that ends his turn, for every engine; older saved settings lack it. */
+  readonly endOfTurnMs?: number;
 }
 
 export const useVoiceCallSettings = create<VoiceCallSettings>()(
-  persist((): VoiceCallSettings => ({ engine: "codex" }), {
+  persist((): VoiceCallSettings => ({ engine: "codex", endOfTurnMs: DEFAULT_END_OF_TURN_MS }), {
     name: "t3-personal:voice-call-settings",
     storage: createJSONStorage(() => localStorage),
   }),
