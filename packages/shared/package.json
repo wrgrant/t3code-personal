@@ -348,6 +348,10 @@
       "types": "./src/personal/forkAttribution.ts",
       "import": "./src/personal/forkAttribution.ts"
     },
+    "./personal/callAnywhere": {
+      "types": "./src/personal/callAnywhere.ts",
+      "import": "./src/personal/callAnywhere.ts"
+    },
     "./threadPullRequests": {
       "types": "./src/threadPullRequests.ts",
       "import": "./src/threadPullRequests.ts"
