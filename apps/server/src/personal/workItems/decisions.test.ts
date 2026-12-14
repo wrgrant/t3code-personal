@@ -54,6 +54,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as SourceControlProviderRegistry from "../../sourceControl/SourceControlProviderRegistry.ts";
 import * as VcsDriverRegistry from "../../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
+import { decisionAnswers } from "@t3tools/shared/personal/decisionCards";
 import * as WorkItemHooks from "./orchestratorHooks.ts";
 import { attachmentFallback } from "./cardAttachments.ts";
 import { formatWakeLine } from "./format.ts";
@@ -402,7 +403,11 @@ const openCard = (
   key: string,
   question = "Which finish?",
   expiresAt?: string,
-  ask?: { readonly needs: "input" | "review" | "go" | "do"; readonly due?: string },
+  ask?: {
+    readonly needs: "input" | "review" | "go" | "do";
+    readonly due?: string;
+    readonly options?: ReadonlyArray<CardOptionInput>;
+  },
 ) =>
   ({
     type: "extension.dispatch",
@@ -410,24 +415,34 @@ const openCard = (
     threadId,
     payload: decisionOpenPayload({
       item,
-      ...ask,
+      ...(ask === undefined ? {} : { needs: ask.needs }),
+      ...(ask?.due === undefined ? {} : { due: ask.due }),
       ...(expiresAt === undefined ? {} : { expiresAt }),
       question,
       recommendation: "Matte matches the trim.",
-      options: [
+      options: ask?.options ?? [
         { label: "Matte", description: "Matches the trim" },
         { label: "Satin", description: "Easier to wipe clean" },
       ],
     }),
   }) as const;
 
-const answerCard = (threadId: ThreadId, requestId: string, key: string, text = "Matte") =>
+type CardOptionInput = NonNullable<WorkItemDecisionInput["options"]>[number];
+
+/** William's answer as a card sends it: his words, and on a click the option's index. */
+const answerCard = (
+  threadId: ThreadId,
+  requestId: string,
+  key: string,
+  text = "Matte",
+  choice?: number,
+) =>
   ({
     type: "runtime-request.respond",
     commandId: CommandId.make(`answer-${key}`),
     threadId,
     requestId: RuntimeRequestId.make(requestId),
-    answers: { decision: text },
+    answers: decisionAnswers("decision", text, choice)!,
   }) as const;
 
 const pendingCards = (threadId: ThreadId) =>
@@ -585,7 +600,7 @@ it.effect("a card on an item files it as waiting on William, in one call", () =>
       assert.equal(store.get(item.id)!.revision, asked.revision);
       assert.equal(store.card(requestId)?.question, "Which gate, really?");
 
-      yield* orchestrator.dispatch(answerCard(threadId, requestId, "ask"));
+      yield* orchestrator.dispatch(answerCard(threadId, requestId, "ask", "Approve"));
       yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
       assert.equal(store.get(item.id)?.status, "done");
     }),
@@ -643,7 +658,12 @@ it("reads the revisit time an answer names, and what each answer does", () => {
  * chat card and the Work page do (`runtime-request.respond`), runs the close effect, and returns
  * the item, the owner's follow-up, and the wakes queued for the requester.
  */
-const answerOnce = (key: string, needs: "input" | "review" | "go" | "do", words: string) => {
+const answerOnce = (
+  key: string,
+  needs: "input" | "review" | "go" | "do",
+  words: string,
+  card?: { readonly options?: ReadonlyArray<CardOptionInput>; readonly click?: number },
+) => {
   const threadId = ThreadId.make(`cedar-${key}`);
   return withThread(threadId, (store) =>
     Effect.gen(function* () {
@@ -653,14 +673,17 @@ const answerOnce = (key: string, needs: "input" | "review" | "go" | "do", words:
         1,
       );
       yield* orchestrator.dispatch(
-        openCard(threadId, asked.ref, key, "Send the drafts", undefined, { needs }),
+        openCard(threadId, asked.ref, key, "Send the drafts", undefined, {
+          needs,
+          ...(card?.options === undefined ? {} : { options: card.options }),
+        }),
       );
       const requestId = `decision:${asked.id}:${store.get(asked.id)!.revision}`;
-      yield* orchestrator.dispatch(answerCard(threadId, requestId, key, words));
+      yield* orchestrator.dispatch(answerCard(threadId, requestId, key, words, card?.click));
       yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
-      const reply = (yield* orchestrator.getThreadProjection(threadId)).messages.find(
-        (message) => message.id === `async-answer:${requestId}`,
-      )?.text;
+      const messages = (yield* orchestrator.getThreadProjection(threadId)).messages;
+      const reply = messages.find((message) => message.id === `async-answer:${requestId}`)?.text;
+      const deliveries = messages.filter((message) => message.text.includes(words)).length;
       const item = store.get(asked.id)!;
       const requesterWakes = store
         .queuedWakes()
@@ -673,7 +696,14 @@ const answerOnce = (key: string, needs: "input" | "review" | "go" | "do", words:
         );
       }
       const reasked = store.openCards({ itemId: item.id })[0]?.revision;
-      return { item, reply: reply ?? "", requesterWakes, reasked, card: store.card(requestId) };
+      return {
+        item,
+        reply: reply ?? "",
+        requesterWakes,
+        reasked,
+        card: store.card(requestId),
+        deliveries,
+      };
     }),
   );
 };
@@ -744,6 +774,275 @@ describe("answers that keep the item waiting, and answers that settle it", () =>
         assert.lengthOf(settled.requesterWakes, 1);
         assert.include(settled.requesterWakes[0], `William answered "${words}"`);
       }
+    }),
+  );
+});
+
+describe("review and go cards close only on an explicit approval", () => {
+  const SHIPWRIGHT =
+    "Use Shipwright in place of [Product] everywhere in the draft, then show me the result";
+
+  it.effect(
+    "a clear yes or a clicked approve option closes the item, with his words on the wake",
+    () =>
+      Effect.gen(function* () {
+        const finishes = [
+          { label: "Matte", description: "Matches the trim", intent: "approve" },
+          { label: "Satin", description: "Easier to wipe clean", intent: "approve" },
+        ] as const;
+        for (const [key, needs, words, card] of [
+          ["approve-review", "review", "Approve", undefined],
+          ["approve-go", "go", "LGTM 👍", undefined],
+          ["approve-ship", "go", "Ship it!", undefined],
+          ["approve-option", "review", "Matte", { options: finishes, click: 0 }],
+        ] as const) {
+          const settled = yield* answerOnce(key, needs, words, card);
+          assert.equal(settled.reply, words);
+          assert.deepEqual([settled.item.status, settled.item.answer?.text], ["done", words]);
+          assert.equal(settled.card?.state, "answered");
+          assert.lengthOf(settled.requesterWakes, 1);
+        }
+      }),
+  );
+
+  it.effect("feedback keeps the item waiting and reaches the owner once, word for word", () =>
+    Effect.gen(function* () {
+      for (const [key, needs, words] of [
+        ["shipwright", "review", SHIPWRIGHT],
+        ["conditional", "go", "yes but fix the headline"],
+        ["lgtm-once", "review", "LGTM once the CTA links to the waitlist"],
+        ["fine", "go", "fine"],
+        ["ok-i-guess", "review", "ok I guess"],
+      ] as const) {
+        const held = yield* answerOnce(key, needs, words);
+        assert.deepEqual(
+          [held.item.status, held.item.needs, held.item.answer?.text, held.item.wakeAt],
+          [WAITING, needs, words, null],
+        );
+        assert.equal(held.card?.state, "answered");
+        assert.equal(
+          held.reply,
+          `${words}\n\n${held.item.ref} stays open and waiting on William: this is feedback, not approval. Act on it, then ask again with t3_request_decision.`,
+        );
+        // Not closed, so the requester isn't woken; asking again raises a new card.
+        assert.deepEqual(held.requesterWakes, []);
+        assert.equal(held.reasked, held.item.revision);
+        // Delivered once: one message in the owner's thread carries his words.
+        assert.equal(held.deliveries, 1);
+      }
+    }),
+  );
+
+  it.effect("declines and cancellations close the item as before; Later and questions wait", () =>
+    Effect.gen(function* () {
+      for (const [key, words] of [
+        ["decline", "No"],
+        ["reject", "Reject"],
+        ["cancel", "Cancel, the coaches already replied"],
+      ] as const) {
+        const settled = yield* answerOnce(`go-${key}`, "go", words);
+        assert.deepEqual([settled.item.status, settled.reply], ["done", words]);
+      }
+      const later = yield* answerOnce("review-later", "review", "Later");
+      assert.deepEqual([later.item.status, later.item.wakeAt], [WAITING, Rules.laterRevisitAt(0)]);
+      const question = yield* answerOnce("review-question", "review", "Which headline?");
+      assert.equal(question.item.status, WAITING);
+      assert.include(question.reply, "question back");
+    }),
+  );
+});
+
+describe("option intent: a clicked label alone never approves", () => {
+  const SCOPES = [
+    { label: "Ship both", description: "Look and the shortcut", intent: "approve" },
+    { label: "Look alone without the shortcut", description: "Smaller", intent: "approve" },
+    { label: "Keep current", description: "Change nothing", intent: "decline" },
+    { label: "Tweak the copy", description: "Then ask again", intent: "changes" },
+  ] as const;
+  const LEGACY = [
+    { label: "Tweak the copy", description: "Then ask again" },
+    { label: "Keep current", description: "Change nothing" },
+    { label: "OK", description: "Fine as it is" },
+    { label: "Approve", description: "Ship it" },
+  ] as const;
+  const FEEDBACK = "stays open and waiting on William: this is feedback, not approval.";
+
+  const expectFeedback = (held: Effect.Success<ReturnType<typeof answerOnce>>, words: string) => {
+    assert.deepEqual([held.item.status, held.item.answer?.text], [WAITING, words]);
+    assert.equal(
+      held.reply,
+      `${words}\n\n${held.item.ref} ${FEEDBACK} Act on it, then ask again with t3_request_decision.`,
+    );
+    assert.deepEqual(held.requesterWakes, []);
+    assert.equal(held.deliveries, 1);
+  };
+  const expectDone = (settled: Effect.Success<ReturnType<typeof answerOnce>>, words: string) => {
+    // The owner's follow-up is the option's label, so it learns which scope was chosen.
+    assert.equal(settled.reply, words);
+    assert.deepEqual([settled.item.status, settled.item.answer?.text], ["done", words]);
+    assert.lengthOf(settled.requesterWakes, 1);
+    assert.include(settled.requesterWakes[0], `William answered "${words}"`);
+  };
+
+  it.effect("a legacy card: Tweak the copy clicked is feedback, kept open, delivered once", () =>
+    Effect.gen(function* () {
+      expectFeedback(
+        yield* answerOnce("legacy-tweak", "review", "Tweak the copy", {
+          options: LEGACY,
+          click: 0,
+        }),
+        "Tweak the copy",
+      );
+      expectFeedback(
+        yield* answerOnce("legacy-ok", "go", "OK", { options: LEGACY, click: 2 }),
+        "OK",
+      );
+      // A legacy label that is itself a clear yes or a no still decides.
+      expectDone(
+        yield* answerOnce("legacy-approve", "go", "Approve", { options: LEGACY, click: 3 }),
+        "Approve",
+      );
+      expectDone(
+        yield* answerOnce("legacy-keep", "review", "Keep current", { options: LEGACY, click: 1 }),
+        "Keep current",
+      );
+    }),
+  );
+
+  it.effect("the same label with an approve intent approves", () =>
+    Effect.gen(function* () {
+      const options = [
+        { label: "Tweak the copy", description: "Fine as is", intent: "approve" },
+      ] as const;
+      expectDone(
+        yield* answerOnce("intent-tweak", "review", "Tweak the copy", { options, click: 0 }),
+        "Tweak the copy",
+      );
+    }),
+  );
+
+  it.effect("clear scope choices with approve intent close on the chosen scope", () =>
+    Effect.gen(function* () {
+      expectDone(
+        yield* answerOnce("scope-both", "go", "Ship both", { options: SCOPES, click: 0 }),
+        "Ship both",
+      );
+      expectDone(
+        yield* answerOnce("scope-alone", "go", "Look alone without the shortcut", {
+          options: SCOPES,
+          click: 1,
+        }),
+        "Look alone without the shortcut",
+      );
+    }),
+  );
+
+  it.effect("Keep current counts as a decline, and a changes intent is feedback", () =>
+    Effect.gen(function* () {
+      expectDone(
+        yield* answerOnce("scope-keep", "review", "Keep current", { options: SCOPES, click: 2 }),
+        "Keep current",
+      );
+      expectFeedback(
+        yield* answerOnce("scope-tweak", "review", "Tweak the copy", { options: SCOPES, click: 3 }),
+        "Tweak the copy",
+      );
+    }),
+  );
+
+  it.effect("OK, typed or clicked, is feedback", () =>
+    Effect.gen(function* () {
+      expectFeedback(yield* answerOnce("typed-ok", "review", "OK", { options: SCOPES }), "OK");
+    }),
+  );
+
+  it.effect("typed text matching a label is read as typed words, never as the click", () =>
+    Effect.gen(function* () {
+      // An approving label typed: approves only because the words are a clear yes themselves.
+      expectDone(
+        yield* answerOnce("typed-both", "go", "Ship both", { options: SCOPES }),
+        "Ship both",
+      );
+      // An ambiguous label typed, though its option approves when clicked: feedback.
+      expectFeedback(
+        yield* answerOnce("typed-alone", "go", "Look alone without the shortcut", {
+          options: SCOPES,
+        }),
+        "Look alone without the shortcut",
+      );
+      const approving = [
+        { label: "Tweak the copy", description: "Fine as is", intent: "approve" },
+      ] as const;
+      expectFeedback(
+        yield* answerOnce("typed-tweak", "review", "Tweak the copy", { options: approving }),
+        "Tweak the copy",
+      );
+    }),
+  );
+
+  it.effect("a legacy card with no intents reads every click as words", () =>
+    Effect.gen(function* () {
+      // openCard's default options, Matte and Satin, carry no intent.
+      expectFeedback(yield* answerOnce("legacy-matte", "go", "Matte", { click: 0 }), "Matte");
+      // An index whose option has another label is a stale click: read as words too.
+      expectFeedback(
+        yield* answerOnce("stale-click", "go", "Look alone without the shortcut", {
+          options: SCOPES,
+          click: 0,
+        }),
+        "Look alone without the shortcut",
+      );
+    }),
+  );
+});
+
+/**
+ * The outbox runs a thread's effects in order, so the second answer's close waits behind the first
+ * answer's turn start. This test driver refuses every start, which then retries in backoff; a real
+ * provider's start holds the close only while it runs.
+ */
+it.effect("two answers queued in one thread each close their item", () => {
+  const threadId = ThreadId.make("cedar-two-answers");
+  return withThread(threadId, (store) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const first = store.add({ ownerThreadId: threadId, requester: "kart-thread", title: "A" }, 1);
+      const second = store.add(
+        { ownerThreadId: threadId, requester: "kart-thread", title: "B" },
+        1,
+      );
+      for (const [item, key] of [
+        [first, "two-a"],
+        [second, "two-b"],
+      ] as const) {
+        yield* orchestrator.dispatch(
+          openCard(threadId, item.ref, key, "Send the drafts", undefined, { needs: "go" }),
+        );
+      }
+      const firstRequest = `decision:${first.id}:${store.get(first.id)!.revision}`;
+      const secondRequest = `decision:${second.id}:${store.get(second.id)!.revision}`;
+      yield* orchestrator.dispatch(answerCard(threadId, firstRequest, "two-a", "Approve"));
+      yield* orchestrator.dispatch(answerCard(threadId, secondRequest, "two-b", "Ship it"));
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      yield* worker.drain();
+      // The first close ran; the second is queued behind the first answer's turn start.
+      assert.deepEqual(
+        [store.get(first.id)?.status, store.get(second.id)?.status],
+        ["done", WAITING],
+      );
+      // Backoff is 100, 200, 400 then 800 ms; once that start gives up, the second close runs.
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        yield* TestClock.adjust("1 second");
+        yield* worker.drain();
+      }
+      assert.deepEqual(
+        [store.get(first.id)?.status, store.get(second.id)?.status],
+        ["done", "done"],
+      );
+      assert.deepEqual(
+        [store.card(firstRequest)?.state, store.card(secondRequest)?.state],
+        ["answered", "answered"],
+      );
     }),
   );
 });
@@ -1226,6 +1525,56 @@ describe("t3_record_answer: an answer William gave in chat, recorded on the card
           assert.equal(store.get(item.id)?.status, "done");
         }),
       ),
+  );
+
+  it.effect("on a review card, his feedback in chat keeps the item waiting", () =>
+    withThread(ownerId, (store) =>
+      Effect.gen(function* () {
+        yield* openChat;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const item = store.add({ ownerThreadId: ownerId, requester: "william", title: "Copy" }, 1);
+        yield* orchestrator.dispatch(
+          openCard(ownerId, item.ref, "alder-review", "Review the draft", undefined, {
+            needs: "review",
+          }),
+        );
+        const requestId = `decision:${item.id}:${store.get(item.id)!.revision}`;
+        yield* TestClock.adjust("1 minute");
+        const words =
+          "Use Shipwright in place of [Product] everywhere in the draft, then show me the result";
+        const messageId = yield* say("feedback", words);
+        yield* record(item.id, messageId, words);
+        yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+        const held = store.get(item.id)!;
+        assert.deepEqual([held.status, held.answer?.text], [WAITING, words]);
+        const reply = (yield* orchestrator.getThreadProjection(ownerId)).messages.find(
+          (message) => message.id === `async-answer:${requestId}`,
+        )?.text;
+        assert.include(reply, "this is feedback, not approval");
+        assert.isTrue(reply!.startsWith(`${words}\n\nFrom William in chat`));
+      }),
+    ),
+  );
+
+  it.effect("on a review card, his clear yes in chat closes the item", () =>
+    withThread(ownerId, (store) =>
+      Effect.gen(function* () {
+        yield* openChat;
+        const item = store.add({ ownerThreadId: ownerId, requester: "william", title: "Copy" }, 1);
+        yield* (yield* Orchestrator.OrchestratorV2).dispatch(
+          openCard(ownerId, item.ref, "alder-yes", "Review the draft", undefined, {
+            needs: "review",
+          }),
+        );
+        yield* TestClock.adjust("1 minute");
+        yield* record(item.id, yield* say("approve", "LGTM!"), "LGTM!");
+        yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+        assert.deepEqual(
+          [store.get(item.id)?.status, store.get(item.id)?.answer?.text],
+          ["done", "LGTM!"],
+        );
+      }),
+    ),
   );
 
   it.effect("with no message named, uses William's latest typed message, not an agent's", () =>

@@ -91,7 +91,7 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
             });
           }
         }
-        const askProblem = Rules.checkAsk(input.needs, input.attachment);
+        const askProblem = Rules.checkAsk(input.needs, input.attachment, input.options);
         if (askProblem !== undefined) {
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",

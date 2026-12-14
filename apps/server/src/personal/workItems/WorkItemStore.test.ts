@@ -150,9 +150,12 @@ describe("WorkItemStore", () => {
       before.close();
       const store = new WorkItemStore(path);
       assert.strictEqual(store.card("decision:old:0")?.attachment, undefined);
+      assert.deepStrictEqual(store.card("decision:old:0")?.options, []);
       const card = { requestId: "decision:old:0", itemId: "old", threadId: "a", revision: 0 };
-      store.raiseCard({ ...card, question: "Q?", attachment: { text: "Exact" } }, 2);
+      const options = [{ label: "Ship both", intent: "approve" as const }, { label: "Legacy" }];
+      store.raiseCard({ ...card, question: "Q?", attachment: { text: "Exact" }, options }, 2);
       assert.deepStrictEqual(store.card(card.requestId)?.attachment, { text: "Exact" });
+      assert.deepStrictEqual(store.card(card.requestId)?.options, options);
       store.close();
     } finally {
       NodeFS.rmSync(dir, { recursive: true, force: true });

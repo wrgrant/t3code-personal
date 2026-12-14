@@ -262,7 +262,8 @@ Files: `apps/mobile/src/personal/modelPicker/`, `apps/mobile/src/features/thread
 The phone matches desktop when an agent puts a work-item decision card on a thread: the card sits
 above the composer (question, options, a one-line answer, dismiss) and the composer stays free, so
 William can send ordinary messages and leave the decision open. The card answers and dismisses
-through the thread's own runtime-request commands. A message sent meanwhile neither answers nor
+through the thread's own runtime-request commands; a tapped option adds its index (`choice`,
+`decisionAnswers`), so the server reads its intent, and typed words add none. A message sent meanwhile neither answers nor
 dismisses it, since a decision card is a message-mode question that doesn't block the thread.
 An agent's own ask-user question still takes the composer over for its answer, on the phone and on
 desktop, and approvals still gate the turn.
@@ -404,20 +405,38 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
 - **Asking files the item:** an item becomes `waiting on William` only through a card.
   `t3_request_decision` takes `needs` (`input`, `review`, `go`, `do`; `rules.ts` `askOnItem`) and an
   optional `due` date, and sets them with the status in the same write; `review` and `do` cards
-  must carry an attachment (`checkAsk`). `item_add`, `item_update` and the CLI refuse that status
+  must carry an attachment, and every option on a `review` or `go` card an `intent` (`approve`,
+  `decline`, `changes`, `later`; `checkAsk`). The card record keeps the options with their intents
+  (`decision_cards.options`); the thread's card shows only labels and descriptions. `item_add`, `item_update` and the CLI refuse that status
   directly.
 
 - **What an answer does to its item** (`rules.ts` `answerOutcome`, one rule on every path: the
   card in the chat, the Work page, `t3_record_answer`, and `bin/t3-items answer`):
 
-  | Answer                                                                     | Item                                                                                    |
-  | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-  | Later, Not now, Remind me… (`isLaterAnswer`)                               | Stays waiting; wakes the owner at the time the answer names, else 9:00 the next morning |
-  | A question back: ends in "?", or "More context…" (`isClarification`)       | Stays waiting; the owner answers and asks again                                         |
-  | On a `do` card, anything but Done or a cancellation ("pause", "tonight")   | Stays waiting; a time the answer names becomes the owner's wake                         |
-  | Anything else, Done ("Mark done"), or a cancellation ("Cancel", "Drop it") | Done                                                                                    |
+  | Answer                                                                                                                                                                      | Item                                                                                    |
+  | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+  | On a `review` or `go` card, a clicked option with an intent: `approve` (any label, such as "Ship both" or "Look alone without the shortcut") or `decline` ("Keep current")  | Done; the owner's follow-up is the label, so it knows which scope                       |
+  | On a `review` or `go` card, a clicked option with intent `changes`                                                                                                          | Stays waiting as feedback (the row below)                                               |
+  | On a `review` or `go` card, a clicked option with intent `later`                                                                                                            | Stays waiting, as Later                                                                 |
+  | Later, Not now, Remind me… (`isLaterAnswer`)                                                                                                                                | Stays waiting; wakes the owner at the time the answer names, else 9:00 the next morning |
+  | A question back: ends in "?", or "More context…" (`isClarification`)                                                                                                        | Stays waiting; the owner answers and asks again                                         |
+  | On a `do` card, anything but Done or a cancellation ("pause", "tonight")                                                                                                    | Stays waiting; a time the answer names becomes the owner's wake                         |
+  | On a `review` or `go` card, anything but the rows above and below: a revision request, a conditional yes ("yes but fix X"), "OK", "fine", a typed copy of an option's label | Stays waiting; the owner gets his words once, verbatim, marked feedback, not approval   |
+  | A standalone yes (`isApprovalAnswer`: Yes, Approve, Ship it, Ship both, Approve and send, Go, Done, LGTM, Merge; any case, trailing punctuation or emoji)                   | Done                                                                                    |
+  | A standalone no (`isDeclineAnswer`: No, Reject, Decline, Don't ship, Keep current, Keep it as is)                                                                           | Done                                                                                    |
+  | A cancellation ("Cancel", "Drop it", "Never mind"; on `review` and `go` only alone or before a comma, so "Drop the pricing paragraph" is feedback)                          | Done                                                                                    |
+  | On an `input` card or one with no `needs`, anything else; Done ("Mark done") on a `do` card                                                                                 | Done                                                                                    |
 
-  The answer goes on the item (`answer`, shown by `item_list` and the CLI) either way, and on the
+  A label alone never approves. Only a click carries an intent: the web card (in the chat and on
+  the Work page) and the phone send the clicked option's index beside the answer
+  (`@t3tools/shared/personal/decisionCards` `decisionAnswers`, key `choice`), and the hook
+  (`Rules.clickedIntent`) takes the intent of the stored option at that index only when its label is
+  the answer, so a click from a card amended since counts as words. Typed words, `t3_record_answer`
+  and `bin/t3-items answer` send no index, so a label typed or named in chat is read as words.
+  A click on a card raised before intents, or an option without one, is read as words too.
+
+  The rule reads only the answer's text, the card's `needs` and the clicked option's stored intent,
+  so it is the same for every provider. The answer goes on the item (`answer`, shown by `item_list` and the CLI) either way, and on the
   requester's done wake and the owner's revisit wake (`William answered "…"`), so the first wake
   carries his words. An answer that keeps the item waiting moves it to a new revision, so asking
   again raises a new card. Revisit times (`revisitAtFrom`) read an ISO time, "in 2 hours",
@@ -428,8 +447,9 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
 
 - **Answers given in chat:** William often answers an ask in a chat (usually David's) rather than
   on the card. `t3_record_answer` (item id, or ref in the caller's thread; his answer; the message
-  that gave it, by default his latest in the chat) sends the same `runtime-request.respond` a click
-  sends, so the card, item status, Later handling and the owner's wake are the click's. It adds
+  that gave it, by default his latest in the chat) sends the same `runtime-request.respond` a typed
+  answer sends (no `choice`), so the card, item status, Later handling and the owner's wake are a
+  typed answer's. It adds
   `chatSource` to the answers (`CHAT_SOURCE_KEY`): `From William in chat, via [<thread
   title>](<thread link>) (message <id>): "<his words>"`, which the answer hook writes on the card's
   `answered` history event and under the answer in the owner's follow-up. T3 links open threads,
@@ -505,10 +525,11 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
   - `EffectOutbox.ts` and `EffectWorker.ts` add a `decision.close` effect (schema in
     `schemas.ts`, runner in `decisionEffect.ts`), so closing the item revision commits with the
     answer through upstream's durable outbox instead of a fork-side write a restart could lose.
-- **Tests:** `personal/workItems/decisions.test.ts` runs a decision through the real orchestration
+- **Tests:** `personal/workItems/needs.test.ts` covers the answer classifier (approvals,
+  feedback, declines, intents, clicked versus typed, the intent check on new cards); `personal/workItems/decisions.test.ts` runs a decision through the real orchestration
   runtime across two restarts, and each lifecycle state (withdrawn, auto-withdrawn on done and
   dropped, expired, amended, superseded, answered, late answers, attachments, answers recorded
-  from chat and their refusals); `WorkItems.test.ts` covers wakes and their revalidation hooks;
+  from chat and their refusals, option intents clicked and typed, two answers queued in one thread); `WorkItems.test.ts` covers wakes and their revalidation hooks;
   `cardAttachments.test.ts` the attachment's schema, checks, markdown copy and file copies;
   `apps/web/src/personal/workItems/decisionCards.test.ts` covers the question-panel filter and the
   copy's stripping, and `DecisionCardView.browser.test.tsx` the card's failure state and each

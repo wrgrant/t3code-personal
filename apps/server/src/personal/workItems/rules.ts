@@ -1,6 +1,8 @@
 // oxlint-disable effecttsgo/global-date -- plain functions shared with the bare-node CLI.
 import type { WorkItemDecisionRef, WorkItemWakeReason } from "./schemas.ts";
+import type { OptionIntent } from "./needs.ts";
 import {
+  type CardOption,
   type DecisionCard,
   isOpenStatus,
   WAITING,
@@ -91,12 +93,19 @@ interface AskAttachment {
 
 /**
  * A `review` card shows what William looks at, and a `do` card what he needs to do it, so both
- * carry an attachment. `input` and `go` may be text alone. The first thing wrong, or undefined.
+ * carry an attachment. `input` and `go` may be text alone. Every option on a `review` or `go` card
+ * says what clicking it means (`intent`), since a label alone never approves. The first thing
+ * wrong, or undefined.
  */
 export const checkAsk = (
   needs: WorkItemNeeds | undefined,
   attachment: AskAttachment | undefined,
+  options: ReadonlyArray<{ readonly label: string; readonly intent?: unknown }> = [],
 ): string | undefined => {
+  const missing = options.filter((option) => option.intent === undefined);
+  if ((needs === "review" || needs === "go") && missing.length > 0) {
+    return `On a ${needs} card every option needs \`intent\` (approve, decline, changes or later), because a label alone never approves. Missing on: ${missing.map((option) => `"${option.label}"`).join(", ")}.`;
+  }
   if (needs !== "review" && needs !== "do") return undefined;
   const attached =
     attachment !== undefined &&
@@ -255,9 +264,8 @@ export const askOnItem = (
   });
 
 /*
- * One rule for every answer path (chat card, Work page, `t3_record_answer`, `bin/t3-items answer`):
- * Later, a question back, or an unfinished `do` step keeps the item waiting; anything else settles
- * it. The answer goes on the item (`WorkItem.answer`) either way. See `answerOutcome`.
+ * One rule for every answer path (chat card, Work page, phone, `t3_record_answer`, the CLI); the
+ * answer goes on the item (`WorkItem.answer`) either way. See `answerOutcome`.
  */
 
 /** An answer that puts the ask off ("Later", "Not now", "Remind me tomorrow"…). */
@@ -287,6 +295,61 @@ export const isCancelAnswer = (text: string) =>
   /^(?:cancel|drop(?: it| this)?|never ?mind|won'?t do|not doing (?:it|this)|skip (?:it|this)|abandon|forget (?:it|this))\b/iu.test(
     text.trim(),
   );
+
+/** An answer with its case folded, spaces collapsed, and trailing punctuation and emoji cut. */
+const bareAnswer = (text: string) =>
+  text
+    .trim()
+    .replace(/[\s\p{P}\p{S}\p{Extended_Pictographic}\p{Emoji_Modifier}\u200d\ufe0f]+$/u, "")
+    .replace(/\s+/gu, " ")
+    .toLowerCase();
+
+/** A verb's object in an approval: "Ship it", "Ship both", "Approve all", "Merge them". */
+const WHAT = "(?: it| this| both| all| them| both of them| all of them)?";
+
+const AFFIRMATIVE = `(?:yes|yep|yeah|yup|approve${WHAT}|approved|ship${WHAT}|go(?: ahead| for it)?|done|lgtm|merge${WHAT}|send${WHAT}|publish${WHAT}|post${WHAT}|accept(?:ed)?|confirmed?)`;
+
+/**
+ * A clear, standalone yes on a `review` or `go` card: Yes, Approve(d), Ship (it, both, all), Go
+ * (ahead), Done, LGTM, Merge, Send, Publish, or a few of them together ("Yes, ship it", "Approve
+ * and send"). Any other word with them ("yes but fix X", "LGTM once Y") makes it feedback.
+ */
+export const isApprovalAnswer = (text: string) =>
+  new RegExp(`^${AFFIRMATIVE}(?:[\\s,.!;:-]+(?:and )?${AFFIRMATIVE})*$`, "u").test(
+    bareAnswer(text),
+  );
+
+/**
+ * A standalone no: "No", "Nope", "Reject(ed)", "Decline(d)", "Don't ship", "No go", or keeping
+ * what is there ("Keep current", "Keep it as is").
+ */
+export const isDeclineAnswer = (text: string) =>
+  /^(?:no|nope|nah|reject(?:ed)?|decline(?:d)?|denied|deny|no go|do not ship|don'?t ship|don'?t|do not|kill it|keep (?:it |the )?(?:current|as is)(?: one| version)?|leave it as is)$/u.test(
+    bareAnswer(text),
+  );
+
+/** A cancellation said on its own, or followed by a reason after a comma ("Cancel, they replied"). */
+const isStandaloneCancel = (text: string) =>
+  isCancelAnswer(text) &&
+  /^(?:cancel|drop(?: it| this)?|never ?mind|won'?t do|not doing (?:it|this)|skip (?:it|this)|abandon|forget (?:it|this))(?:$|\s*[,.;:!\u2013\u2014-])/iu.test(
+    text.trim(),
+  );
+
+/**
+ * The intent of the option William clicked, or undefined for typed words. `choice` is the index a
+ * card sends beside the answer on a click (`DECISION_CHOICE_KEY`, a string); it counts only when the stored
+ * option there has the answer's label, so a click from a card amended since resolves to nothing.
+ * A typed answer carries no index, so typing a label never borrows that option's intent.
+ */
+export const clickedIntent = (
+  answer: string,
+  choice: unknown,
+  options: ReadonlyArray<CardOption>,
+): OptionIntent | undefined => {
+  if (typeof choice !== "string" || !/^\d+$/u.test(choice)) return undefined;
+  const option = options[Number(choice)];
+  return option !== undefined && option.label.trim() === answer.trim() ? option.intent : undefined;
+};
 
 /** The default revisit for a put-off ask: 9:00 the next morning, the server's local time. */
 export const laterRevisitAt = (now: number) => {
@@ -386,21 +449,48 @@ export type AnswerOutcome =
   | { readonly kind: "clarify" }
   /** A `do` step not done yet; it wakes the owner at `revisitAt` when the answer names a time. */
   | { readonly kind: "unfinished"; readonly revisitAt: number | undefined }
+  /** Anything but a clear yes, no or cancellation on a `review` or `go` card: feedback to act on. */
+  | { readonly kind: "feedback" }
   /** Decided, done, or cancelled: the item closes as done. */
   | { readonly kind: "settled" };
 
-/** What an answer to a card on an item that needs `needs` does to the item. */
+/**
+ * What an answer to a card on an item that needs `needs` does to the item. `intent` is the clicked
+ * option's declared intent (`clickedIntent`), read on `review` and `go` cards only. Without one (a
+ * typed answer, a card raised before intents, an option with none) the answer is read as words, so
+ * a label alone never approves: only a clear standalone yes (`isApprovalAnswer`) does.
+ */
 export const answerOutcome = (
   answer: string,
   needs: WorkItemNeeds | null | undefined,
   now: number,
+  intent?: OptionIntent | undefined,
 ): AnswerOutcome => {
+  if (intent !== undefined && (needs === "review" || needs === "go")) {
+    switch (intent) {
+      case "approve":
+      case "decline":
+        return { kind: "settled" };
+      case "changes":
+        return { kind: "feedback" };
+      case "later":
+        return { kind: "later", revisitAt: revisitAtFrom(answer, now) ?? laterRevisitAt(now) };
+    }
+  }
   if (isLaterAnswer(answer)) {
     return { kind: "later", revisitAt: revisitAtFrom(answer, now) ?? laterRevisitAt(now) };
   }
   if (isClarification(answer)) return { kind: "clarify" };
   if (needs === "do" && !isDoneAnswer(answer) && !isCancelAnswer(answer)) {
     return { kind: "unfinished", revisitAt: revisitAtFrom(answer, now) };
+  }
+  if (
+    (needs === "review" || needs === "go") &&
+    !isApprovalAnswer(answer) &&
+    !isDeclineAnswer(answer) &&
+    !isStandaloneCancel(answer)
+  ) {
+    return { kind: "feedback" };
   }
   return { kind: "settled" };
 };
@@ -419,6 +509,8 @@ export const heldAnswerNote = (ref: string, outcome: AnswerOutcome) => {
           ? ". Ask again when it's worth checking."
           : `; it wakes you at ${when(outcome.revisitAt)} to check.`
       }`;
+    case "feedback":
+      return `${ref} stays open and waiting on William: this is feedback, not approval. Act on it, then ask again with t3_request_decision.`;
     case "settled":
       return undefined;
   }

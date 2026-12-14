@@ -1,8 +1,14 @@
 import * as NodeSqlite from "node:sqlite";
 
-import { WORK_ITEM_NEEDS, type WorkItemNeeds } from "./needs.ts";
+import { OPTION_INTENTS, type OptionIntent, WORK_ITEM_NEEDS, type WorkItemNeeds } from "./needs.ts";
 
 export { WORK_ITEM_NEEDS, type WorkItemNeeds };
+
+/** A card option as stored: its label and, on cards raised with one, what clicking it means. */
+export interface CardOption {
+  readonly label: string;
+  readonly intent?: OptionIntent | undefined;
+}
 
 /**
  * Work items live in their own SQLite file beside T3's state, never in `statev2.sqlite`, so
@@ -132,6 +138,8 @@ export interface DecisionCard {
   readonly history: ReadonlyArray<CardEvent>;
   /** The page, image, text or links shown inside the card (`cardAttachments.ts`), as JSON. */
   readonly attachment: unknown;
+  /** The card's options in order, with their intents; empty on a card stored before options were. */
+  readonly options: ReadonlyArray<CardOption>;
 }
 
 export interface CardRaise {
@@ -142,6 +150,7 @@ export interface CardRaise {
   readonly question: string;
   readonly expiresAt?: number | undefined;
   readonly attachment?: unknown;
+  readonly options?: ReadonlyArray<CardOption> | undefined;
 }
 
 interface CardRow {
@@ -159,7 +168,26 @@ interface CardRow {
   readonly pending_close: number;
   readonly history: string;
   readonly attachment: string | null;
+  readonly options: string | null;
 }
+
+const toCardOptions = (json: string | null): ReadonlyArray<CardOption> => {
+  try {
+    const parsed = json === null ? [] : (JSON.parse(json) as unknown);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap((option: { label?: unknown; intent?: unknown }) =>
+      typeof option?.label !== "string"
+        ? []
+        : [
+            (OPTION_INTENTS as ReadonlyArray<unknown>).includes(option.intent)
+              ? { label: option.label, intent: option.intent as OptionIntent }
+              : { label: option.label },
+          ],
+    );
+  } catch {
+    return [];
+  }
+};
 
 const toCard = (row: CardRow): DecisionCard => ({
   requestId: row.request_id,
@@ -183,6 +211,7 @@ const toCard = (row: CardRow): DecisionCard => ({
       return undefined;
     }
   })(),
+  options: toCardOptions(row.options),
   history: (() => {
     try {
       const parsed = JSON.parse(row.history) as Array<CardEvent & { reason?: string | null }>;
@@ -289,7 +318,8 @@ CREATE TABLE IF NOT EXISTS decision_cards (
   closed_at INTEGER,
   pending_close INTEGER NOT NULL DEFAULT 0,
   history TEXT NOT NULL DEFAULT '[]',
-  attachment TEXT
+  attachment TEXT,
+  options TEXT
 );
 CREATE INDEX IF NOT EXISTS decision_cards_item ON decision_cards (item_id, state);
 CREATE TABLE IF NOT EXISTS next_wakes (
@@ -391,6 +421,13 @@ export class WorkItemStore {
           .get()
       ) {
         this.#db.exec("ALTER TABLE decision_cards ADD COLUMN attachment TEXT");
+      }
+      if (
+        !this.#db
+          .prepare("SELECT 1 FROM pragma_table_info('decision_cards') WHERE name = 'options'")
+          .get()
+      ) {
+        this.#db.exec("ALTER TABLE decision_cards ADD COLUMN options TEXT");
       }
       if (
         !this.#db
@@ -551,15 +588,16 @@ export class WorkItemStore {
    */
   raiseCard(input: CardRaise, now: number): "raised" | "amended" | "reopened" {
     const existing = this.card(input.requestId);
-    // An amendment replaces the whole card, attachment included.
+    // An amendment replaces the whole card, attachment and options included.
     const attachmentJson = input.attachment === undefined ? null : JSON.stringify(input.attachment);
+    const optionsJson = JSON.stringify(input.options ?? []);
     if (existing === undefined) {
       this.#db
         .prepare(
           `INSERT INTO decision_cards
             (request_id, item_id, thread_id, revision, question, state, raised_at, updated_at,
-             expires_at, attachment, history)
-           VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, json_array(json_object('at', CAST(? AS INTEGER), 'event', 'raised')))`,
+             expires_at, attachment, options, history)
+           VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, json_array(json_object('at', CAST(? AS INTEGER), 'event', 'raised')))`,
         )
         .run(
           input.requestId,
@@ -571,6 +609,7 @@ export class WorkItemStore {
           now,
           input.expiresAt ?? null,
           attachmentJson,
+          optionsJson,
           now,
         );
       return "raised";
@@ -579,7 +618,8 @@ export class WorkItemStore {
     this.#db
       .prepare(
         `UPDATE decision_cards SET question = ?, state = 'open', reason = NULL, closed_at = NULL,
-           pending_close = 0, updated_at = ?, expires_at = ?, attachment = ?, ${APPEND_HISTORY}
+           pending_close = 0, updated_at = ?, expires_at = ?, attachment = ?, options = ?,
+           ${APPEND_HISTORY}
          WHERE request_id = ?`,
       )
       .run(
@@ -587,6 +627,7 @@ export class WorkItemStore {
         now,
         input.expiresAt ?? (event === "amended" ? existing.expiresAt : null),
         attachmentJson,
+        optionsJson,
         now,
         event,
         null,
