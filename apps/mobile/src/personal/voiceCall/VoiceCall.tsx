@@ -1,0 +1,332 @@
+import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import {
+  type CallStatus,
+  callStatus,
+  formatCallTime,
+  type VoiceCallEngine,
+} from "@t3tools/shared/personal/voiceCall";
+import { useGT } from "gt-react-native";
+import { useEffect, useState } from "react";
+import { ActionSheetIOS, Modal, Platform, Pressable, ScrollView, View } from "react-native";
+
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText as Text } from "../../components/ui/AppText";
+import { cn } from "../../lib/cn";
+import {
+  dismissCall,
+  hangUp,
+  type PhoneCallState,
+  setVoiceCallEngine,
+  startCall,
+  toggleMute,
+  useVoiceCall,
+} from "./voiceCallStore";
+
+/**
+ * The phone's call controls, mounted in `ThreadComposer`: `VoiceCallButton` beside the mic starts
+ * a call (long-press picks the engine); `VoiceCallBar` above the composer shows the live call.
+ */
+
+const sameThread = (a: ScopedThreadRef | null, environmentId: EnvironmentId, threadId: ThreadId) =>
+  a !== null && a.environmentId === environmentId && a.threadId === threadId;
+
+function useNow(active: boolean) {
+  const [now, setNow] = useState(() => Date.now());
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the wall clock changes without any client event
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, [active]);
+  return now;
+}
+
+function useEngineLabels(): Record<VoiceCallEngine, string> {
+  const gt = useGT();
+  return {
+    codex: gt`Codex subscription`,
+    local: gt`On the Mac (Parakeet and Kokoro)`,
+    openai: gt`OpenAI API key`,
+  };
+}
+
+function useStatusLabel() {
+  const gt = useGT();
+  return (status: CallStatus): string => {
+    switch (status) {
+      case "connecting":
+        return gt`Connecting`;
+      case "speaking":
+        return gt`Speaking`;
+      case "listening":
+        return gt`Listening`;
+      case "your-turn":
+        return gt`Your answer`;
+      case "working":
+        return gt`Agent working`;
+      case "muted":
+        return gt`Muted`;
+    }
+  };
+}
+
+const STATUS_DOT: Record<CallStatus, string> = {
+  connecting: "bg-foreground-muted",
+  speaking: "bg-sky-500",
+  listening: "bg-emerald-500",
+  "your-turn": "bg-amber-500",
+  working: "bg-sky-500",
+  muted: "bg-foreground-muted",
+};
+
+function chooseEngine(
+  labels: Record<VoiceCallEngine, string>,
+  words: { readonly title: string; readonly cancel: string },
+  current: VoiceCallEngine,
+) {
+  const engines: ReadonlyArray<VoiceCallEngine> = ["codex", "local", "openai"];
+  if (Platform.OS !== "ios") return;
+  ActionSheetIOS.showActionSheetWithOptions(
+    {
+      title: words.title,
+      options: [...engines.map((engine) => labels[engine]), words.cancel],
+      cancelButtonIndex: engines.length,
+      destructiveButtonIndex: undefined,
+      userInterfaceStyle: undefined,
+    },
+    (index) => {
+      const engine = engines[index];
+      if (engine !== undefined && engine !== current) setVoiceCallEngine(engine);
+    },
+  );
+}
+
+/** The composer's call button: starts a call on this thread, or hangs up the one on it. */
+export function VoiceCallButton(props: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly title: string;
+  readonly hidden?: boolean;
+  readonly size?: "regular" | "large";
+}) {
+  const gt = useGT();
+  const labels = useEngineLabels();
+  const phase = useVoiceCall((state) => state.phase);
+  const engine = useVoiceCall((state) => state.engine);
+  const callThread = useVoiceCall((state) => state.threadRef);
+  if (props.hidden === true) return null;
+  const onThisThread =
+    (phase === "connecting" || phase === "live") &&
+    sameThread(callThread, props.environmentId, props.threadId);
+  const busy = (phase === "connecting" || phase === "live") && !onThisThread;
+  const iconSize = props.size === "large" ? 24 : 20;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={
+        onThisThread ? gt`Hang up` : busy ? gt`On a call in another thread` : gt`Call this thread`
+      }
+      accessibilityHint={onThisThread ? undefined : gt`Long-press to choose the voice`}
+      disabled={busy}
+      className="size-[44px] shrink-0 items-center justify-center active:opacity-70"
+      style={{ opacity: busy ? 0.4 : 1 }}
+      onPress={() =>
+        onThisThread
+          ? void hangUp()
+          : void startCall(
+              { environmentId: props.environmentId, threadId: props.threadId },
+              props.title,
+            )
+      }
+      onLongPress={() => chooseEngine(labels, { title: gt`Voice`, cancel: gt`Cancel` }, engine)}
+      testID="voice-call-button"
+    >
+      <SymbolView
+        name={
+          onThisThread
+            ? { ios: "phone.down.fill", android: "close" }
+            : { ios: "phone", android: "smartphone" }
+        }
+        size={iconSize}
+        tintColorClassName={onThisThread ? "accent-danger" : "accent-icon"}
+        type="monochrome"
+      />
+    </Pressable>
+  );
+}
+
+/** Where the call's audio goes, from the route's `portType:portName` list. */
+function useRouteLabel() {
+  const gt = useGT();
+  return (state: PhoneCallState): string | null => {
+    const output = state.route?.output ?? "";
+    if (output.includes("CarAudio")) return gt`CarPlay`;
+    if (output.includes("Bluetooth"))
+      return output.split(":").at(1)?.split(",")[0] ?? gt`Bluetooth`;
+    if (output.includes("Speaker")) return gt`Speaker`;
+    if (output.includes("Receiver")) return gt`Phone`;
+    return null;
+  };
+}
+
+/** The live call above the composer: who has the floor, the time, mute, hang up, the transcript. */
+export function VoiceCallBar(props: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}) {
+  const gt = useGT();
+  const state = useVoiceCall((current) => current);
+  const label = useStatusLabel();
+  const labels = useEngineLabels();
+  const routeLabel = useRouteLabel();
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const active = state.phase === "connecting" || state.phase === "live";
+  const now = useNow(active);
+  if (state.phase === "idle" || !sameThread(state.threadRef, props.environmentId, props.threadId))
+    return null;
+
+  if (state.phase === "ended") {
+    const message =
+      state.error === null
+        ? gt`Call ended`
+        : state.error.kind === "microphone"
+          ? gt`Microphone access is off for T3 Personal.`
+          : state.error.kind === "server"
+            ? state.error.message
+            : gt`The call couldn't start.`;
+    return (
+      <View
+        className="mb-2 flex-row items-center gap-2 self-center rounded-full bg-subtle-strong px-4 py-2"
+        testID="voice-call-bar-ended"
+      >
+        <Text
+          accessibilityRole={state.error === null ? undefined : "alert"}
+          className={cn("text-sm", state.error === null ? "text-foreground-muted" : "text-danger")}
+        >
+          {message}
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Dismiss`}
+          onPress={dismissCall}
+        >
+          <SymbolView
+            name="xmark"
+            size={14}
+            tintColorClassName="accent-icon-muted"
+            type="monochrome"
+          />
+        </Pressable>
+      </View>
+    );
+  }
+
+  const status = callStatus(state, now);
+  const elapsed = state.startedAt === null ? 0 : now - state.startedAt;
+  const route = routeLabel(state);
+  return (
+    <View
+      className="mb-2 flex-row items-center gap-1 self-center rounded-full bg-subtle-strong py-1 pl-4 pr-1"
+      testID={`voice-call-bar-${status}`}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={gt`Call transcript`}
+        className="flex-row items-center gap-2 py-2"
+        onPress={() => setTranscriptOpen(true)}
+      >
+        <View className={cn("size-2 rounded-full", STATUS_DOT[status])} />
+        <Text className="text-sm font-t3-bold text-foreground" accessibilityLiveRegion="polite">
+          {label(status)}
+        </Text>
+        <Text className="text-sm text-foreground-muted" style={{ fontVariant: ["tabular-nums"] }}>
+          {formatCallTime(elapsed)}
+          {route === null ? "" : ` · ${route}`}
+        </Text>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={state.muted ? gt`Unmute` : gt`Mute`}
+        accessibilityState={{ selected: state.muted, disabled: state.phase !== "live" }}
+        disabled={state.phase !== "live"}
+        className="size-[40px] items-center justify-center active:opacity-70"
+        onPress={toggleMute}
+      >
+        <SymbolView
+          name={state.muted ? { ios: "mic.slash.fill", android: "remove" } : "mic"}
+          size={18}
+          tintColorClassName={state.muted ? "accent-warning" : "accent-icon"}
+          type="monochrome"
+        />
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={gt`Hang up`}
+        className="size-[40px] items-center justify-center rounded-full bg-danger active:opacity-70"
+        onPress={() => void hangUp()}
+      >
+        <SymbolView
+          name={{ ios: "phone.down.fill", android: "close" }}
+          size={18}
+          tintColorClassName="accent-danger-foreground"
+          type="monochrome"
+        />
+      </Pressable>
+      <Modal
+        visible={transcriptOpen}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setTranscriptOpen(false)}
+      >
+        <View className="flex-1 bg-screen px-5 pt-5">
+          <View className="mb-3 flex-row items-center justify-between">
+            <Text className="text-lg font-t3-bold text-foreground">{gt`Call transcript`}</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt`Close`}
+              onPress={() => setTranscriptOpen(false)}
+            >
+              <SymbolView
+                name="xmark"
+                size={16}
+                tintColorClassName="accent-icon"
+                type="monochrome"
+              />
+            </Pressable>
+          </View>
+          <Text className="mb-3 text-xs text-foreground-muted">
+            {labels[state.engine]}
+            {state.callKit ? gt` · system call` : ""}
+            {state.route === null ? "" : ` · ${state.route.output}`}
+          </Text>
+          <ScrollView contentContainerClassName="gap-2 pb-10">
+            {state.transcript.filter((line) => line.text.trim() !== "").length === 0 ? (
+              <Text className="text-sm text-foreground-muted">{gt`Nothing said yet.`}</Text>
+            ) : (
+              state.transcript
+                .filter((line) => line.text.trim() !== "")
+                .map((line) => (
+                  <Text
+                    key={`${line.at}-${line.speaker}`}
+                    className={cn(
+                      "text-sm",
+                      line.speaker === "call" ? "text-foreground-muted" : "text-foreground",
+                    )}
+                  >
+                    <Text className="font-t3-bold">
+                      {line.speaker === "you"
+                        ? gt`You `
+                        : line.speaker === "voice"
+                          ? gt`Voice `
+                          : "· "}
+                    </Text>
+                    {line.text}
+                  </Text>
+                ))
+            )}
+          </ScrollView>
+        </View>
+      </Modal>
+    </View>
+  );
+}

@@ -279,6 +279,64 @@ desktop, and approvals still gate the turn.
 
 Files: `apps/mobile/src/personal/decisionCard/`, `packages/shared/src/personal/`, `packages/shared/package.json`, `apps/mobile/src/state/use-selected-thread-requests.ts`, `apps/mobile/src/features/threads/ThreadDetailScreen.tsx`
 
+### `mobileVoiceCall`
+
+Voice calls from the phone, the same call as the desktop's `voiceCall`: the phone button in a
+thread's composer calls that thread, hands-free. The engines, their order (Codex subscription,
+then local, then the OpenAI key), the server routes, the spoken summaries, "stop", approvals by
+voice and the idle timeout are the desktop's; the server is unchanged.
+
+- **Design: where each engine runs.** The server stays the broker for every engine; the phone
+  replaces only the renderer's audio.
+  - **Codex subscription and OpenAI key:** the phone holds the WebRTC link itself
+    (`react-native-webrtc`). Its SDP offer goes to `/api/personal/voice/call` over the phone's
+    usual connection (the LAN, or away from home the T3 Connect Cloudflare tunnel); the server
+    passes it to `codex app-server` (or GPT-Live) and returns only the answer. Audio then flows
+    phone ↔ OpenAI directly, never through the Mac or the tunnel, so it sounds the same at home
+    and away. Relaying audio through the server would need a WebRTC stack in Node and would add
+    the tunnel's round trip to every audio frame, for nothing.
+  - **Local (Parakeet and Kokoro on the Mac):** the desktop's loop, over HTTP. The phone captures
+    16 kHz PCM natively, finds utterances with the shared detector, posts each to `/local/hear`
+    (Parakeet on the Mac), polls `/local/speech` every 400 ms and plays `/local/audio`'s MP3
+    (Kokoro). Through the tunnel each request adds roughly 50–150 ms and an utterance upload
+    (about 85 KB a second of speech) takes a moment on a weak uplink, so a reply comes about a
+    second later than at home; fine for talking to an agent, and it costs $0.
+  - **Shared code:** the call's state, the controller (start, mute, refresh, hang up, errors), the
+    data-channel event names, the utterance detector and the local engine's loop live in
+    `packages/shared/src/personal/voiceCall/`; the desktop store and the phone store are each a
+    platform adapter over it.
+- **Design: CallKit is the call.** Every call is a CallKit VoIP call
+  (`apps/mobile/modules/t3-personal-call`), so it behaves like a phone call: the lock screen,
+  the Dynamic Island, CarPlay's call screen and car Bluetooth, the steering-wheel hang-up and
+  mute, and background running while the screen is locked (an active CallKit audio session keeps
+  the app and its JavaScript running; `UIBackgroundModes` already has `audio`). CallKit owns the
+  audio session (`playAndRecord`, `voiceChat`, Bluetooth HFP, speaker when no headset or car is
+  connected) and hands it to WebRTC in manual-audio mode, or, for the local engine, to an
+  `AVAudioEngine` with Apple's echo cancellation that captures the mic and plays Kokoro. A
+  CallKit hang-up or mute (car, lock screen) reaches the call through `onEnded` and `onMuted`; an
+  incoming phone call that is answered ends the voice call. Where CallKit refuses (some
+  simulators) the module runs the session itself and the call goes on without the system UI.
+  No CarPlay entitlement is needed for this: CallKit calls appear in CarPlay on their own. A
+  CarPlay app of its own (a list of threads to call from the car's screen) needs Apple's CarPlay
+  communication entitlement; see the voice receipt for whether that is worth asking for.
+- **The bar:** the phone button sits beside the mic; long-press picks the engine (kept on the
+  phone). On a call the bar above the composer shows who has the floor (the desktop's words),
+  the time, where the audio goes (CarPlay, a Bluetooth device, Speaker), mute and hang up; its
+  status opens the transcript.
+- **Hooks:** `ThreadComposer.tsx` imports and renders `VoiceCallButton` beside the dictation
+  button and `VoiceCallBar` above the composer (three lines); `apps/mobile/package.json` adds
+  `react-native-webrtc` (and `pnpm-lock.yaml` with it); `packages/shared/package.json` exports
+  the shared module. The native module lives in `apps/mobile/modules/t3-personal-call/`, which
+  the budget lists as fork-only (Expo autolinks only `modules/<name>`).
+- **Why there:** the composer row is built inline, so an element there is the smallest reach; the
+  native module has to sit where Expo autolinks it.
+- **Tests:** `packages/shared/src/personal/voiceCall/voiceCall.test.ts` (the controller's start,
+  hang-up, idle-timeout end, failed link, refused microphone and server, mute; the local loop's
+  barge-in) and `utteranceDetector.test.ts`; the desktop's `VoiceCall.browser.test.tsx` runs the
+  same controller through the browser adapter.
+
+Files: `apps/mobile/src/personal/voiceCall/`, `apps/mobile/modules/t3-personal-call/`, `packages/shared/src/personal/`, `packages/shared/package.json`, `apps/mobile/src/features/threads/ThreadComposer.tsx`, `apps/mobile/package.json`, `pnpm-lock.yaml`
+
 ### `agentSoul`
 
 Each standing agent can run on a `SOUL.md` in the vault (`agents/<slug>/SOUL.md`): its name, job,
@@ -779,7 +837,7 @@ option's number or label answers a question. Anything unclear is asked again, ne
     user transcript becomes the request, and any turn the voice starts on its throwaway thread is
     interrupted.
   - **On this computer** ($0, nothing leaves the machine): the renderer finds each utterance
-    with energy voice-activity detection over the shared PCM worklet (`utteranceDetector.ts`) and
+    with energy voice-activity detection over the shared PCM worklet (`packages/shared/src/personal/voiceCall/utteranceDetector.ts`) and
     posts its 16 kHz PCM to `/api/personal/voice/local/hear`; the server transcribes it with the
     speech service's model (Parakeet). What the voice says is listed at `/local/speech` and
     synthesized by the local read-aloud model (Kokoro, else the first installed one) at
@@ -816,6 +874,10 @@ option's number or label answers a question. Anything unclear is asked again, ne
   No new upstream lines.
 - **Why there:** the server holds the Codex login and the key and sees every thread event, so the
   renderer never sees a credential and the relay keeps working whichever window is open.
+
+The call's state and control flow (`voiceCallStore.ts`) and the local engine's loop
+(`localVoice.ts`) run on the shared `packages/shared/src/personal/voiceCall/`, which the phone uses
+too (`mobileVoiceCall`).
 
 Files: `apps/server/src/personal/voice/`, `apps/web/src/personal/voice/`, `apps/server/src/server.ts`
 

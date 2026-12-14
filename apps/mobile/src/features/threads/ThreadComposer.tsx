@@ -131,6 +131,7 @@ import {
 import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
 import { rawAudioChoiceAtom } from "../voice-input/VoiceInputProvider";
 import { useVoiceInputController } from "../voice-input/useVoiceInputController";
+import { VoiceCallBar, VoiceCallButton } from "../../personal/voiceCall/VoiceCall";
 import { attachVoiceRecording } from "../voice-input/rawAudio";
 import { hasEnvironmentVoiceCapture } from "../voice-input/voiceDestination";
 import { resolveVoiceComposerPresentation } from "../voice-input/voiceInputPresentation";
@@ -899,6 +900,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         style={{ maxWidth: props.contentMaxWidth }}
       >
         {props.draftControls}
+        <VoiceCallBar environmentId={props.environmentId} threadId={props.selectedThread.id} />
         {showsCommandMenu && composerMenu.trigger ? (
           <ComposerPopoverAnchor>
             <ComposerCommandPopover
@@ -1230,6 +1232,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   {compactControl}
                   {modelControl}
                 </Animated.View>
+                <VoiceCallButton
+                  environmentId={props.environmentId}
+                  threadId={props.selectedThread.id}
+                  title={props.selectedThread.title}
+                  hidden={props.isDraft === true || isRecordingDictation}
+                />
                 <ComposerDictationButton
                   size={usesLargeControls ? "large" : "regular"}
                   state={voiceInput.state}

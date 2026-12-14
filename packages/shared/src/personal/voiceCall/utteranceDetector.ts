@@ -1,4 +1,4 @@
-/** Voice-activity detection for the local engine, over the shared PCM worklet's chunks. */
+/** Voice-activity detection for the local engine, over 100 ms chunks of 16 kHz mono PCM (the web worklet or the phone's native capture). */
 
 /** Chunks are 100 ms at 16 kHz, from the shared PCM worklet. Speech must last this long to start an utterance, and this much silence ends one. */
 const START_CHUNKS = 2;
