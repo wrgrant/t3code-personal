@@ -6,7 +6,12 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import { type CallSnapshot, makeVoiceBroker, type VoiceDispatch } from "./broker.ts";
-import { DELEGATION_WAIT_MS, IDLE_HANGUP_MS, PROGRESS_EVERY_MS } from "./callSession.ts";
+import {
+  DEFAULT_END_OF_TURN_MS,
+  DELEGATION_WAIT_MS,
+  IDLE_HANGUP_MS,
+  PROGRESS_EVERY_MS,
+} from "./callSession.ts";
 import type { VoiceEngine, VoiceEngineEvent } from "./engine.ts";
 import { initialRelayState, type RelayState } from "./relay.ts";
 
@@ -81,6 +86,9 @@ const setup = (options: { relay?: RelayState | null; apiKey?: string | null } = 
         );
         fake.emit({ type: "delegation", id: delegationId, offsetMs: endMs }, `del-${delegationId}`);
         yield* settle;
+        // William's turn ends once he has been quiet for the end-of-turn window.
+        yield* TestClock.adjust(DEFAULT_END_OF_TURN_MS + 300);
+        yield* settle;
       });
     return { fake, events, dispatched, records, broker, settle, speak };
   });
@@ -148,6 +156,8 @@ describe("voice call broker", () => {
         "e2",
       );
       yield* settle;
+      assert.strictEqual(dispatched.length, 0);
+      yield* TestClock.adjust(DEFAULT_END_OF_TURN_MS + 300);
       assert.strictEqual((dispatched[0] as { text?: string }).text, "Run the tests");
       // A delegation whose words never come is answered, not sent.
       fake.emit({ type: "delegation", id: "del_2", offsetMs: 9_000 }, "e3");
@@ -194,6 +204,7 @@ describe("voice call broker", () => {
         events,
         threadEvent("message.updated", {
           id: "m1",
+          runId: "run-1",
           role: "assistant",
           text: "Deleted it. Build is clean now.",
           streaming: false,

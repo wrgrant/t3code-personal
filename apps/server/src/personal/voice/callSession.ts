@@ -2,8 +2,10 @@ import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
 
 import type { VoiceEngineEvent } from "./engine.ts";
 import {
+  answersOffer,
   initialRelayState,
   interpretUtterance,
+  LIVE_RUN,
   relayEvent,
   type RelayState,
   type VoiceAction,
@@ -17,8 +19,20 @@ import {
 
 /** A call with no speech either way and an idle agent for this long hangs up (cost guard). */
 export const IDLE_HANGUP_MS = 3 * 60_000;
-/** The hard ceiling on one call. */
+/** The spoken warning before an idle or billed-ceiling hangup comes this long before it. */
+export const HANGUP_WARNING_MS = 30_000;
+/** The hard ceiling on a billed call (GPT-Live). Subscription and local calls have none. */
 export const MAX_CALL_MS = 30 * 60_000;
+/**
+ * How long William must be silent before his turn ends and his words go to the thread. Engines
+ * end a turn on a short pause; the call waits this much longer after the last word it heard, and
+ * words that follow join the same message. Each call can set its own (Settings › Personal).
+ */
+export const DEFAULT_END_OF_TURN_MS = 1_500;
+/** Commands the call sends carry ids with this prefix, so the call knows its own runs. */
+export const VOICE_COMMAND_PREFIX = "personal-voice:";
+/** An exchange whose reply never started (the send failed) stops holding updates after this. */
+const EXCHANGE_START_MS = 15_000;
 /** How long a delegation waits for the transcript words that precede it. */
 export const DELEGATION_WAIT_MS = 900;
 /** Speech this long before a delegation isn't part of its request. */
@@ -75,14 +89,50 @@ export interface CallState {
   readonly lastHeardAt: number;
   /** The words last sent from `unsent`, so a final transcript arriving late isn't sent twice. */
   readonly lastUnsentSent: string;
+  /** End-of-turn wait; 0 when the engine already waited (local finds pauses itself). */
+  readonly endOfTurnMs: number;
+  /** Finished words waiting out the end-of-turn window; later words join them. */
+  readonly settling: { readonly id: string; readonly text: string } | null;
+  /** Runs William started or spoke into; their replies are his answers. */
+  readonly ownRunIds: ReadonlySet<string>;
+  readonly liveOwnRunIds: ReadonlySet<string>;
+  /** William's turn in flight: sent, and his runs not yet finished. */
+  readonly exchange: { readonly since: number } | null;
+  /** His answers that arrived while he was talking, said once he stops. */
+  readonly deferred: ReadonlyArray<CallOutput>;
+  /** Other agents' and workers' updates, held until he is free, then offered. */
+  readonly held: ReadonlyArray<string>;
+  /** The held updates have been offered and he hasn't answered yet. */
+  readonly offered: boolean;
+  /** The hard ceiling, or null for an unbilled engine. */
+  readonly maxCallMs: number | null;
+  readonly idleWarnedAt: number | null;
+  readonly maxWarned: boolean;
+}
+
+export interface CallOptions {
+  readonly endOfTurnMs?: number;
+  readonly maxCallMs?: number | null;
 }
 
 export function initialCallState(
   now: number,
   relay: RelayState = initialRelayState,
   finalTranscripts = false,
+  options: CallOptions = {},
 ): CallState {
   return {
+    endOfTurnMs: options.endOfTurnMs ?? 0,
+    maxCallMs: options.maxCallMs === undefined ? MAX_CALL_MS : options.maxCallMs,
+    settling: null,
+    ownRunIds: new Set(),
+    liveOwnRunIds: new Set(),
+    exchange: null,
+    deferred: [],
+    held: [],
+    offered: false,
+    idleWarnedAt: null,
+    maxWarned: false,
     finalTranscripts,
     unsent: "",
     lastHeardAt: now,
@@ -146,11 +196,73 @@ function finishDelegation(state: CallState, now: number): CallStep {
       state: next,
       outputs: [{ type: "say", text: "Sorry, I didn't catch that.", delegationId: waiting.id }],
     };
-  const action = interpretUtterance(state.relay, words);
+  return heardUtterance(next, waiting.id, words, now);
+}
+
+/** Whether William is mid-turn: words heard that haven't gone to the thread yet. */
+export function isSpeaking(state: CallState, now: number): boolean {
+  return (
+    state.settling !== null ||
+    state.waiting !== null ||
+    // Codex and local finalize every utterance; GPT-Live leaves small talk unsent for good.
+    (state.finalTranscripts && state.unsent.trim() !== "") ||
+    (state.lastHeardAt > state.startedAt && now - state.lastHeardAt < state.endOfTurnMs)
+  );
+}
+
+/**
+ * A finished utterance. With an end-of-turn window it waits for more words (they join it);
+ * otherwise it goes to the thread now.
+ */
+function heardUtterance(state: CallState, id: string, text: string, now: number): CallStep {
+  if (state.endOfTurnMs <= 0) return actOn(state, id, text, now);
+  const joined = state.settling === null ? text : `${state.settling.text} ${text}`;
   return {
-    state: line(next, now, "call", describeAction(action)),
-    outputs: [{ type: "act", action, delegationId: waiting.id }],
+    state: { ...state, settling: { id, text: joined.replace(/\s+/g, " ").trim() } },
+    outputs: [],
   };
+}
+
+const COUNT_WORDS = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"];
+
+/** "Two updates came in. Want them?" */
+export function offerText(count: number): string {
+  if (count === 1) return "One update came in. Want it?";
+  return `${COUNT_WORDS[count - 1] ?? "Several"} updates came in. Want them?`;
+}
+
+const withRun = (runs: ReadonlySet<string>, runId: string | null) =>
+  runId === null || runs.has(runId) ? runs : new Set([...runs, runId]);
+
+/** William's turn has ended: answer an offer, or hand his words to the relay. */
+function actOn(state: CallState, id: string, text: string, now: number): CallStep {
+  if (state.offered && state.held.length > 0 && state.relay.pending === null) {
+    const answer = answersOffer(text);
+    if (answer === "yes")
+      return {
+        state: line({ ...state, held: [], offered: false }, now, "call", "Read the held updates"),
+        outputs: [{ type: "say", text: state.held.join(" Next update: "), delegationId: id }],
+      };
+    if (answer === "no")
+      return {
+        state: line({ ...state, held: [], offered: false }, now, "call", "Skipped the updates"),
+        outputs: [{ type: "say", text: "Okay, skipped.", delegationId: id }],
+      };
+  }
+  const action = interpretUtterance(state.relay, text);
+  let next = line(state, now, "call", describeAction(action));
+  if (action.type === "message" || action.type === "respond" || action.type === "interrupt") {
+    // A run already going takes his words (steer) or his answer; its reply is his.
+    const active = state.relay.activeRunId;
+    next = {
+      ...next,
+      offered: false,
+      ownRunIds: withRun(next.ownRunIds, active),
+      liveOwnRunIds: withRun(next.liveOwnRunIds, active),
+      exchange: action.type === "interrupt" ? next.exchange : { since: now },
+    };
+  }
+  return { state: next, outputs: [{ type: "act", action, delegationId: id }] };
 }
 
 function describeAction(action: VoiceAction): string {
@@ -206,7 +318,12 @@ export function onEngineEvent(
     case "output-transcript":
       return {
         state: line(
-          { ...state, lastActivityAt: now, lastSpokenAt: now },
+          {
+            ...state,
+            // The idle warning itself doesn't count as activity.
+            lastActivityAt: state.idleWarnedAt === null ? now : state.lastActivityAt,
+            lastSpokenAt: now,
+          },
           now,
           "voice",
           event.delta,
@@ -218,11 +335,7 @@ export function onEngineEvent(
       if (event.text !== undefined) {
         if (normalized(event.text) === state.lastUnsentSent)
           return { state: { ...withId, lastUnsentSent: "" }, outputs: [] };
-        const action = interpretUtterance(state.relay, event.text);
-        return {
-          state: line(withId, now, "call", describeAction(action)),
-          outputs: [{ type: "act", action, delegationId: event.id }],
-        };
+        return heardUtterance(withId, event.id, event.text, now);
       }
       const waiting = { id: event.id, offsetMs: event.offsetMs, since: now };
       const covered = state.fragments.some((fragment) => fragment.endMs >= event.offsetMs);
@@ -241,44 +354,110 @@ export function onEngineEvent(
   }
 }
 
+/** Tracks which runs are William's: started by this call's words, or spoken into by him. */
+function trackRuns(state: CallState, event: OrchestrationV2DomainEvent, now: number): CallState {
+  if (event.type !== "run.created" && event.type !== "run.updated") return state;
+  const run = event.payload;
+  const userMessageId = (run as { readonly userMessageId?: string }).userMessageId ?? "";
+  const own = state.ownRunIds.has(run.id) || userMessageId.startsWith(VOICE_COMMAND_PREFIX);
+  if (!own) return state;
+  const ownRunIds = withRun(state.ownRunIds, run.id);
+  if (LIVE_RUN.has(run.status))
+    return { ...state, ownRunIds, liveOwnRunIds: withRun(state.liveOwnRunIds, run.id) };
+  const liveOwnRunIds = new Set(state.liveOwnRunIds);
+  liveOwnRunIds.delete(run.id);
+  // His last run finished: the exchange is over, and held updates may be offered.
+  const exchange = liveOwnRunIds.size === 0 ? null : state.exchange;
+  return {
+    ...state,
+    ownRunIds,
+    liveOwnRunIds,
+    exchange,
+    lastActivityAt: exchange === null ? now : state.lastActivityAt,
+  };
+}
+
+/** Whether what an event says is William's own answer, rather than another agent's update. */
+function isOwnSpeech(state: CallState, event: OrchestrationV2DomainEvent): boolean {
+  switch (event.type) {
+    case "run.created":
+    case "run.updated":
+      return state.ownRunIds.has(event.payload.id);
+    case "message.updated":
+      return event.payload.runId !== null && state.ownRunIds.has(event.payload.runId);
+    default:
+      // Approvals and questions block the agent; he hears them as soon as he stops talking.
+      return true;
+  }
+}
+
 export function onThreadEvent(
   state: CallState,
   event: OrchestrationV2DomainEvent,
   now: number,
 ): CallStep {
   if (state.ended) return { state, outputs: [] };
-  const step = relayEvent(state.relay, event);
-  let next: CallState = { ...state, relay: step.state };
+  const tracked = trackRuns(state, event, now);
+  const step = relayEvent(tracked.relay, event);
+  let next: CallState = { ...tracked, relay: step.state };
   if (step.working !== undefined) next = { ...next, working: step.working, lastActivityAt: now };
-  const outputs: CallOutput[] = [];
-  if (step.speak !== null) {
-    next = line(
-      { ...next, lastActivityAt: now, lastSpokenAt: now },
-      now,
-      "call",
-      `Update: ${step.speak}`,
-    );
-    outputs.push({ type: "say", text: step.speak, delegationId: next.lastDelegationId });
-    // A new request: the next answer is about it, and it needs a clear yes or no.
-    if (step.state.pending !== null && step.state.pending !== state.relay.pending)
-      outputs.push({
-        type: "instruct",
-        text:
-          "The agent is waiting on the request you just read out. Delegate the user's next answer " +
-          "to it to the client. An approval needs a clear yes or no.",
-      });
+  if (step.speak === null) return { state: next, outputs: [] };
+  if (!isOwnSpeech(tracked, event)) {
+    // Another agent or a worker: never read out over William; offered when he is free.
+    return {
+      state: line(
+        { ...next, held: [...next.held, step.speak], offered: false },
+        now,
+        "call",
+        `Held: ${step.speak}`,
+      ),
+      outputs: [],
+    };
   }
+  const outputs: CallOutput[] = [];
+  next = line(
+    { ...next, lastActivityAt: now, lastSpokenAt: now },
+    now,
+    "call",
+    `Update: ${step.speak}`,
+  );
+  outputs.push({ type: "say", text: step.speak, delegationId: next.lastDelegationId });
+  // A new request: the next answer is about it, and it needs a clear yes or no.
+  if (step.state.pending !== null && step.state.pending !== state.relay.pending)
+    outputs.push({
+      type: "instruct",
+      text:
+        "The agent is waiting on the request you just read out. Delegate the user's next answer " +
+        "to it to the client. An approval needs a clear yes or no.",
+    });
+  // Nothing is spoken over William: his answer waits until he stops talking.
+  if (isSpeaking(next, now))
+    return { state: { ...next, deferred: [...next.deferred, ...outputs] }, outputs: [] };
   return { state: next, outputs };
 }
 
-/** The clock: finishes a delegation whose words never arrived, says progress, guards cost. */
+/** The clock: ends William's turn, finishes a delegation whose words never arrived, says
+ * held answers once he stops, offers other agents' updates, says progress, guards cost. */
 export function onTick(state: CallState, now: number): CallStep {
   if (state.ended) return { state, outputs: [] };
-  if (now - state.startedAt >= MAX_CALL_MS)
-    return {
-      state: { ...state, ended: true },
-      outputs: [{ type: "hangup", reason: "max-duration" }],
-    };
+  if (state.maxCallMs !== null) {
+    if (now - state.startedAt >= state.maxCallMs)
+      return {
+        state: line({ ...state, ended: true }, now, "call", "Call ended: time limit"),
+        outputs: [{ type: "hangup", reason: "max-duration" }],
+      };
+    if (!state.maxWarned && now - state.startedAt >= state.maxCallMs - HANGUP_WARNING_MS)
+      return {
+        state: { ...state, maxWarned: true },
+        outputs: [
+          {
+            type: "say",
+            text: "This call reaches its time limit in thirty seconds. Call again to keep going.",
+            delegationId: state.lastDelegationId,
+          },
+        ],
+      };
+  }
   if (state.waiting !== null && now - state.waiting.since >= DELEGATION_WAIT_MS)
     return finishDelegation(state, now);
   if (
@@ -295,6 +474,40 @@ export function onTick(state: CallState, now: number): CallStep {
     );
     return { ...step, state: { ...step.state, lastUnsentSent: normalized(text) } };
   }
+  // William's turn ends once he has been quiet for the whole window.
+  if (
+    state.settling !== null &&
+    !(state.finalTranscripts && state.unsent.trim() !== "") &&
+    now - state.lastHeardAt >= state.endOfTurnMs
+  ) {
+    const { id, text } = state.settling;
+    return actOn({ ...state, settling: null, lastActivityAt: now }, id, text, now);
+  }
+  if (isSpeaking(state, now)) return { state, outputs: [] };
+  if (state.deferred.length > 0)
+    return { state: { ...state, deferred: [], lastSpokenAt: now }, outputs: state.deferred };
+  let exchange = state.exchange;
+  // A send that never started a run doesn't hold updates forever.
+  if (
+    exchange !== null &&
+    state.liveOwnRunIds.size === 0 &&
+    !state.working &&
+    now - exchange.since >= EXCHANGE_START_MS
+  )
+    exchange = null;
+  if (exchange === null && state.held.length > 0 && !state.offered)
+    return {
+      state: line(
+        { ...state, exchange, offered: true, lastSpokenAt: now },
+        now,
+        "call",
+        offerText(state.held.length),
+      ),
+      outputs: [
+        { type: "say", text: offerText(state.held.length), delegationId: state.lastDelegationId },
+      ],
+    };
+  if (exchange !== state.exchange) state = { ...state, exchange };
   if (state.working) {
     if (now - state.lastSpokenAt >= PROGRESS_EVERY_MS)
       return {
@@ -303,7 +516,26 @@ export function onTick(state: CallState, now: number): CallStep {
       };
     return { state, outputs: [] };
   }
+  if (state.idleWarnedAt !== null && state.lastActivityAt > state.idleWarnedAt)
+    state = { ...state, idleWarnedAt: null };
   if (now - state.lastActivityAt >= IDLE_HANGUP_MS)
-    return { state: { ...state, ended: true }, outputs: [{ type: "hangup", reason: "idle" }] };
+    return {
+      state: line({ ...state, ended: true }, now, "call", "Call ended: nobody spoke"),
+      outputs: [{ type: "hangup", reason: "idle" }],
+    };
+  if (
+    state.idleWarnedAt === null &&
+    now - state.lastActivityAt >= IDLE_HANGUP_MS - HANGUP_WARNING_MS
+  )
+    return {
+      state: { ...state, idleWarnedAt: now },
+      outputs: [
+        {
+          type: "say",
+          text: "It's gone quiet. I'll hang up in thirty seconds unless you say something.",
+          delegationId: state.lastDelegationId,
+        },
+      ],
+    };
   return { state, outputs: [] };
 }

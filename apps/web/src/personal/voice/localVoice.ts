@@ -1,6 +1,7 @@
 import workletUrl from "~/speech/pcmWorklet.ts?worker&url";
 
 import { createUtteranceDetector } from "./utteranceDetector";
+import { useVoiceCallSettings } from "./voiceCallSettings";
 
 /**
  * The local engine's renderer half: finds William's utterances in 16 kHz microphone chunks, posts
@@ -49,6 +50,7 @@ export async function startLocalVoice(input: {
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   const detector = createUtteranceDetector({
+    endSilenceMs: useVoiceCallSettings.getState().endOfTurnMs,
     onSpeechStart: () => {
       input.onHeard();
       // Barge-in: William talking stops the voice and drops what it had queued.

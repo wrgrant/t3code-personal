@@ -791,14 +791,23 @@ option's number or label answers a question. Anything unclear is asked again, ne
     words, so the broker builds each request from the input transcript up to the delegation's
     offset, waiting up to 0.9 s for the last words (`callSession.ts`). Replayed events are
     deduplicated by `event_id`.
-  - Settings › Personal › Voice calls picks the engine per window (`voiceCallSettings.ts`); no
-    key is asked for unless the API-key engine is chosen.
+  - Settings › Personal › Voice calls picks the engine and the end-of-turn window per window
+    (`voiceCallSettings.ts`); no key is asked for unless the API-key engine is chosen.
   - Every command id derives from the call and delegation ids, so a replay never sends twice.
     `VoiceEngine` (`engine.ts`) is the seam: an engine that knows the words sets `text` on its
     delegation event and the broker skips the transcript step. Small talk ("thanks", "okay") is
     not sent to the thread.
+- **Phone-call manners** (`callSession.ts`): William's turn ends only after he has been quiet
+  for the end-of-turn window (Settings › Personal › Voice calls › Pause before sending, 1.5 s by
+  default, sent with the call start). Codex realtime v3 has no turn-detection setting, so the
+  broker waits out the window after the engine's "done" and joins words that follow into one
+  message; the local engine's detector uses the same window itself. Nothing is spoken while he is
+  talking. Only replies from his own runs (started by the call's `personal-voice:` messages, or
+  spoken into by him) are read out during his exchange; other agents' and workers' updates are
+  held and offered once his run finishes ("Two updates came in. Want them?"; yes reads, no drops).
 - **Cost guard:** one call at a time; three minutes with no speech either way and no agent at work
-  hangs up; 30 minutes is the ceiling. The call bar shows the running minutes. Each ended call's
+  hangs up, after a spoken warning 30 seconds before. Only the billed engine (OpenAI key) has a
+  30-minute ceiling, also warned. The call bar shows the running minutes. Each ended call's
   transcript and reason are kept in `<stateDir>/personal/voice-calls/<callId>.json`.
 - **The call bar:** the composer's phone button starts a call; while it runs, the button becomes
   the bar: who has the floor (Listening, Speaking, Agent working, Your answer when a request

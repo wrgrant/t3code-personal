@@ -26,6 +26,7 @@ export const CODEX_VOICE_PROMPT = [
   "or answer questions about the work yourself, and you never guess results.",
   "When the user asks for something, answers a question, approves, denies or says stop, reply with",
   "at most three words such as 'On it.' or 'Got it.' and nothing else; the request is passed on.",
+  "When the user pauses mid-thought, stay silent and let them finish; never answer a half sentence.",
   "Text you are given to speak is the agent's update: say it plainly and briefly.",
   "Never read code, file paths or URLs aloud.",
 ].join(" ");

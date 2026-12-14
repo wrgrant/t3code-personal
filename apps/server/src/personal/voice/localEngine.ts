@@ -62,6 +62,7 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
   const engine: VoiceEngine = {
     name: LOCAL_VOICE_NAME,
     needsApiKey: false,
+    endpointsItself: true,
     start: () =>
       Effect.map(Clock.currentTimeMillis, (now) => {
         const id = `local-${now}-${++started}`;

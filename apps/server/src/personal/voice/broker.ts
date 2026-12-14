@@ -17,11 +17,14 @@ import * as Stream from "effect/Stream";
 import {
   type CallOutput,
   type CallState,
+  DEFAULT_END_OF_TURN_MS,
   initialCallState,
+  MAX_CALL_MS,
   onEngineEvent,
   onThreadEvent,
   onTick,
   type TranscriptLine,
+  VOICE_COMMAND_PREFIX,
 } from "./callSession.ts";
 import { RELAY_INSTRUCTIONS, type VoiceEngine, type VoiceEngineEvent } from "./engine.ts";
 import type { RelayState, VoiceAction } from "./relay.ts";
@@ -91,7 +94,7 @@ export function commandFor(
   delegationId: string,
   action: Exclude<VoiceAction, { type: "clarify" | "ignore" }>,
 ): VoiceDispatch {
-  const commandId = CommandId.make(`personal-voice:${callId}:${delegationId}`);
+  const commandId = CommandId.make(`${VOICE_COMMAND_PREFIX}${callId}:${delegationId}`);
   const thread = ThreadId.make(threadId);
   switch (action.type) {
     case "message":
@@ -176,6 +179,7 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     threadId: string,
     sdpOffer: string,
     engineName: VoiceEngineName = DEFAULT_ENGINE,
+    endOfTurnMs: number = DEFAULT_END_OF_TURN_MS,
   ) {
     // One call at a time keeps the cost and the audio obvious.
     for (const call of calls.values())
@@ -203,6 +207,12 @@ export function makeVoiceBroker(deps: BrokerDeps) {
         yield* Clock.currentTimeMillis,
         relay,
         engine.finalTranscripts === true,
+        {
+          // The local engine already waited this long in the renderer before sending the words.
+          endOfTurnMs: engine.endpointsItself === true ? 0 : endOfTurnMs,
+          // Only a billed engine has a ceiling; the idle guard ends a forgotten call.
+          maxCallMs: engine.needsApiKey ? MAX_CALL_MS : null,
+        },
       ),
       endReason: null,
       fiber: null,

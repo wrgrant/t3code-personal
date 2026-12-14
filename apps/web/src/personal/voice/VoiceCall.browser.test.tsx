@@ -100,7 +100,7 @@ it("calls the thread, shows who has the floor, mutes and hangs up", async () => 
   await expect.element(screen.getByRole("button", { name: "Hang up" })).toBeVisible();
   expect(call.calls[0]).toEqual({
     route: "/api/personal/voice/call",
-    body: { threadId: "thread-voice", sdp: "v=0 offer", engine: "codex" },
+    body: { threadId: "thread-voice", sdp: "v=0 offer", engine: "codex", endOfTurnMs: 1_500 },
   });
   await expect.element(screen.getByText("Listening")).toBeVisible();
   expect(screen.getByRole("timer").element().textContent).toMatch(/^0:0\d$/);

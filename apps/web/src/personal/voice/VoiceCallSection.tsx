@@ -9,15 +9,22 @@ import {
   SelectValue,
 } from "~/components/ui/select";
 import {
+  DEFAULT_END_OF_TURN_MS,
+  END_OF_TURN_CHOICES_MS,
   type VoiceCallEngine,
   VOICE_CALL_ENGINES,
   useVoiceCallSettings,
 } from "./voiceCallSettings";
 
-/** Settings › Personal › Voice calls: which voice layer the composer's call button uses. */
+const seconds = (ms: number) => `${ms / 1000} s`;
+
+/** Settings › Personal › Voice calls: which voice layer the call button uses, and how patient it is. */
 export function VoiceCallSection() {
   const gt = useGT();
   const engine = useVoiceCallSettings((settings) => settings.engine);
+  const endOfTurnMs = useVoiceCallSettings(
+    (settings) => settings.endOfTurnMs ?? DEFAULT_END_OF_TURN_MS,
+  );
   const labels: Record<VoiceCallEngine, string> = {
     codex: gt`Codex subscription`,
     local: gt`On this computer`,
@@ -45,6 +52,37 @@ export function VoiceCallSection() {
               {VOICE_CALL_ENGINES.map((option) => (
                 <SelectItem hideIndicator key={option} value={option}>
                   {labels[option]}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        }
+      />
+      <SettingsRow
+        id="personal-voice-call-end-of-turn"
+        devicePreference
+        title={gt`Pause before sending`}
+        description={gt`How long you can pause mid-thought before the call sends what you said. Longer waits through a pause to think; shorter answers faster. Applies from the next call.`}
+        control={
+          <Select
+            value={String(endOfTurnMs)}
+            onValueChange={(next) => {
+              const ms = Number(next);
+              if ((END_OF_TURN_CHOICES_MS as ReadonlyArray<number>).includes(ms))
+                useVoiceCallSettings.setState({ endOfTurnMs: ms });
+            }}
+          >
+            <SelectTrigger
+              size="sm"
+              className="w-48 shrink-0"
+              aria-label={gt`Pause before sending`}
+            >
+              <SelectValue>{seconds(endOfTurnMs)}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              {END_OF_TURN_CHOICES_MS.map((option) => (
+                <SelectItem hideIndicator key={option} value={String(option)}>
+                  {seconds(option)}
                 </SelectItem>
               ))}
             </SelectPopup>

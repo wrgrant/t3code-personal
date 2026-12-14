@@ -188,7 +188,12 @@ interface StartedCall {
 function requestStart(threadRef: ScopedThreadRef, engine: VoiceCallEngine, sdp: string) {
   return transport.request(threadRef.environmentId, CALL_ROUTE, {
     method: "POST",
-    body: JSON.stringify({ threadId: threadRef.threadId, sdp, engine }),
+    body: JSON.stringify({
+      threadId: threadRef.threadId,
+      sdp,
+      engine,
+      endOfTurnMs: useVoiceCallSettings.getState().endOfTurnMs,
+    }),
     timeoutMs: 20_000,
   }) as Promise<StartedCall>;
 }
