@@ -148,8 +148,11 @@ describe("a Later answer", () => {
 
 describe("explicit approval on review and go cards", () => {
   const NOW = 0;
-  const kind = (needs: "input" | "review" | "go" | "do", text: string, options?: string[]) =>
-    Rules.answerOutcome(text, needs, NOW, options).kind;
+  const kind = (
+    needs: "input" | "review" | "go" | "do",
+    text: string,
+    intent?: "approve" | "decline" | "changes" | "later",
+  ) => Rules.answerOutcome(text, needs, NOW, intent).kind;
   const SHIPWRIGHT =
     "Use Shipwright in place of [Product] everywhere in the draft, then show me the result";
 
@@ -194,16 +197,81 @@ describe("explicit approval on review and go cards", () => {
     }
   });
 
-  it("treats a chosen approval option as approval and a revision option as feedback", () => {
-    const options = ["Approve and send", "Request changes", "Hold the pricing section"];
-    expect(kind("review", "Approve and send", options)).toBe("settled");
-    expect(kind("go", "Approve and send", options)).toBe("settled");
-    expect(kind("review", "Request changes", options)).toBe("feedback");
-    expect(kind("go", "Hold the pricing section", options)).toBe("feedback");
-    // An option the agent offered that names neither revision nor delay is a decision.
-    expect(kind("go", "Version B", ["Version A", "Version B"])).toBe("settled");
-    // Free text that is not one of the options is classified as typed text.
-    expect(kind("go", "Version C", ["Version A", "Version B"])).toBe("feedback");
+  it("decides a clicked option by its declared intent, whatever its label says", () => {
+    expect(kind("review", "Tweak the copy", "approve")).toBe("settled");
+    expect(kind("go", "Ship both", "approve")).toBe("settled");
+    expect(kind("go", "Look alone without the shortcut", "approve")).toBe("settled");
+    expect(kind("review", "Keep current", "decline")).toBe("settled");
+    expect(kind("review", "Approve", "changes")).toBe("feedback");
+    expect(Rules.answerOutcome("Not this week", "go", NOW, "later")).toEqual({
+      kind: "later",
+      revisitAt: Rules.laterRevisitAt(NOW),
+    });
+    // Intents are read on review and go cards only.
+    expect(kind("input", "Tweak the copy", "changes")).toBe("settled");
+    expect(kind("do", "fine", "approve")).toBe("unfinished");
+  });
+
+  it("never lets a label alone approve: legacy clicks and typed words are read as words", () => {
+    for (const text of [
+      "Tweak the copy",
+      "Version B",
+      "Look alone without the shortcut",
+      "Approve but tweak the copy",
+      "OK",
+      "Request changes",
+    ]) {
+      for (const needs of ["review", "go"] as const)
+        expect(kind(needs, text), text).toBe("feedback");
+    }
+    for (const text of [
+      "Approve",
+      "Ship",
+      "Ship it",
+      "Ship both",
+      "Approve all",
+      "Approve and send",
+    ]) {
+      expect(Rules.isApprovalAnswer(text), text).toBe(true);
+      expect(kind("go", text), text).toBe("settled");
+    }
+    for (const text of ["Keep current", "Keep it as is", "keep the current version"]) {
+      expect(Rules.isDeclineAnswer(text), text).toBe(true);
+      expect(kind("review", text), text).toBe("settled");
+    }
+  });
+
+  it("reads a click's intent only from the option at its index, under the same label", () => {
+    const options = [
+      { label: "Ship both", intent: "approve" as const },
+      { label: "Look alone without the shortcut", intent: "approve" as const },
+      { label: "Tweak the copy", intent: "changes" as const },
+      { label: "Legacy" },
+    ];
+    expect(Rules.clickedIntent("Look alone without the shortcut", "1", options)).toBe("approve");
+    expect(Rules.clickedIntent("Tweak the copy", "2", options)).toBe("changes");
+    // Typed words carry no index, even when they match a label.
+    expect(Rules.clickedIntent("Ship both", undefined, options)).toBeUndefined();
+    // An index whose option has another label now (the card was amended), or none, or no intent.
+    expect(Rules.clickedIntent("Ship both", "1", options)).toBeUndefined();
+    expect(Rules.clickedIntent("Ship both", "9", options)).toBeUndefined();
+    expect(Rules.clickedIntent("Ship both", 0, options)).toBeUndefined();
+    expect(Rules.clickedIntent("Ship both", "-1", options)).toBeUndefined();
+    expect(Rules.clickedIntent("Legacy", "3", options)).toBeUndefined();
+    expect(Rules.clickedIntent("Ship both", "0", [])).toBeUndefined();
+  });
+
+  it("asks for an intent on every option of a new review or go card", () => {
+    const text = { text: "draft" };
+    expect(Rules.checkAsk("go", undefined, [{ label: "Ship", intent: "approve" }])).toBeUndefined();
+    expect(Rules.checkAsk("go", undefined, [{ label: "Ship" }, { label: "Hold" }])).toBe(
+      'On a go card every option needs `intent` (approve, decline, changes or later), because a label alone never approves. Missing on: "Ship", "Hold".',
+    );
+    expect(Rules.checkAsk("review", text, [{ label: "Tweak the copy" }])).toContain("intent");
+    // A card with no options, and input and do cards, need none.
+    expect(Rules.checkAsk("review", text, [])).toBeUndefined();
+    expect(Rules.checkAsk("input", undefined, [{ label: "Matte" }])).toBeUndefined();
+    expect(Rules.checkAsk("do", text, [{ label: "Mark done" }])).toBeUndefined();
   });
 
   it("keeps declines, cancellations, Later and questions as they were", () => {

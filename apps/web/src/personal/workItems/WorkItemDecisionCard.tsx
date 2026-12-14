@@ -26,6 +26,7 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { useCardAttachment } from "./CardAttachment";
 import {
+  decisionAnswers,
   decisionItemId,
   draftForCard,
   isDecisionCard,
@@ -164,13 +165,12 @@ function DecisionCard({
       initialDraft={start.text}
       carried={start.carried}
       onDraftChange={(text) => unsentAnswers.set(answerKey, requestId, text)}
-      onSend={async (text) => {
+      onSend={async (text, choice) => {
         unsentAnswers.set(answerKey, requestId, text, true);
+        const answers = decisionAnswers(question.id, text, choice);
+        if (answers === null) return undefined;
         const failure = failureOf(
-          await respond({
-            environmentId,
-            input: { threadId, requestId, answers: { [question.id]: text } },
-          }),
+          await respond({ environmentId, input: { threadId, requestId, answers } }),
           m(msg("Failed to submit user input.")),
         );
         if (failure === undefined) {
@@ -269,7 +269,8 @@ export function DecisionCardView({
   actions?: ReactNode;
   options: ReadonlyArray<DecisionOption>;
   canOperate: boolean;
-  onSend: (text: string) => Promise<string | undefined>;
+  /** `choice`: the clicked option's index; absent for typed words, even when they match a label. */
+  onSend: (text: string, choice?: number) => Promise<string | undefined>;
   onDismiss: () => Promise<string | undefined>;
   /** Words already written for this item: this card's own, or an earlier card's (`carried`). */
   initialDraft?: string;
@@ -298,11 +299,11 @@ export function DecisionCardView({
     setResponding(false);
   }
 
-  function answer(value: string) {
+  function answer(value: string, choice?: number) {
     const text = value.trim();
     if (disabled || !text) return;
-    setChosen(text);
-    void run(() => onSend(text));
+    setChosen(choice === undefined ? undefined : text);
+    void run(() => onSend(text, choice));
   }
 
   function dismissCard() {
@@ -337,14 +338,14 @@ export function DecisionCardView({
           {body}
           {options.length > 0 && (
             <div className="flex flex-wrap gap-2">
-              {options.map((option) => (
+              {options.map((option, index) => (
                 <div key={option.label} className="flex min-w-36 flex-1 flex-col gap-1">
                   <Button
                     size="sm-multiline"
                     variant={chosen === option.label ? "default" : "outline"}
                     aria-pressed={chosen === option.label}
                     disabled={disabled}
-                    onClick={() => answer(option.label)}
+                    onClick={() => answer(option.label, index)}
                   >
                     {option.label}
                   </Button>

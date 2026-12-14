@@ -16,4 +16,12 @@ describe("phone decision card", () => {
     expect(decisionAnswer("decision", "  Ship it ")).toEqual({ decision: "Ship it" });
     expect(decisionAnswer("decision", "   ")).toBeNull();
   });
+
+  it("marks a tapped option by its index, and typed words by nothing, even a label's", () => {
+    expect(decisionAnswer("decision", "Ship both", 0)).toEqual({
+      decision: "Ship both",
+      choice: "0",
+    });
+    expect(decisionAnswer("decision", "Ship both")).toEqual({ decision: "Ship both" });
+  });
 });

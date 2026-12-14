@@ -5,7 +5,7 @@
 import { NonNegativeInt, TrimmedNonEmptyString } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
-import { WORK_ITEM_NEEDS } from "./needs.ts";
+import { OPTION_INTENTS, WORK_ITEM_NEEDS } from "./needs.ts";
 
 export const WorkItemDecisionRef = Schema.Struct({
   itemId: TrimmedNonEmptyString,
@@ -105,6 +105,11 @@ export type CardAttachment = typeof CardAttachment.Type;
 /** Absent only on a card opened before cards said what they need. */
 const NeedsLiteral = Schema.Literals(WORK_ITEM_NEEDS);
 
+const OptionIntent = Schema.Literals(OPTION_INTENTS).annotate({
+  description:
+    "What clicking this option means on a review or go card, required there: `approve` closes the item on this option's scope, `decline` closes it unchanged (such as Keep current), `changes` is feedback that keeps it waiting, `later` puts the ask off. A label alone never approves. Ignored on input and do cards.",
+});
+
 export const WorkItemDecisionInput = Schema.Struct({
   item: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
   needs: Schema.optional(NeedsLiteral),
@@ -116,6 +121,7 @@ export const WorkItemDecisionInput = Schema.Struct({
       Schema.Struct({
         label: TrimmedNonEmptyString.check(Schema.isMaxLength(DECISION_LIMITS.label)),
         description: TrimmedNonEmptyString.check(Schema.isMaxLength(DECISION_LIMITS.description)),
+        intent: Schema.optional(OptionIntent),
       }),
     ).check(Schema.isMaxLength(DECISION_LIMITS.options)),
   ),
@@ -138,7 +144,11 @@ export const WorkItemDecisionToolInput = Schema.Struct({
   recommendation: TrimmedNonEmptyString,
   options: Schema.optional(
     Schema.Array(
-      Schema.Struct({ label: TrimmedNonEmptyString, description: TrimmedNonEmptyString }),
+      Schema.Struct({
+        label: TrimmedNonEmptyString,
+        description: TrimmedNonEmptyString,
+        intent: Schema.optional(OptionIntent),
+      }),
     ),
   ),
   expiresAt: Schema.optional(
@@ -195,7 +205,11 @@ export const fitDecisionInput = (
               label === option.label
                 ? option.description
                 : `${option.label}: ${option.description}`;
-            return { label, description: fitText(description, DECISION_LIMITS.description) };
+            return {
+              label,
+              description: fitText(description, DECISION_LIMITS.description),
+              ...(option.intent === undefined ? {} : { intent: option.intent }),
+            };
           }),
         }),
   };

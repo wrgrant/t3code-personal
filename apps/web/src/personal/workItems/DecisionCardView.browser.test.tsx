@@ -16,7 +16,7 @@ const options = [
 
 it("keeps a failed answer on the card with the reason and a Retry", async () => {
   const onSend = vi
-    .fn<(text: string) => Promise<string | undefined>>()
+    .fn<(text: string, choice?: number) => Promise<string | undefined>>()
     .mockResolvedValueOnce("Work item wi_1 is no longer in this thread.")
     .mockResolvedValueOnce(undefined);
   await using screen = await render(
@@ -49,13 +49,41 @@ it("keeps a failed answer on the card with the reason and a Retry", async () => 
     .toHaveValue("Half and half");
 
   await userEvent.click(alert.getByRole("button", { name: "Retry" }));
-  expect(onSend.mock.calls).toEqual([["Matte"], ["Matte"]]);
+  // A click sends the option's index, so the server reads its intent.
+  expect(onSend.mock.calls).toEqual([
+    ["Matte", 0],
+    ["Matte", 0],
+  ]);
   await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+});
+
+it("sends a typed answer without an option, even when it matches a label", async () => {
+  const onSend = vi.fn<(text: string, choice?: number) => Promise<string | undefined>>(() =>
+    Promise.resolve(undefined),
+  );
+  await using screen = await render(
+    <DecisionCardView
+      header="Panel finish"
+      body={<p>Which finish?</p>}
+      options={options}
+      canOperate
+      onSend={onSend}
+      onDismiss={() => Promise.resolve(undefined)}
+    />,
+    { router: false },
+  );
+  await userEvent.type(screen.getByRole("textbox", { name: "Your answer" }), "Satin");
+  await userEvent.click(screen.getByRole("button", { name: "Send" }));
+  expect(onSend.mock.calls).toEqual([["Satin", undefined]]);
+  // Typing a label doesn't press its button: it was not a click.
+  await expect
+    .element(screen.getByRole("button", { name: "Satin" }))
+    .toHaveAttribute("aria-pressed", "false");
 });
 
 it("starts a revised item's card from the words written on the earlier card, and says so", async () => {
   const words = "Two fixes on v1: swap the headline, cut pricing. Does the CTA still work?";
-  const onSend = vi.fn<(text: string) => Promise<string | undefined>>(() =>
+  const onSend = vi.fn<(text: string, choice?: number) => Promise<string | undefined>>(() =>
     Promise.resolve(undefined),
   );
   const onDraftChange = vi.fn<(text: string) => void>();
@@ -82,7 +110,7 @@ it("starts a revised item's card from the words written on the earlier card, and
   await expect.element(screen.getByText(/Kept your unsent answer/u)).not.toBeInTheDocument();
   expect(onDraftChange).toHaveBeenLastCalledWith(`${words} (v2 too)`);
   await userEvent.click(screen.getByRole("button", { name: "Send" }));
-  expect(onSend.mock.calls).toEqual([[`${words} (v2 too)`]]);
+  expect(onSend.mock.calls).toEqual([[`${words} (v2 too)`, undefined]]);
 });
 
 it("shows words whose card closed before they were sent, until William dismisses them", async () => {
@@ -119,7 +147,7 @@ it("shows a thrown failure too, never nothing", async () => {
 
 it("says a late answer's card was withdrawn, with nothing to retry", async () => {
   const onSend = vi
-    .fn<(text: string) => Promise<string | undefined>>()
+    .fn<(text: string, choice?: number) => Promise<string | undefined>>()
     .mockResolvedValue("This card was withdrawn: settled in chat");
   await using screen = await render(
     <DecisionCardView
@@ -138,7 +166,7 @@ it("says a late answer's card was withdrawn, with nothing to retry", async () =>
     .toBeVisible();
   await expect.element(page.getByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   await expect.element(screen.getByRole("button", { name: "Satin" })).toBeDisabled();
-  expect(onSend.mock.calls).toEqual([["Matte"]]);
+  expect(onSend.mock.calls).toEqual([["Matte", 0]]);
 });
 
 const longText = Array.from(

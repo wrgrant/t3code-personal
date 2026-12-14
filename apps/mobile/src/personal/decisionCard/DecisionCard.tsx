@@ -74,10 +74,10 @@ function DecisionCardBody({
     setResponding(false);
   }
 
-  function answer(text: string) {
-    const answers = decisionAnswer(question!.id, text);
+  function answer(text: string, choice?: number) {
+    const answers = decisionAnswer(question!.id, text, choice);
     if (disabled || answers === null) return;
-    setChosen(text.trim());
+    setChosen(choice === undefined ? undefined : text.trim());
     void run(() => respond({ environmentId, input: { threadId, requestId, answers } }));
   }
 
@@ -132,13 +132,13 @@ function DecisionCardBody({
             textStyle={markdownStyles.nativeTextStyle}
             preserveSoftBreaks
           />
-          {question.options.map((option) => (
+          {question.options.map((option, index) => (
             <Pressable
               key={option.label}
               accessibilityRole="button"
               accessibilityState={{ selected: chosen === option.label, disabled }}
               disabled={disabled}
-              onPress={() => answer(option.label)}
+              onPress={() => answer(option.label, index)}
               className={cn(
                 "min-h-11 rounded-2xl border px-3.5 py-2.5",
                 chosen === option.label ? "border-primary bg-primary/10" : "border-border bg-input",

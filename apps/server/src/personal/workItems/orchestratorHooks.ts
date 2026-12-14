@@ -39,6 +39,7 @@ import {
   isWakeMessageId,
   parseDecisionRequestId,
 } from "./schemas.ts";
+import { DECISION_CHOICE_KEY } from "@t3tools/shared/personal/decisionCards";
 import { attachmentFallback } from "./cardAttachments.ts";
 import * as Rules from "./rules.ts";
 import * as WorkItems from "./WorkItems.ts";
@@ -286,6 +287,9 @@ const openCard = Effect.fn("WorkItems.openCard")(function* <E>(
     question: input.question,
     expiresAt: expiresAt.value ?? undefined,
     attachment: input.attachment,
+    options: input.options?.map(({ label, intent }) =>
+      intent === undefined ? { label } : { label, intent },
+    ),
   });
   // An open card amended in place keeps its request as it is, so nothing notifies again.
   const amending = existing.request?.status === "pending";
@@ -356,7 +360,8 @@ const openCard = Effect.fn("WorkItems.openCard")(function* <E>(
           id: "decision",
           header: item.title,
           question: `${input.question}\n\n${input.recommendation}${attachmentFallback(input.attachment)}`,
-          options: input.options ?? [],
+          // The thread shows labels and descriptions; intents stay in the card record.
+          options: (input.options ?? []).map(({ label, description }) => ({ label, description })),
           allowCustomAnswer: true,
           required: true,
         },
@@ -388,11 +393,6 @@ export const respond = Effect.fn("WorkItems.respond")(function* (command: Runtim
 export const cancelledBySettle = (request: { readonly id: string }) =>
   !isDecisionRequestId(request.id);
 
-type CardQuestion = {
-  readonly id: string;
-  readonly options: ReadonlyArray<{ readonly label: string }>;
-};
-
 /**
  * A decision answer goes back as a queued follow-up, with the replay-safe close of its revision; an
  * answer to a changed item goes back flagged and leaves it open. A chat answer's `chatSource` goes
@@ -402,7 +402,6 @@ export const answer = Effect.fn("WorkItems.answer")(function* (
   command: RuntimeRequestRespond,
   answers: Readonly<Record<string, unknown>> | undefined,
   effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
-  card?: object | undefined,
 ) {
   const decision = parseDecisionRequestId(command.requestId);
   if (decision === undefined) return undefined;
@@ -430,15 +429,11 @@ export const answer = Effect.fn("WorkItems.answer")(function* (
     return { ...followUp, text: `${changedItemNote(item)}\n\n${text}` };
   }
   // Later, a question back, an unfinished do step, or feedback on a review or go card keeps the
-  // item waiting (`Rules.answerOutcome`); a click on one of the card's options is an explicit choice.
-  const questions =
-    card !== undefined && "questions" in card && Array.isArray(card.questions)
-      ? (card.questions as ReadonlyArray<CardQuestion>)
-      : [];
-  const options = questions.flatMap((question) =>
-    question.id === "decision" ? question.options.map((option) => option.label) : [],
-  );
-  const outcome = yield* WorkItems.answerOutcome(answer, item.needs, options);
+  // item waiting (`Rules.answerOutcome`). A click names its option's index, whose declared intent
+  // decides; typed words, even a label's, are read as words.
+  const card = yield* WorkItems.decisionCard(command.requestId);
+  const intent = Rules.clickedIntent(answer, answers?.[DECISION_CHOICE_KEY], card?.options ?? []);
+  const outcome = yield* WorkItems.answerOutcome(answer, item.needs, intent);
   const held = Rules.heldAnswerNote(item.ref, outcome);
   if (held !== undefined) {
     yield* WorkItems.holdAsk(command.threadId, item.id, answer, outcome);

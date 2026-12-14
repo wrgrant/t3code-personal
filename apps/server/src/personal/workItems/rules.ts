@@ -1,6 +1,8 @@
 // oxlint-disable effecttsgo/global-date -- plain functions shared with the bare-node CLI.
 import type { WorkItemDecisionRef, WorkItemWakeReason } from "./schemas.ts";
+import type { OptionIntent } from "./needs.ts";
 import {
+  type CardOption,
   type DecisionCard,
   isOpenStatus,
   WAITING,
@@ -91,12 +93,19 @@ interface AskAttachment {
 
 /**
  * A `review` card shows what William looks at, and a `do` card what he needs to do it, so both
- * carry an attachment. `input` and `go` may be text alone. The first thing wrong, or undefined.
+ * carry an attachment. `input` and `go` may be text alone. Every option on a `review` or `go` card
+ * says what clicking it means (`intent`), since a label alone never approves. The first thing
+ * wrong, or undefined.
  */
 export const checkAsk = (
   needs: WorkItemNeeds | undefined,
   attachment: AskAttachment | undefined,
+  options: ReadonlyArray<{ readonly label: string; readonly intent?: unknown }> = [],
 ): string | undefined => {
+  const missing = options.filter((option) => option.intent === undefined);
+  if ((needs === "review" || needs === "go") && missing.length > 0) {
+    return `On a ${needs} card every option needs \`intent\` (approve, decline, changes or later), because a label alone never approves. Missing on: ${missing.map((option) => `"${option.label}"`).join(", ")}.`;
+  }
   if (needs !== "review" && needs !== "do") return undefined;
   const attached =
     attachment !== undefined &&
@@ -295,20 +304,27 @@ const bareAnswer = (text: string) =>
     .replace(/\s+/gu, " ")
     .toLowerCase();
 
-const AFFIRMATIVE =
-  "(?:yes|yep|yeah|yup|approve|approved|ship(?: it)?|go(?: ahead| for it)?|done|lgtm|merge(?: it)?|send(?: it)?|publish(?: it)?|post(?: it)?|accept(?:ed)?|confirmed?)";
+/** A verb's object in an approval: "Ship it", "Ship both", "Approve all", "Merge them". */
+const WHAT = "(?: it| this| both| all| them| both of them| all of them)?";
+
+const AFFIRMATIVE = `(?:yes|yep|yeah|yup|approve${WHAT}|approved|ship${WHAT}|go(?: ahead| for it)?|done|lgtm|merge${WHAT}|send${WHAT}|publish${WHAT}|post${WHAT}|accept(?:ed)?|confirmed?)`;
 
 /**
- * A clear, standalone yes on a `review` or `go` card: Yes, Approve(d), Ship (it), Go (ahead), Done,
- * LGTM, Merge, Send, Publish, or a few of them together ("Yes, ship it"). Any other word with them
- * ("yes but fix X", "LGTM once Y") makes it feedback.
+ * A clear, standalone yes on a `review` or `go` card: Yes, Approve(d), Ship (it, both, all), Go
+ * (ahead), Done, LGTM, Merge, Send, Publish, or a few of them together ("Yes, ship it", "Approve
+ * and send"). Any other word with them ("yes but fix X", "LGTM once Y") makes it feedback.
  */
 export const isApprovalAnswer = (text: string) =>
-  new RegExp(`^${AFFIRMATIVE}(?:[\\s,.!;:-]+${AFFIRMATIVE})*$`, "u").test(bareAnswer(text));
+  new RegExp(`^${AFFIRMATIVE}(?:[\\s,.!;:-]+(?:and )?${AFFIRMATIVE})*$`, "u").test(
+    bareAnswer(text),
+  );
 
-/** A standalone no: "No", "Nope", "Reject(ed)", "Decline(d)", "Don't ship", "No go". */
+/**
+ * A standalone no: "No", "Nope", "Reject(ed)", "Decline(d)", "Don't ship", "No go", or keeping
+ * what is there ("Keep current", "Keep it as is").
+ */
 export const isDeclineAnswer = (text: string) =>
-  /^(?:no|nope|nah|reject(?:ed)?|decline(?:d)?|denied|deny|no go|do not ship|don'?t ship|don'?t|do not|kill it)$/u.test(
+  /^(?:no|nope|nah|reject(?:ed)?|decline(?:d)?|denied|deny|no go|do not ship|don'?t ship|don'?t|do not|kill it|keep (?:it |the )?(?:current|as is)(?: one| version)?|leave it as is)$/u.test(
     bareAnswer(text),
   );
 
@@ -319,19 +335,20 @@ const isStandaloneCancel = (text: string) =>
     text.trim(),
   );
 
-/** An option label that asks for changes or holds the ask rather than approving it. */
-const isRevisionOption = (label: string) =>
-  /\b(?:revise|revision|change|changes|edit|edits|fix|rework|redo|feedback|hold|not yet|wait)\b/iu.test(
-    label,
-  );
-
 /**
- * On a `review` or `go` card, whether the answer approves the current scope: a clear standalone yes,
- * or one of the card's own options that names no revision or delay.
+ * The intent of the option William clicked, or undefined for typed words. `choice` is the index a
+ * card sends beside the answer on a click (`DECISION_CHOICE_KEY`, a string); it counts only when the stored
+ * option there has the answer's label, so a click from a card amended since resolves to nothing.
+ * A typed answer carries no index, so typing a label never borrows that option's intent.
  */
-const approves = (answer: string, options: ReadonlyArray<string>) => {
-  const chosen = options.find((label) => label.trim() === answer.trim());
-  return chosen === undefined ? isApprovalAnswer(answer) : !isRevisionOption(chosen);
+export const clickedIntent = (
+  answer: string,
+  choice: unknown,
+  options: ReadonlyArray<CardOption>,
+): OptionIntent | undefined => {
+  if (typeof choice !== "string" || !/^\d+$/u.test(choice)) return undefined;
+  const option = options[Number(choice)];
+  return option !== undefined && option.label.trim() === answer.trim() ? option.intent : undefined;
 };
 
 /** The default revisit for a put-off ask: 9:00 the next morning, the server's local time. */
@@ -438,15 +455,28 @@ export type AnswerOutcome =
   | { readonly kind: "settled" };
 
 /**
- * What an answer to a card on an item that needs `needs` does to the item. `options` are the
- * card's option labels, so a click on one counts as an explicit choice.
+ * What an answer to a card on an item that needs `needs` does to the item. `intent` is the clicked
+ * option's declared intent (`clickedIntent`), read on `review` and `go` cards only. Without one (a
+ * typed answer, a card raised before intents, an option with none) the answer is read as words, so
+ * a label alone never approves: only a clear standalone yes (`isApprovalAnswer`) does.
  */
 export const answerOutcome = (
   answer: string,
   needs: WorkItemNeeds | null | undefined,
   now: number,
-  options: ReadonlyArray<string> = [],
+  intent?: OptionIntent | undefined,
 ): AnswerOutcome => {
+  if (intent !== undefined && (needs === "review" || needs === "go")) {
+    switch (intent) {
+      case "approve":
+      case "decline":
+        return { kind: "settled" };
+      case "changes":
+        return { kind: "feedback" };
+      case "later":
+        return { kind: "later", revisitAt: revisitAtFrom(answer, now) ?? laterRevisitAt(now) };
+    }
+  }
   if (isLaterAnswer(answer)) {
     return { kind: "later", revisitAt: revisitAtFrom(answer, now) ?? laterRevisitAt(now) };
   }
@@ -456,7 +486,7 @@ export const answerOutcome = (
   }
   if (
     (needs === "review" || needs === "go") &&
-    !approves(answer, options) &&
+    !isApprovalAnswer(answer) &&
     !isDeclineAnswer(answer) &&
     !isStandaloneCancel(answer)
   ) {

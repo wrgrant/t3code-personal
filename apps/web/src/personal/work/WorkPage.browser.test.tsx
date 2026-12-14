@@ -277,7 +277,11 @@ describe("Work page", () => {
     await cardRegion.getByRole("button", { name: "Done" }).click();
     expect(mocks.respond).toHaveBeenCalledWith({
       environmentId,
-      input: { threadId: "thread-a", requestId: DNS_REQUEST, answers: { decision: "Done" } },
+      input: {
+        threadId: "thread-a",
+        requestId: DNS_REQUEST,
+        answers: { decision: "Done", choice: "0" },
+      },
     });
     // The pile moves on: the next ask opens, with the answer just given noted above it.
     const detail = page.getByTestId("work-detail");
@@ -295,7 +299,11 @@ describe("Work page", () => {
     await detail.getByRole("button", { name: "Not yet" }).click();
     expect(mocks.respond).toHaveBeenCalledWith({
       environmentId,
-      input: { threadId: "thread-a", requestId: DNS_REQUEST, answers: { decision: "Not yet" } },
+      input: {
+        threadId: "thread-a",
+        requestId: DNS_REQUEST,
+        answers: { decision: "Not yet", choice: "1" },
+      },
     });
 
     // The next ask opens. Looking at what its card links answers nothing.

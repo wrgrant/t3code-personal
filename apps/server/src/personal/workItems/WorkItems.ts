@@ -29,6 +29,7 @@ import {
   type WorkerState,
 } from "./eventRules.ts";
 import { formatTurnBlock, formatWakeDigest, formatWakeLine } from "./format.ts";
+import type { OptionIntent } from "./needs.ts";
 import * as NextWake from "./nextWake.ts";
 import * as ItemMatch from "./itemMatch.ts";
 import * as Rules from "./rules.ts";
@@ -499,9 +500,9 @@ export const findDecisionItem = Effect.fn("WorkItems.findDecisionItem")(function
 export const answerOutcome = Effect.fn("WorkItems.answerOutcome")(function* (
   answer: string,
   needs: WorkItemNeeds | null,
-  options: ReadonlyArray<string> = [],
+  intent?: OptionIntent | undefined,
 ) {
-  return Rules.answerOutcome(answer, needs, yield* Clock.currentTimeMillis, options);
+  return Rules.answerOutcome(answer, needs, yield* Clock.currentTimeMillis, intent);
 });
 
 /** An answer that keeps the item waiting: recorded on it, with its revisit (`Rules.holdAsk`). */

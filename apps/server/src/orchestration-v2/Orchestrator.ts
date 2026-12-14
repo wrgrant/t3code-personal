@@ -13293,9 +13293,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         >["dispatchMode"] = {
           type: "queue_after_active",
         };
-        const fork = yield* mapDispatchError(command)(
-          Personal.answer(command, answers, effects, approvalTurnItem),
-        );
+        const fork = yield* mapDispatchError(command)(Personal.answer(command, answers, effects));
         const {
           run: activeRun,
           providerThread: activeProviderThread,
