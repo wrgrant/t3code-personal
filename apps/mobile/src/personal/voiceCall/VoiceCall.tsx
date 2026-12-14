@@ -101,7 +101,7 @@ function chooseEngine(
   );
 }
 
-/** The composer's call button: starts a call on this thread, or hangs up the one on it. */
+/** The composer's call button: starts a call on this thread (the bar hangs up). */
 export function VoiceCallButton(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -118,37 +118,31 @@ export function VoiceCallButton(props: {
   const onThisThread =
     (phase === "connecting" || phase === "live") &&
     sameThread(callThread, props.environmentId, props.threadId);
-  const busy = (phase === "connecting" || phase === "live") && !onThisThread;
+  // On this thread's call the bar above the composer holds hang-up; one control is enough.
+  if (onThisThread) return null;
+  const busy = phase === "connecting" || phase === "live";
   const iconSize = props.size === "large" ? 24 : 20;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={
-        onThisThread ? gt`Hang up` : busy ? gt`On a call in another thread` : gt`Call this thread`
-      }
-      accessibilityHint={onThisThread ? undefined : gt`Long-press to choose the voice`}
+      accessibilityLabel={busy ? gt`On a call in another thread` : gt`Call this thread`}
+      accessibilityHint={gt`Long-press to choose the voice`}
       disabled={busy}
       className="size-[44px] shrink-0 items-center justify-center active:opacity-70"
       style={{ opacity: busy ? 0.4 : 1 }}
       onPress={() =>
-        onThisThread
-          ? void hangUp()
-          : void startCall(
-              { environmentId: props.environmentId, threadId: props.threadId },
-              props.title,
-            )
+        void startCall(
+          { environmentId: props.environmentId, threadId: props.threadId },
+          props.title,
+        )
       }
       onLongPress={() => chooseEngine(labels, { title: gt`Voice`, cancel: gt`Cancel` }, engine)}
       testID="voice-call-button"
     >
       <SymbolView
-        name={
-          onThisThread
-            ? { ios: "phone.down.fill", android: "close" }
-            : { ios: "phone", android: "smartphone" }
-        }
+        name={{ ios: "phone", android: "smartphone" }}
         size={iconSize}
-        tintColorClassName={onThisThread ? "accent-danger" : "accent-icon"}
+        tintColorClassName="accent-icon"
         type="monochrome"
       />
     </Pressable>
@@ -255,7 +249,7 @@ export function VoiceCallBar(props: {
         <SymbolView
           name={state.muted ? { ios: "mic.slash.fill", android: "remove" } : "mic"}
           size={18}
-          tintColorClassName={state.muted ? "accent-warning" : "accent-icon"}
+          tintColorClassName="accent-icon"
           type="monochrome"
         />
       </Pressable>
