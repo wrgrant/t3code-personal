@@ -14,3 +14,28 @@ export function quietRunStatus<T extends { readonly icon: string; readonly class
     ? { ...status, className: "text-secondary-label" }
     : status;
 }
+
+interface InputThread {
+  readonly hasPendingUserInput?: boolean | undefined;
+  readonly pendingSubagentRequest?: string | null | undefined;
+}
+
+/**
+ * A row's resolved status with its top badge drawn quietly, and whether the row waits on William:
+ * a pending question, a subagent's question, or an input status.
+ */
+export function quietRowStatus<
+  R extends {
+    readonly status: string;
+    readonly topStatus: { readonly icon: string; readonly className: string } | null;
+  },
+>(resolved: R, thread: InputThread): R & { readonly needsInput: boolean } {
+  return {
+    ...resolved,
+    topStatus: quietRunStatus(resolved.topStatus),
+    needsInput:
+      thread.hasPendingUserInput === true ||
+      thread.pendingSubagentRequest === "user_input" ||
+      resolved.status === "input",
+  };
+}
