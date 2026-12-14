@@ -20,16 +20,16 @@ import { WatchMark, WatchPressureWash } from "~/personal/watch/WatchMark";
 import { useIsWatched } from "~/personal/watch/watchStore";
 import { formatRelativeTime } from "~/timestampFormat";
 
-/** `delegated`: only work it handed off (a subagent or delegated task) is running, drawn as a ring. */
-export function ThreadWorkingDot(props: { delegated?: boolean }) {
+/**
+ * The one Working dot: the thread or any of its subagents is running. Which one shows only in the
+ * label ("Working" or "Subagents working"), not in the dot.
+ */
+export function ThreadWorkingDot() {
   return (
     <span
       aria-hidden
-      data-working-dot={props.delegated ? "delegated" : "own"}
-      className={cn(
-        "inline-block size-1.5 rounded-full motion-safe:animate-status-pulse",
-        props.delegated ? "border border-info" : "bg-info",
-      )}
+      data-working-dot
+      className="inline-block size-1.5 rounded-full bg-info motion-safe:animate-status-pulse"
     />
   );
 }
@@ -59,7 +59,7 @@ export function QuietRowTrailing(props: {
   status: { label: string; icon: ReactNode } | null;
   jumpHint: ReactNode;
   workingLabel: string | null;
-  /** The working state comes only from a subagent or delegated task, not the thread's own turn. */
+  /** Only its subagents or delegated tasks are running, not the thread's own turn: the label says so. */
   workingDelegated?: boolean;
   unread: boolean;
   action: {
@@ -85,7 +85,7 @@ export function QuietRowTrailing(props: {
   const working = props.workingLabel !== null;
   const workingLabel =
     working && props.workingDelegated
-      ? gt({ context: "thread status" })`Subagent working`
+      ? gt({ context: "thread status" })`Subagents working`
       : props.workingLabel;
   const settlesWhenDone = useSettleWhenDoneStore((state) => props.threadKey in state.armed);
   const watched = useIsWatched(props.threadKey);
@@ -161,7 +161,7 @@ export function QuietRowTrailing(props: {
                   hideOnHover,
                 )}
               >
-                {working ? <ThreadWorkingDot delegated={props.workingDelegated === true} /> : null}
+                {working ? <ThreadWorkingDot /> : null}
               </span>
             ) : null}
             {action ? (

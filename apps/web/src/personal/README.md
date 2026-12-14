@@ -84,16 +84,17 @@ The quiet sidebar: plainer rows, a working dot, Pinned and Active shelves drawn 
   copying it.
 - **Hidden work shows on its row:** a row, and an Agents shelf row, shows working while a
   delegated task, subagent, side chat or workflow step under it (at any depth) has a running turn.
-  When only that hidden work runs, the dot is a ring and reads "Subagent working". A thread that
+  It is the same solid Working dot as the thread's own turn; only its label differs, "Working" or
+  "Subagents working" when only that hidden work runs. A thread that
   ended its own turn to wait on its `delegate_task` workers is parked at idle (its pending
   `subagent` tasks hold it), which upstream calls "waiting" and the quiet sidebar draws as nothing;
   `remoteWorking` stays off for it because its own runtime is idle (`ownState`). `rowStatus.ts`
-  shows it as working with the ring.
+  shows it as working.
 - **Row status corrections:** rows (`usePersonalRowStatus` in `SidebarThreadRow.tsx`), collapsed
   group headings (`personalThreadStatus` in `SidebarThreadGroup.tsx`, which picks a group's most
   urgent member), Agents shelf rows and Cmd+K (the glyph in `ThreadStatusIndicators.tsx`, the
   attention filter in `CommandPaletteThreadItems.tsx`) all take their status through
-  `personal/sidebar/rowStatus.ts`: the workers' ring above, and an open decision card as upstream's
+  `personal/sidebar/rowStatus.ts`: the running workers above, and an open decision card as upstream's
   input status and icon (an approval still ranks first). `rowStatus.test.ts` covers the rules;
   `QuietSidebar.browser.test.tsx` covers a parked parent and a card thread on a row, the Agents
   shelf and Cmd+K.

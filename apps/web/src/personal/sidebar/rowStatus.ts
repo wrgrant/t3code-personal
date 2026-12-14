@@ -19,7 +19,7 @@ export const waitsOnWorkers = (status: ThreadListStatus, thread: RowThread) =>
   status === "waiting" &&
   (thread.pendingBackgroundTasks ?? []).some((task) => task.kind === "subagent");
 
-/** Workers under the thread are running: its row shows the subagent ring. */
+/** Workers under the thread are running: the Working dot reads "Subagents working". */
 export const hasRunningWorkers = (status: ThreadListStatus, thread: RowThread) =>
   thread.remoteWorking === true || waitsOnWorkers(status, thread);
 

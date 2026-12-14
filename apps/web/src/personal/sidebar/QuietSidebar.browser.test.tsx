@@ -224,16 +224,12 @@ it("shows a row as working while a delegated task under it, at any depth, is run
   const rowOf = (thread: FakeThread) =>
     page.getByTestId("sidebar-row-folder").filter({ hasText: thread.title });
   const delegatedDot = (row: ReturnType<typeof rowOf>) =>
-    row.getByRole("img", { name: "Subagent working" });
+    row.getByRole("img", { name: "Subagents working" });
 
   await expect.element(delegatedDot(rowOf(parent))).toBeVisible();
   await expect.element(delegatedDot(rowOf(grandparent))).toBeVisible();
-  expect(
-    delegatedDot(rowOf(parent))
-      .element()
-      .querySelector("[data-working-dot]")!
-      .getAttribute("data-working-dot"),
-  ).toBe("delegated");
+  // The same solid Working dot as the thread's own turn; only the label differs.
+  expect(delegatedDot(rowOf(parent)).element().querySelector("[data-working-dot]")).not.toBeNull();
   await expect.element(rowOf(idle)).toBeVisible();
   expect(delegatedDot(rowOf(idle)).query()).toBeNull();
   // Delegated tasks have no rows of their own.
@@ -242,14 +238,14 @@ it("shows a row as working while a delegated task under it, at any depth, is run
   const agentRow = page.getByRole("list", { name: "Agents" }).getByText(agent.title);
   await expect.element(agentRow).toBeVisible();
   const agentItem = agentRow.element().closest("[data-agent-row]")!;
-  expect(agentItem.querySelector('[aria-label="Subagent working"]')).not.toBeNull();
+  expect(agentItem.querySelector('[aria-label="Subagents working"]')).not.toBeNull();
   useAgentRolesStore.setState({ roles: {} });
 });
 
 /**
  * A thread that handed work to `delegate_task` workers ends its own turn and waits on them: the
  * server lists each worker as a pending `subagent` task, so the thread's runtime parks at idle
- * ("waiting") and `remoteWorking` stays off. The row must still show the workers' ring.
+ * ("waiting") and `remoteWorking` stays off. The row must still show the Working dot.
  */
 function waitingOnWorkers(name: string, workers: ReadonlyArray<FakeThread>): FakeThread {
   return {
@@ -265,7 +261,7 @@ function waitingOnWorkers(name: string, workers: ReadonlyArray<FakeThread>): Fak
   };
 }
 
-it("shows the workers' ring on a thread waiting on its delegated workers, row, shelf and palette", async () => {
+it("shows the Working dot on a thread waiting on its delegated workers, row, shelf and palette", async () => {
   await page.viewport(1400, 900);
   const parentBase = threadWithHistory("waiting-parent", 1);
   const agentBase = threadWithHistory("waiting-area-agent", 1);
@@ -274,7 +270,8 @@ it("shows the workers' ring on a thread waiting on its delegated workers, row, s
   const parent = { ...waitingOnWorkers("waiting-parent", [worker]), id: parentBase.id };
   const agent = { ...waitingOnWorkers("waiting-area-agent", [agentWorker]), id: agentBase.id };
   const asking = threadWithHistory("card-thread", 1);
-  using _environment = installFakeEnvironment([parent, worker, agent, agentWorker, asking]);
+  const busy: FakeThread = { ...threadWithHistory("busy-thread", 1), shell: { status: "running" } };
+  using _environment = installFakeEnvironment([parent, worker, agent, agentWorker, asking, busy]);
   useAgentRolesStore.setState({ roles: { [`${ENVIRONMENT_ID}:${agent.id}`]: "area" } });
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
@@ -289,7 +286,16 @@ it("shows the workers' ring on a thread waiting on its delegated workers, row, s
   const rowOf = (thread: FakeThread) =>
     page.getByTestId("sidebar-row-folder").filter({ hasText: thread.title });
 
-  await expect.element(rowOf(parent).getByRole("img", { name: "Subagent working" })).toBeVisible();
+  const workersDot = rowOf(parent).getByRole("img", { name: "Subagents working" });
+  const ownDot = rowOf(busy).getByRole("img", { name: "Working" });
+  await expect.element(workersDot).toBeVisible();
+  await expect.element(ownDot).toBeVisible();
+  // One dot for both: the agent's own turn and its subagents' look the same; only the label differs.
+  const dotOf = (mark: typeof ownDot) => mark.element().querySelector("[data-working-dot]")!;
+  expect(dotOf(workersDot).className).toBe(dotOf(ownDot).className);
+  expect(getComputedStyle(dotOf(workersDot)).backgroundColor).toBe(
+    getComputedStyle(dotOf(ownDot)).backgroundColor,
+  );
   // The card thread shows the same needs-you icon as an upstream question.
   await expect.element(rowOf(asking).getByRole("img", { name: "Input" })).toBeVisible();
 
@@ -297,12 +303,15 @@ it("shows the workers' ring on a thread waiting on its delegated workers, row, s
   await userEvent.click(page.getByRole("button", { name: /Area agents/u }));
   await expect.element(shelf.getByText(agent.title)).toBeVisible();
   const agentItem = shelf.getByText(agent.title).element().closest("[data-agent-row]")!;
-  expect(agentItem.querySelector('[aria-label="Subagent working"]')).not.toBeNull();
+  expect(agentItem.querySelector('[aria-label="Subagents working"]')).not.toBeNull();
+  expect(agentItem.querySelector("[data-working-dot]")).not.toBeNull();
 
   // Cmd+K shows the same status as the row.
   openCommandPalette();
   const paletteRow = page.getByRole("option", { name: new RegExp(parent.title, "u") });
-  await expect.element(paletteRow.getByRole("img", { name: "Subagent working" })).toBeVisible();
+  await expect.element(paletteRow.getByRole("img", { name: "Subagents working" })).toBeVisible();
+  const busyPaletteRow = page.getByRole("option", { name: new RegExp(busy.title, "u") });
+  await expect.element(busyPaletteRow.getByRole("img", { name: "Working" })).toBeVisible();
   const cardRow = page.getByRole("option", { name: new RegExp(asking.title, "u") });
   await expect.element(cardRow.getByRole("img", { name: "Awaiting Input" })).toBeVisible();
   await userEvent.keyboard("{Escape}");
