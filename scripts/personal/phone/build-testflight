@@ -1,0 +1,3 @@
+#!/bin/bash
+# README: phoneBuild. Runs build-testflight.ts with the repo's Node.
+exec node "$(dirname "$0")/build-testflight.ts" "$@"

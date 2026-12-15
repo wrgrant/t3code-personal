@@ -7,6 +7,7 @@ import {
 import { useEffect, useState } from "react";
 import { View } from "react-native";
 
+import { EmailCodeSignIn, USE_EMAIL_CODE_SIGN_IN } from "../../personal/signIn/EmailCodeSignIn";
 import { T3ConnectProfilePage } from "./T3ConnectProfilePage";
 
 const USER_PROFILE_CUSTOM_PAGES = [
@@ -42,6 +43,8 @@ export function AccountView(props: { readonly onClose: () => void }) {
           isDismissible={false}
           onHostBack={onClose}
         />
+      ) : USE_EMAIL_CODE_SIGN_IN ? (
+        <EmailCodeSignIn onClose={onClose} />
       ) : (
         <AuthView isDismissible={false} onHostBack={onClose} />
       )}

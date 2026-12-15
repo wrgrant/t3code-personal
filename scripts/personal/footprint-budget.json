@@ -261,7 +261,7 @@
       "why": "Upstream's stopped-subagents handoff test races its own completion wake and currently fails every run on William's Mac, upstream main included; hostSkips skips it with that reason. Upstream candidate."
     },
     "apps/server/src/server.ts": {
-      "lines": 23,
+      "lines": 25,
       "feature": [
         "workItems",
         "settleWhenDone",
@@ -271,7 +271,8 @@
         "agentsShelf",
         "restartSafety",
         "memoryRecall",
-        "voiceCall"
+        "voiceCall",
+        "phoneBuild"
       ],
       "why": "server.ts composes every route and core layer, so each fork server feature adds its Layer here with one line, and the restart drain taps the served routes' scope."
     },
@@ -521,6 +522,16 @@
       "lines": 10,
       "feature": "mobileVoiceCall",
       "why": "The composer row is built inline; the call button sits beside the dictation button and the call bar above the composer."
+    },
+    "apps/mobile/app.config.ts": {
+      "lines": 3,
+      "feature": "phoneBuild",
+      "why": "app.config.ts builds the Expo config inline and exports it; one wrapper on the export is the only place a fork build can set its update server, code signing and CallKit's voip mode."
+    },
+    "apps/mobile/src/features/cloud/AccountView.tsx": {
+      "lines": 3,
+      "feature": "phoneSignIn",
+      "why": "AccountView picks Clerk's native AuthView inline; fork builds swap in the email-code form there because AuthView offers Google and passkeys that T3's Clerk instance rejects for this bundle id."
     },
     "apps/mobile/package.json": {
       "lines": 1,

@@ -6,8 +6,9 @@ import WebRTC
 /**
  T3 Personal's voice call on iOS (apps/mobile/src/personal/voiceCall/).
 
- - CallKit: the call is a system VoIP call, so it shows on the lock screen and in CarPlay, routes
-   to car and Bluetooth audio, and the car's hang-up and mute buttons reach the app.
+ - CallKit (`PersonalCallKit`): the call is a system VoIP call, so it shows on the lock screen,
+   in the Dynamic Island and in the car, routes to car and Bluetooth audio, and the system's
+   hang-up and mute reach the app.
  - The audio session: CallKit activates it. In `webrtc` mode (the Codex and OpenAI engines) it is
    handed to react-native-webrtc's WebRTC in manual-audio mode; in `local` mode this module
    captures 16 kHz mono PCM (with Apple's echo cancellation) and plays the voice's MP3 replies.
@@ -23,8 +24,10 @@ public class T3PersonalCallModule: Module {
     Events("onAudioActive", "onEnded", "onMuted", "onPcm")
 
     AsyncFunction("begin") { (title: String, mode: String, promise: Promise) in
-      self.call.begin(title: title, mode: mode) { callKit in
-        promise.resolve(["callKit": callKit])
+      self.call.begin(title: title, mode: mode) { callKit, callKitError in
+        var result: [String: Any] = ["callKit": callKit]
+        if let callKitError { result["callKitError"] = callKitError }
+        promise.resolve(result)
       }
     }.runOnQueue(.main)
 
@@ -41,15 +44,14 @@ public class T3PersonalCallModule: Module {
   }
 }
 
-final class PersonalCall: NSObject, CXProviderDelegate {
+final class PersonalCall: NSObject {
   private let emit: (String, [String: Any]) -> Void
-  private let provider: CXProvider
-  private let controller = CXCallController()
+  private let callKitCalls = PersonalCallKit.shared
   private var uuid: UUID?
   private var mode = "webrtc"
   private var callKit = false
-  private var endingFromApp = false
-  private var onReady: ((Bool) -> Void)?
+  private var callKitError: String?
+  private var onReady: ((Bool, String?) -> Void)?
   private var audioActive = false
 
   // The local engine's audio.
@@ -65,25 +67,31 @@ final class PersonalCall: NSObject, CXProviderDelegate {
 
   init(emit: @escaping (String, [String: Any]) -> Void) {
     self.emit = emit
-    let configuration = CXProviderConfiguration()
-    configuration.supportsVideo = false
-    configuration.maximumCallGroups = 1
-    configuration.maximumCallsPerCallGroup = 1
-    configuration.supportedHandleTypes = [.generic]
-    configuration.includesCallsInRecents = false
-    provider = CXProvider(configuration: configuration)
     super.init()
-    provider.setDelegate(self, queue: nil)
+    callKitCalls.handlers = PersonalCallKit.Handlers(
+      configureAudio: { [weak self] in self?.configureSession() },
+      didActivate: { [weak self] session in self?.audioDidActivate(session) },
+      didDeactivate: { [weak self] session in self?.audioDidDeactivate(session) },
+      endedBySystem: { [weak self] id in
+        guard let self, self.uuid == id else { return }
+        self.tearDown(reportEnd: true)
+      },
+      muted: { [weak self] id, muted in
+        guard let self, self.uuid == id else { return }
+        self.emit("onMuted", ["muted": muted])
+      }
+    )
   }
 
   // MARK: The call
 
-  /// Starts the system call and calls `ready` once its audio session is active.
-  func begin(title: String, mode: String, ready: @escaping (Bool) -> Void) {
+  /// Starts the system call and calls `ready` once its audio session is active, with whether
+  /// CallKit carries the call and, if not, why.
+  func begin(title: String, mode: String, ready: @escaping (Bool, String?) -> Void) {
     if uuid != nil { finish() }
     self.mode = mode
-    endingFromApp = false
     audioActive = false
+    callKitError = nil
     onReady = ready
     let id = UUID()
     uuid = id
@@ -95,48 +103,41 @@ final class PersonalCall: NSObject, CXProviderDelegate {
       RTCAudioSession.sharedInstance().useManualAudio = true
       RTCAudioSession.sharedInstance().isAudioEnabled = false
     }
-    let handle = CXHandle(type: .generic, value: title)
-    let start = CXStartCallAction(call: id, handle: handle)
-    start.isVideo = false
-    controller.request(CXTransaction(action: start)) { [weak self] error in
-      DispatchQueue.main.async {
-        guard let self, self.uuid == id else { return }
-        if error != nil {
-          self.callKit = false
-          self.activateWithoutCallKit()
-          return
-        }
-        self.callKit = true
-        let update = CXCallUpdate()
-        update.remoteHandle = handle
-        update.localizedCallerName = title
-        update.supportsHolding = false
-        update.supportsDTMF = false
-        update.supportsGrouping = false
-        update.supportsUngrouping = false
-        self.provider.reportCall(with: id, updated: update)
-        // CallKit activates the session shortly; don't hold the call if it never says so.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-          guard let self, self.uuid == id, !self.audioActive else { return }
-          self.activateWithoutCallKit()
-        }
+    callKitCalls.startOutgoing(id: id, title: title) { [weak self] error in
+      guard let self, self.uuid == id else { return }
+      if let error {
+        // Without CallKit the call still works, with only the mic indicator on the lock screen.
+        NSLog("[T3PersonalCall] CallKit refused the call: %@", error)
+        self.callKit = false
+        self.callKitError = error
+        self.activateWithoutCallKit()
+        return
+      }
+      self.callKit = true
+      // CallKit activates the session shortly; don't hold the call if it never says so.
+      DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+        guard let self, self.uuid == id, !self.audioActive else { return }
+        NSLog("[T3PersonalCall] CallKit didn't activate audio in 3 s; activating it directly")
+        self.activateWithoutCallKit()
       }
     }
   }
 
   func connected() {
     guard let uuid, callKit else { return }
-    provider.reportOutgoingCall(with: uuid, connectedAt: Date())
+    callKitCalls.reportConnected(uuid)
   }
 
   /// Ends the call from the app (hang-up, idle timeout, a failure).
   func finish() {
     guard let id = uuid else { return }
-    endingFromApp = true
     if callKit {
-      controller.request(CXTransaction(action: CXEndCallAction(call: id))) { [weak self] error in
-        if error != nil { DispatchQueue.main.async { self?.tearDown(reportEnd: false) } }
+      callKitCalls.end(id) { [weak self] in
+        guard let self, self.uuid == id else { return }
+        self.tearDown(reportEnd: false)
       }
+      // PersonalCallKit reports only system ends back, so the app's own end tears down here.
+      tearDown(reportEnd: false)
     } else {
       tearDown(reportEnd: false)
     }
@@ -144,9 +145,10 @@ final class PersonalCall: NSObject, CXProviderDelegate {
 
   func requestMuted(_ muted: Bool) {
     guard let uuid, callKit else { return }
-    controller.request(CXTransaction(action: CXSetMutedCallAction(call: uuid, muted: muted))) { _ in }
+    callKitCalls.setMuted(uuid, muted)
   }
 
+  /// The audio session a call runs in, set while CallKit starts the call; CallKit activates it.
   private func configureSession() {
     let session = AVAudioSession.sharedInstance()
     try? session.setCategory(
@@ -160,16 +162,25 @@ final class PersonalCall: NSObject, CXProviderDelegate {
   }
 
   private func audioDidActivate(_ session: AVAudioSession) {
-    guard !audioActive else { return }
+    guard uuid != nil, !audioActive else { return }
     audioActive = true
     if mode == "webrtc" {
       RTCAudioSession.sharedInstance().audioSessionDidActivate(session)
       RTCAudioSession.sharedInstance().isAudioEnabled = true
     }
-    emit("onAudioActive", ["callKit": callKit, "route": PersonalCall.route()])
+    var body: [String: Any] = ["callKit": callKit, "route": PersonalCall.route()]
+    if let callKitError { body["callKitError"] = callKitError }
+    emit("onAudioActive", body)
     let ready = onReady
     onReady = nil
-    ready?(callKit)
+    ready?(callKit, callKitError)
+  }
+
+  private func audioDidDeactivate(_ session: AVAudioSession) {
+    if mode == "webrtc" {
+      RTCAudioSession.sharedInstance().audioSessionDidDeactivate(session)
+      RTCAudioSession.sharedInstance().isAudioEnabled = false
+    }
   }
 
   private func tearDown(reportEnd: Bool) {
@@ -184,54 +195,8 @@ final class PersonalCall: NSObject, CXProviderDelegate {
     audioActive = false
     let ready = onReady
     onReady = nil
-    ready?(callKit)
+    ready?(callKit, callKitError)
     if wasCall && reportEnd { emit("onEnded", ["reason": "system"]) }
-  }
-
-  // MARK: CXProviderDelegate
-
-  func providerDidReset(_ provider: CXProvider) {
-    tearDown(reportEnd: true)
-  }
-
-  func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
-    configureSession()
-    provider.reportOutgoingCall(with: action.callUUID, startedConnectingAt: Date())
-    action.fulfill()
-  }
-
-  func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
-    // From the car, the lock screen or Control Center, unless the app asked.
-    tearDown(reportEnd: !endingFromApp)
-    action.fulfill()
-  }
-
-  func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
-    emit("onMuted", ["muted": action.isMuted])
-    action.fulfill()
-  }
-
-  func provider(_ provider: CXProvider, perform action: CXSetHeldCallAction) {
-    // A phone call came in and William took it: the voice call ends rather than wait on hold.
-    action.fulfill()
-    if action.isOnHold { finishFromSystem() }
-  }
-
-  private func finishFromSystem() {
-    endingFromApp = false
-    guard let id = uuid else { return }
-    controller.request(CXTransaction(action: CXEndCallAction(call: id))) { _ in }
-  }
-
-  func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
-    audioDidActivate(audioSession)
-  }
-
-  func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
-    if mode == "webrtc" {
-      RTCAudioSession.sharedInstance().audioSessionDidDeactivate(audioSession)
-      RTCAudioSession.sharedInstance().isAudioEnabled = false
-    }
   }
 
   // MARK: The local engine's audio

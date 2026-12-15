@@ -7,7 +7,12 @@ import { requireOptionalNativeModule } from "expo";
  */
 export interface NativeCallEvents {
   /** CallKit (or the module itself) activated the audio session. */
-  readonly onAudioActive: { readonly callKit: boolean; readonly route: AudioRoute };
+  readonly onAudioActive: {
+    readonly callKit: boolean;
+    readonly route: AudioRoute;
+    /** Why CallKit refused the call, when it did (the call runs without the system call UI). */
+    readonly callKitError?: string;
+  };
   /** The call ended outside the app: the car, the lock screen, a phone call taken. */
   readonly onEnded: { readonly reason: string };
   /** Mute from the car or the lock screen. */
@@ -26,7 +31,10 @@ interface Subscription {
 }
 
 interface T3PersonalCallModule {
-  begin(title: string, mode: "webrtc" | "local"): Promise<{ callKit: boolean }>;
+  begin(
+    title: string,
+    mode: "webrtc" | "local",
+  ): Promise<{ callKit: boolean; callKitError?: string }>;
   connected(): Promise<void>;
   finish(): Promise<void>;
   setMuted(muted: boolean): Promise<void>;

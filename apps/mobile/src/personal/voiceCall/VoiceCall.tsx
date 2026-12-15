@@ -406,6 +406,7 @@ export function VoiceCallBar(props: {
           <Text className="mb-3 text-xs text-foreground-muted">
             {labels[state.engine]}
             {state.callKit ? gt` · system call` : ""}
+            {state.callKitError === null ? "" : gt` · no system call: ${state.callKitError}`}
             {state.route === null ? "" : ` · ${state.route.output}`}
           </Text>
           <ScrollView contentContainerClassName="gap-2 pb-10">

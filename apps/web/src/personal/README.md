@@ -328,8 +328,14 @@ voice and the idle timeout are the desktop's; the server is unchanged.
   connected) and hands it to WebRTC in manual-audio mode, or, for the local engine, to an
   `AVAudioEngine` with Apple's echo cancellation that captures the mic and plays Kokoro. A
   CallKit hang-up or mute (car, lock screen) reaches the call through `onEnded` and `onMuted`; an
-  incoming phone call that is answered ends the voice call. Where CallKit refuses (some
-  simulators) the module runs the session itself and the call goes on without the system UI.
+  incoming phone call that is answered ends the voice call. CallKit needs the `voip` background
+  mode (fork builds add it, see `phoneBuild`); without it every CallKit request fails as
+  unentitled, which is why build 3's lock screen showed only the mic dot. Where CallKit refuses,
+  the module runs the session itself, the call goes on without the system UI, and the transcript
+  sheet says why. `PersonalCallKit.swift` owns the provider and knows calls, not audio: the
+  outgoing call passes it handlers for configuring and activating audio, system ends and mute.
+  The incoming call (David calling William) reuses it by adding `reportIncoming` and an answer
+  action.
   CallKit needs no CarPlay entitlement and routes the call's audio to the car; whether the car's
   screen shows the call is unconfirmed until a drive test (a developer reports an outgoing CallKit
   call on iOS 27.2 beta did not). A CarPlay app of its own needs an Apple CarPlay entitlement
@@ -352,6 +358,66 @@ voice and the idle timeout are the desktop's; the server is unchanged.
   same controller through the browser adapter.
 
 Files: `apps/mobile/src/personal/voiceCall/`, `apps/mobile/modules/t3-personal-call/`, `packages/shared/src/personal/`, `packages/shared/package.json`, `apps/mobile/src/features/threads/ThreadComposer.tsx`, `apps/mobile/package.json`, `pnpm-lock.yaml`
+
+### `phoneBuild`
+
+The fork's phone app build: signed over-the-air JavaScript updates from William's own Mac, cached
+native builds for TestFlight, and the Expo config fork builds need.
+
+- **Over-the-air updates, self-hosted.** Fork builds take expo-updates from the fork server's
+  `/api/personal/updates/manifest` (Expo Updates protocol v1), not EAS. The phone reaches it
+  through the T3 Connect tunnel's public hostname, at home and away. The route needs no sign-in:
+  expo-updates sends no T3 credentials, the bundle is this public repo's code, and every manifest
+  is signed (RSA-SHA256, key id `main`) with a key the server never holds; the app ships its
+  certificate (`apps/mobile/src/personal/updates/code-signing-certificate.crt`) and runs only
+  what that key signed. The private key and the App Store Connect settings live on the Mac, in
+  `~/.appstoreconnect/` (`t3personal-phone.json` names them), never in git.
+- **Runtime version is the native fingerprint**, so an update lands only on binaries built from the
+  same native code. `build-testflight` records each build's runtime in the store's `builds.json`,
+  and `publish-update` refuses an update whose fingerprint no build has.
+- **Publishing:** `scripts/personal/phone/publish-update --message "…"` bundles the checkout's
+  JavaScript (`expo export`), signs it, writes it to `<stateDir>/personal/phone-updates/ios/` and
+  checks the result as the phone would; `--rollback` sends phones back to their build's own
+  JavaScript; `--check <manifest URL>` fetches over HTTP and verifies a served update. The phone
+  checks on launch and after 15 minutes in the background, downloads, and runs the update on the
+  next launch (or offers "Install Now" after 30 minutes in the app): upstream's
+  `features/updates/app-updates.ts`, unchanged. Settings › About shows the build, the
+  JavaScript's label (`PHONE_JS_LABEL`) and the update it runs.
+- **Native builds:** `scripts/personal/phone/build-testflight --build <n>` builds a commit in one
+  long-lived checkout (`~/Code/t3code-personal-wt/testflight-build`), so `ios/`, Pods and
+  DerivedData stay warm. It regenerates the native project only when the fingerprint changed,
+  compiles C++ through ccache, archives under `nice -n 10`, waits for any other heavy build,
+  checks the binary embeds the runtime it resolved, exports, uploads with the App Store Connect
+  key, and logs each phase's time to `build-times.jsonl` in the store.
+- **Config:** `withPersonalPhone` (`apps/mobile/src/personal/phoneBuild/phoneConfig.ts`) adds, for
+  `T3CODE_IOS_PERSONAL_TEAM=1` builds only, the update URL and code signing, CallKit's `voip`
+  background mode, and the "T3 Personal" home-screen name.
+- **Hooks:** `app.config.ts` exports `withPersonalPhone(config)` (an import and one changed line);
+  `server.ts` adds the route's Layer (two lines).
+- **Why there:** the Expo config is one inline object, and its export is the only place to change
+  it; the server composes its routes in `server.ts`.
+- **Tests:** `apps/server/src/personal/phoneUpdates/format.test.ts` (signing, 204 when current,
+  signed multipart, rollback directive, asset paths), `phoneConfig.test.ts`.
+
+Files: `apps/mobile/src/personal/phoneBuild/`, `apps/mobile/src/personal/updates/`, `apps/mobile/src/personal/brand/`, `apps/server/src/personal/phoneUpdates/`, `scripts/personal/phone/`, `apps/mobile/app.config.ts`, `apps/server/src/server.ts`
+
+### `phoneSignIn`
+
+Fork phone builds sign in to T3 Connect with an email code only. Clerk's native `AuthView`
+offers what T3's Clerk instance has turned on, and two of those fail for this bundle id: Google
+redirects to `clerk://<bundle id>.hosted-callback`, which T3's instance doesn't allow, and
+passkeys are bound to T3's own app.
+
+- **Hooks:** `AccountView.tsx` renders `EmailCodeSignIn` instead of `AuthView` when the build is
+  a fork build (`extra.iosPersonalTeamBuild`), three lines.
+- **Why there:** `AuthView` takes no option to hide providers, and ClerkKit's environment is
+  read-only, so the fork swaps the form rather than patching the native SDK.
+- **The form:** email, then the code, through Clerk's `useSignIn` (`signIn.create`,
+  `emailCode.sendCode`, `emailCode.verifyCode`, `finalize`); the session lands in the same
+  Clerk client the rest of the app reads.
+- **Tests:** `emailCodeSignIn.logic.test.ts`.
+
+Files: `apps/mobile/src/personal/signIn/`, `apps/mobile/src/features/cloud/AccountView.tsx`
 
 ### `agentSoul`
 

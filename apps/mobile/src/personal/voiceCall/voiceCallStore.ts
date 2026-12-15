@@ -29,6 +29,8 @@ import { createPauseSetting } from "./pauseSetting";
 export type PhoneCallState = VoiceCallState<ScopedThreadRef> & {
   /** Whether CallKit carries the call, and where its audio goes. */
   readonly callKit: boolean;
+  /** Why CallKit refused the call, shown in the transcript sheet. */
+  readonly callKitError: string | null;
   readonly route: AudioRoute | null;
   readonly engine: VoiceCallEngine;
   /** The pause before sending, in ms (0.5–3 s). */
@@ -54,6 +56,7 @@ const pauseSetting = createPauseSetting({
 let state: PhoneCallState = {
   ...(idleVoiceCall as VoiceCallState<ScopedThreadRef>),
   callKit: false,
+  callKitError: null,
   route: null,
   engine: savedEngine(),
   pauseMs: pauseSetting.read(),
@@ -126,6 +129,7 @@ function phonePlatform(
       const begun = await nativeCall?.begin(title, engine === "local" ? "local" : "webrtc");
       store.setState({
         callKit: begun?.callKit === true,
+        callKitError: begun?.callKitError ?? null,
         route: nativeCall?.route() ?? null,
       } as Partial<PhoneCallState>);
       if (engine === "local") return { stream: null };

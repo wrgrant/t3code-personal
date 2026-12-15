@@ -1,0 +1,3 @@
+#!/bin/bash
+# README: phoneBuild. Runs publish-update.ts with the repo's Node.
+exec node "$(dirname "$0")/publish-update.ts" "$@"
