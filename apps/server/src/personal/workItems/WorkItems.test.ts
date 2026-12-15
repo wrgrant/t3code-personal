@@ -18,6 +18,7 @@ import { TestClock } from "effect/testing";
 
 import { liveThreadShell } from "../../mcp/McpToolAccess.testkit.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
+import { isUndatedExternalWait } from "./dependencies.ts";
 import { workerStateOf } from "./eventRules.ts";
 import * as WorkItemHooks from "./orchestratorHooks.ts";
 import * as Rules from "./rules.ts";
@@ -782,6 +783,93 @@ describe("W85 handback of a dropped assignment", () => {
         const toC = sent.filter((s) => s.threadId === "C");
         assert.lengthOf(toC, 1);
         assert.include(toC[0]!.text, "Dependency dropped W1 Ship on top");
+      }),
+    ),
+  );
+});
+
+describe("W81 external waits", () => {
+  const TUE = Date.parse("2026-12-15T16:00:00Z");
+  const plaid = {
+    status: "blocked" as const,
+    blockedOn: [{ kind: "person", ref: "Plaid Support", expect: "a secure upload route" }],
+  };
+
+  it.effect("a Friday deadline and a Tuesday follow-up both stay; restart sends one check", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "work-items-wait-"));
+    const path = NodePath.join(dir, "items.sqlite");
+    return withStore((_memory, sent) =>
+      Effect.gen(function* () {
+        WorkItems.setStoreForTests(new WorkItemStore(path));
+        yield* TestClock.setTime(TUE - 2 * 86_400_000);
+        yield* WorkItems.addItem("david", { title: "Plaid trial KYC" });
+        const blocked = yield* WorkItems.updateItem(
+          "david",
+          "W1",
+          { ...plaid, deadline: "2026-12-18", wakeAt: TUE },
+          { strict: true },
+        );
+        assert.strictEqual(blocked.deadline, "2026-12-18");
+        assert.strictEqual(blocked.wakeAt, TUE);
+        assert.deepStrictEqual(blocked.blockedOn, [
+          { kind: "person", ref: "Plaid Support", expect: "a secure upload route" },
+        ]);
+
+        // Restart before Tuesday, then reach it: one check, to the owner only.
+        WorkItems.setStoreForTests(new WorkItemStore(path));
+        yield* TestClock.setTime(TUE + 1000);
+        yield* WorkItems.runDueWakes;
+        yield* WorkItems.runDueWakes;
+        assert.deepStrictEqual(
+          sent.map((s) => s.threadId),
+          ["david"],
+        );
+        assert.include(sent[0]!.text, "Due W1 Plaid trial KYC");
+        assert.include(sent[0]!.text, "check: Plaid Support for a secure upload route");
+        assert.include(sent[0]!.text, "deadline 2026-12-18");
+        const after = (yield* WorkItems.listItems("david", false))[0]!;
+        assert.strictEqual(after.deadline, "2026-12-18");
+      }),
+    ).pipe(
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true }))),
+    );
+  });
+
+  it.effect("a reschedule, an early reply or completion cancels the obsolete check", () =>
+    withStore((_store, sent) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(TUE - 86_400_000);
+        for (const title of ["Reschedule", "Early reply", "Completed"]) {
+          yield* WorkItems.addItem("david", { title });
+        }
+        for (const ref of ["W1", "W2", "W3"]) {
+          yield* WorkItems.updateItem("david", ref, { ...plaid, wakeAt: TUE }, { strict: true });
+        }
+        yield* WorkItems.updateItem("david", "W1", { wakeAt: TUE + 3 * 86_400_000 });
+        const replied = yield* WorkItems.updateItem("david", "W2", { status: "worker on it" });
+        assert.strictEqual(replied.wakeAt, null);
+        yield* WorkItems.updateItem("david", "W3", { status: "done" });
+        yield* TestClock.setTime(TUE + 1000);
+        yield* WorkItems.runDueWakes;
+        assert.deepStrictEqual(sent, []);
+      }),
+    ),
+  );
+
+  it.effect("a wait with no follow-up date needs it said, and is marked for the review", () =>
+    withStore((store) =>
+      Effect.gen(function* () {
+        yield* WorkItems.addItem("david", { title: "Evite details" });
+        const refused = yield* Effect.flip(
+          WorkItems.updateItem("david", "W1", plaid, { strict: true }),
+        );
+        assert.include(refused.message, "needs `wakeAt`");
+        const undated = yield* WorkItems.updateItem("david", "W1", plaid, {
+          strict: true,
+          noCheckDate: true,
+        });
+        assert.isTrue(isUndatedExternalWait(undated));
+        assert.strictEqual(store.queuedWakes().length, 0, "no chase, no prompt");
       }),
     ),
   );

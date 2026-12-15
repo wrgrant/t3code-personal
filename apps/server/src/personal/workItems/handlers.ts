@@ -71,6 +71,8 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
         note: input.note,
         blockedOn: input.blockedOn,
         wakeAt: wakeAt ?? undefined,
+        deadline: input.deadline,
+        noCheckDate: input.noCheckDate,
         strict: true,
       });
       return toToolItem(item);
@@ -91,8 +93,9 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
           blockedOn: input.blockedOn,
           wakeAt,
           ...(input.result === undefined ? {} : { result: { text: input.result } }),
+          ...(input.deadline === undefined ? {} : { deadline: input.deadline }),
         },
-        { strict: true },
+        { strict: true, noCheckDate: input.noCheckDate },
       );
       return toToolItem(item);
     }),

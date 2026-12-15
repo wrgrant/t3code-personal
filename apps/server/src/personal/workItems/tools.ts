@@ -19,16 +19,32 @@ const Status = Schema.Literals(WORK_ITEM_STATUSES).annotate({
 const Dependency = Schema.Struct({
   kind: Schema.Literals(DEPENDENCY_KINDS),
   ref: Schema.String,
+  expect: Schema.optionalKey(
+    Schema.String.annotate({
+      description: 'For a person or event: the outcome expected, such as "a secure upload link".',
+    }),
+  ),
 });
 
 const BlockedOn = Schema.Array(Dependency).annotate({
   description:
-    "What a `blocked` item waits on, required to block it: `item` (an item id, or W12 in this thread; resolves when it is done), `card` (an item whose decision card must be answered), `pr` (a pull request URL that must merge), `date` (an ISO time; also becomes wakeAt), `event` (what must happen, in words). When every item, card and pr dependency resolves, you wake once; a dropped dependency wakes you to replan. An `event` dependency needs a future `wakeAt` to check it.",
+    "What a `blocked` item waits on, required to block it: `item` (an item id, or W12 in this thread; resolves when it is done), `card` (an item whose decision card must be answered), `pr` (a pull request URL that must merge), `date` (an ISO time; also becomes wakeAt), `event` (what must happen, in words), `person` (who you wait for; add `expect`). When every item, card and pr dependency resolves, you wake once; a dropped dependency wakes you to replan. A person or event dependency needs a future `wakeAt`: the next follow-up, separate from `deadline` (pass `noCheckDate: true` when there is honestly no date; it shows in your review instead). Nothing chases anyone automatically.",
+});
+
+const Deadline = Schema.String.annotate({
+  description:
+    "The item's own deadline (ISO date), kept apart from wakeAt (the next check) and a card's due date. \"\" clears it on update.",
+});
+
+const NoCheckDate = Schema.Boolean.annotate({
+  description:
+    "Block on a person or event with no follow-up date, because there is honestly none to give.",
 });
 
 const PresentedDependency = Schema.Struct({
   kind: Schema.String,
   ref: Schema.String,
+  expect: Schema.optionalKey(Schema.String),
   resolvedAt: Schema.optionalKey(Schema.String),
 });
 
@@ -59,6 +75,7 @@ const Item = Schema.Struct({
   /** Rules an item from before them breaks, such as `blocked without blockedOn`. */
   flags: Schema.optionalKey(Schema.Array(Schema.String)),
   wakeAt: Schema.optionalKey(Schema.String),
+  deadline: Schema.optionalKey(Schema.String),
   updatedAt: Schema.String,
   /** With `query`: a link to the thread that owns the item, labelled with its title. */
   ownerThreadLink: Schema.optionalKey(Schema.String),
@@ -95,6 +112,8 @@ const ItemAddTool = thread(
         Schema.String.annotate({ description: "Context or draft text for the item." }),
       ),
       blockedOn: Schema.optionalKey(BlockedOn),
+      noCheckDate: Schema.optionalKey(NoCheckDate),
+      deadline: Schema.optionalKey(Deadline),
       wakeAt: Schema.optionalKey(WakeAt),
     }),
     success: Item,
@@ -113,6 +132,8 @@ const ItemUpdateTool = thread(
       links: Schema.optionalKey(Links),
       note: Schema.optionalKey(Schema.String),
       blockedOn: Schema.optionalKey(BlockedOn),
+      noCheckDate: Schema.optionalKey(NoCheckDate),
+      deadline: Schema.optionalKey(Deadline),
       wakeAt: Schema.optionalKey(WakeAt),
       result: Schema.optionalKey(
         Schema.String.annotate({

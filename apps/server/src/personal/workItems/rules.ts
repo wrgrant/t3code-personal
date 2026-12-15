@@ -156,6 +156,10 @@ export interface AddRequest {
    * it waits on, a waiting item keeps a card or a wake), so the CLI's callers keep working.
    */
   readonly strict?: boolean | undefined;
+  /** See `blockedProblem`. */
+  readonly noCheckDate?: boolean | undefined;
+  /** The item's own deadline, an ISO date. */
+  readonly deadline?: string | undefined;
 }
 
 /** A patch as writers send it: `blockedOn` as given, checked and resolved here. */
@@ -166,6 +170,8 @@ export type PatchRequest = Omit<WorkItemPatch, "blockedOn"> & {
 export interface WriteOptions {
   /** See `AddRequest.strict`. */
   readonly strict?: boolean | undefined;
+  /** See `blockedProblem`. */
+  readonly noCheckDate?: boolean | undefined;
 }
 
 /** A wait the server can see: an open card, or a wake to come back. */
@@ -193,9 +199,11 @@ export const addItem = (
     const wakeAt =
       request.wakeAt ?? (request.status === "blocked" ? earliestDate(deps.value) : undefined);
     if (request.strict === true && request.status === "blocked") {
-      const problem = blockedProblem(deps.value, wakeAt ?? null, now);
+      const problem = blockedProblem(deps.value, wakeAt ?? null, now, request.noCheckDate);
       if (problem !== undefined) return fail("invalid_request", problem);
     }
+    const deadline = parseDue(request.deadline);
+    if (!deadline.ok) return fail("invalid_request", deadline.message.replace(/^due/u, "deadline"));
     const item = store.add(
       {
         ownerThreadId,
@@ -205,6 +213,7 @@ export const addItem = (
         links: request.links,
         note: request.note,
         blockedOn: deps.value,
+        deadline: deadline.value ?? undefined,
         wakeAt,
       },
       now,
@@ -255,12 +264,21 @@ export const updateItem = (
         : parseDependencies(store, before.ownerThreadId, before.id, depInput);
     if (deps !== undefined && !deps.ok) return fail("invalid_request", deps.message);
     const after = request.status ?? before.status;
+    const deadline = typeof request.deadline === "string" ? parseDue(request.deadline) : undefined;
+    if (deadline !== undefined && !deadline.ok) {
+      return fail("invalid_request", deadline.message.replace(/^due/u, "deadline"));
+    }
     const dateWake =
       deps?.ok === true && request.wakeAt === undefined ? earliestDate(deps.value) : undefined;
+    // A wait's check belongs to the wait: leaving blocked (an early reply) cancels it.
+    const endsWait =
+      before.status === "blocked" && after !== "blocked" && request.wakeAt === undefined;
     const patch: WorkItemPatch = {
       ...rest,
       ...(deps?.ok === true ? { blockedOn: deps.value } : {}),
       ...(dateWake === undefined ? {} : { wakeAt: dateWake }),
+      ...(endsWait && before.wakeAt !== null ? { wakeAt: null } : {}),
+      ...(deadline?.ok === true ? { deadline: deadline.value ?? null } : {}),
     };
     if (options.strict === true) {
       const resultAfter = patch.result === undefined ? before.result : patch.result;
@@ -277,7 +295,12 @@ export const updateItem = (
         after === "blocked" &&
         (before.status !== "blocked" || deps !== undefined || patch.wakeAt !== undefined);
       if (reblocks) {
-        const problem = blockedProblem(patch.blockedOn ?? before.blockedOn, wakeAfter, now);
+        const problem = blockedProblem(
+          patch.blockedOn ?? before.blockedOn,
+          wakeAfter,
+          now,
+          options.noCheckDate,
+        );
         if (problem !== undefined) return fail("invalid_request", problem);
       }
       if (
@@ -958,6 +981,7 @@ export const presentItem = (item: WorkItem) => ({
         blockedOn: item.blockedOn.map((dep) => ({
           kind: dep.kind,
           ref: dep.ref,
+          ...(dep.expect === undefined ? {} : { expect: dep.expect }),
           ...(dep.resolvedAt === undefined
             ? {}
             : { resolvedAt: new Date(dep.resolvedAt).toISOString() }),
@@ -965,6 +989,7 @@ export const presentItem = (item: WorkItem) => ({
       }),
   ...(itemFlags(item).length === 0 ? {} : { flags: itemFlags(item) }),
   ...(item.wakeAt === null ? {} : { wakeAt: new Date(item.wakeAt).toISOString() }),
+  ...(item.deadline === null ? {} : { deadline: item.deadline }),
   ...(item.answer === null
     ? {}
     : { answer: { text: item.answer.text, at: new Date(item.answer.at).toISOString() } }),

@@ -22,11 +22,12 @@ const USAGE = `Usage: bin/t3-items <command> [options]
 Commands:
   add     --thread <ownerThreadId> --title <text> [--requester william|<name>|<threadId>]
           [--status <s>] [--note <text>] [--wake <iso>] [--link <url>]... [--pr <url>]
-          [--worker <threadId>] [--blocked-on <kind>:<ref>]... [--no-wake]
+          [--worker <threadId>] [--blocked-on <kind>:<ref>]... [--deadline <date>]
+          [--no-wake]
           Adds an item and wakes the owner thread with it (unless --no-wake).
   update  <ref|id> --thread <id> [--status <s>] [--title <text>] [--note <text>] [--wake <iso>]
           [--link <url>]... [--pr <url>] [--worker <threadId>] [--blocked-on <kind>:<ref>]...
-          [--result <text>] An empty --note or --wake clears it. Done wakes the requester
+          [--result <text>] [--deadline <date>] An empty --note or --wake clears it. Done wakes the requester
           thread; dropping another thread's item hands it back to that thread with --result as why.
   get     <ref|id> [--thread <id>]   (--thread is needed for a ref like W2)
   list    [--thread <id>] [--all (include done and dropped)] [--wakes (only items with a wake)]
@@ -148,6 +149,7 @@ const run = (argv: ReadonlyArray<string>) => {
           due: { type: "string" },
           "blocked-on": { type: "string", multiple: true },
           result: { type: "string" },
+          deadline: { type: "string" },
           help: { type: "boolean", short: "h" },
         },
       });
@@ -229,6 +231,7 @@ const run = (argv: ReadonlyArray<string>) => {
               note: values.note,
               wakeAt: wakeAt ?? undefined,
               blockedOn,
+              deadline: values.deadline,
               wakeOwner: values["no-wake"] !== true,
             },
             now,
@@ -252,6 +255,7 @@ const run = (argv: ReadonlyArray<string>) => {
               wakeAt,
               blockedOn,
               ...(values.result === undefined ? {} : { result: { text: values.result } }),
+              ...(values.deadline === undefined ? {} : { deadline: values.deadline }),
             },
             now,
           ),

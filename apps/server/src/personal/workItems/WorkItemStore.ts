@@ -35,13 +35,15 @@ export const isOpenStatus = (status: WorkItemStatus): boolean => !CLOSED.has(sta
  * every one is resolved; `date` resolves at its time; `event` is free text the owner checks at
  * `wakeAt`.
  */
-export const DEPENDENCY_KINDS = ["item", "card", "pr", "date", "event"] as const;
+export const DEPENDENCY_KINDS = ["item", "card", "pr", "date", "event", "person"] as const;
 export type DependencyKind = (typeof DEPENDENCY_KINDS)[number];
 
 export interface Dependency {
   readonly kind: DependencyKind;
   /** An item id (item, card), a pull request URL (pr), an ISO time (date) or a description. */
   readonly ref: string;
+  /** What the wait should bring, such as "a secure upload link" (`person` and `event`). */
+  readonly expect?: string | undefined;
   /** Epoch ms when the server saw it resolve. */
   readonly resolvedAt?: number | undefined;
 }
@@ -70,6 +72,8 @@ export interface WorkItem {
   readonly due: string | null;
   readonly links: WorkItemLinks;
   readonly note: string | null;
+  /** The item's own deadline (an ISO date), kept apart from `wakeAt` (the next check) and `due`. */
+  readonly deadline: string | null;
   /** What a `blocked` item waits on; empty for any other status and for items blocked before it. */
   readonly blockedOn: ReadonlyArray<Dependency>;
   /** Epoch ms. */
@@ -103,6 +107,7 @@ export interface WorkItemInput {
   readonly links?: WorkItemLinks | undefined;
   readonly note?: string | undefined;
   readonly blockedOn?: ReadonlyArray<Dependency> | undefined;
+  readonly deadline?: string | undefined;
   readonly wakeAt?: number | undefined;
 }
 
@@ -117,6 +122,8 @@ export interface WorkItemPatch {
   readonly links?: WorkItemLinks | undefined;
   /** `null` clears it. */
   readonly note?: string | null | undefined;
+  /** `null` clears it. */
+  readonly deadline?: string | null | undefined;
   /** Replaces the list; kept only while the item stays `blocked`. */
   readonly blockedOn?: ReadonlyArray<Dependency> | undefined;
   /** `null` clears it. */
@@ -320,6 +327,7 @@ interface Row {
   readonly links: string;
   readonly note: string | null;
   readonly blocked_on: string | null;
+  readonly deadline: string | null;
   readonly wake_at: number | null;
   readonly answer: string | null;
   readonly answered_at: number | null;
@@ -432,17 +440,19 @@ const toDependencies = (raw: string | null): ReadonlyArray<Dependency> => {
   try {
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
-    return parsed.flatMap((dep: { kind?: unknown; ref?: unknown; resolvedAt?: unknown }) =>
-      (DEPENDENCY_KINDS as ReadonlyArray<unknown>).includes(dep?.kind) &&
-      typeof dep.ref === "string"
-        ? [
-            {
-              kind: dep.kind as DependencyKind,
-              ref: dep.ref,
-              ...(typeof dep.resolvedAt === "number" ? { resolvedAt: dep.resolvedAt } : {}),
-            },
-          ]
-        : [],
+    return parsed.flatMap(
+      (dep: { kind?: unknown; ref?: unknown; expect?: unknown; resolvedAt?: unknown }) =>
+        (DEPENDENCY_KINDS as ReadonlyArray<unknown>).includes(dep?.kind) &&
+        typeof dep.ref === "string"
+          ? [
+              {
+                kind: dep.kind as DependencyKind,
+                ref: dep.ref,
+                ...(typeof dep.expect === "string" ? { expect: dep.expect } : {}),
+                ...(typeof dep.resolvedAt === "number" ? { resolvedAt: dep.resolvedAt } : {}),
+              },
+            ]
+          : [],
     );
   } catch {
     return [];
@@ -482,6 +492,7 @@ const toItem = (row: Row): WorkItem => ({
   due: toStatus(row.status) === WAITING ? row.due : null,
   links: toLinks(row.links),
   note: row.note,
+  deadline: row.deadline ?? null,
   blockedOn: toStatus(row.status) === "blocked" ? toDependencies(row.blocked_on) : [],
   wakeAt: row.wake_at,
   answer:
@@ -560,6 +571,7 @@ export class WorkItemStore {
       }
       this.#addColumn("work_items", "blocked_on", "TEXT");
       this.#addColumn("work_items", "result", "TEXT");
+      this.#addColumn("work_items", "deadline", "TEXT");
     });
   }
 
@@ -599,8 +611,8 @@ export class WorkItemStore {
     this.#db
       .prepare(
         `INSERT INTO work_items
-          (id, owner_thread_id, seq, requester, title, status, needs, due, links, note, blocked_on, wake_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, owner_thread_id, seq, requester, title, status, needs, due, links, note, blocked_on, deadline, wake_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -614,6 +626,7 @@ export class WorkItemStore {
         JSON.stringify(compactLinks(input.links ?? {})),
         input.note ?? null,
         input.status === "blocked" ? dependenciesJson(input.blockedOn) : null,
+        input.deadline ?? null,
         input.wakeAt ?? null,
         now,
         now,
@@ -655,7 +668,7 @@ export class WorkItemStore {
     const status = patch.status ?? current.status;
     this.#db
       .prepare(
-        `UPDATE work_items SET title = ?, status = ?, needs = ?, due = ?, links = ?, note = ?, blocked_on = ?, wake_at = ?,
+        `UPDATE work_items SET title = ?, status = ?, needs = ?, due = ?, links = ?, note = ?, blocked_on = ?, deadline = ?, wake_at = ?,
            answer = ?, answered_at = ?, result = ?, wake_version = wake_version + ?, revision = revision + 1, updated_at = ?
          WHERE id = ?`,
       )
@@ -667,6 +680,7 @@ export class WorkItemStore {
         JSON.stringify(links),
         patch.note === undefined ? current.note : patch.note,
         status === "blocked" ? dependenciesJson(patch.blockedOn ?? current.blockedOn) : null,
+        patch.deadline === undefined ? current.deadline : patch.deadline,
         patch.wakeAt === undefined ? current.wakeAt : patch.wakeAt,
         (patch.answer ?? current.answer)?.text ?? null,
         (patch.answer ?? current.answer)?.at ?? null,

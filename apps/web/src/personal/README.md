@@ -1348,6 +1348,14 @@ wakes once (`Unblocked W5 …`). A dependency that is dropped resolves nothing: 
 `Dependency dropped` to replan. An item still blocked after its dependencies are done carries the
 flag `dependencies done, still blocked`.
 
+A wait on someone outside (`person`, with `expect`: what they should send) or an `event` carries
+its next follow-up as `wakeAt`, apart from the item's own `deadline` (an ISO date that never wakes
+anyone) and a card's `due`. The check wakes only the owner, with what to check (`Due W1 … · check:
+Plaid Support for a secure upload route · deadline 2026-12-18`); nothing chases anyone or prompts
+William. A new `wakeAt` replaces the check, and leaving `blocked` (an early reply) or closing the
+item cancels it. With honestly no date, an agent passes `noCheckDate: true`, and the wait shows in
+the owner's item health instead.
+
 Closing an item another thread assigned answers to that thread. Done wakes it with the result; a
 drop hands the item back (`Dropped <id> … · reason: … · handed back to replan, not done`), never as
 success or permission to go on. Agents must say why in `result` to drop an assignment. If the

@@ -19,6 +19,7 @@ import {
 export interface DependencyInput {
   readonly kind: string;
   readonly ref: string;
+  readonly expect?: string | undefined;
 }
 
 export type DependencyCheck =
@@ -26,7 +27,7 @@ export type DependencyCheck =
   | { readonly ok: false; readonly message: string };
 
 const KINDS_HELP =
-  "`item` (an item id, or a ref like W12 in this thread), `card` (the item whose decision card must be answered), `pr` (a pull request URL that must merge), `date` (an ISO time), or `event` (what must happen, in a few words)";
+  "`item` (an item id, or a ref like W12 in this thread), `card` (the item whose decision card must be answered), `pr` (a pull request URL that must merge), `date` (an ISO time), `event` (what must happen, in a few words), or `person` (who, with `expect`: what they should send or do)";
 
 /**
  * Checks and normalizes a `blockedOn` list: refs become item ids, dates ISO times. `ownerThreadId`
@@ -87,8 +88,10 @@ export const parseDependencies = (
         deps.push({ kind: "date", ref: new Date(ms).toISOString() });
         break;
       }
-      default:
-        deps.push({ kind: kind as DependencyKind, ref });
+      default: {
+        const expect = dep.expect?.trim();
+        deps.push({ kind: kind as DependencyKind, ref, ...(expect ? { expect } : {}) });
+      }
     }
   }
   return { ok: true, value: deps };
@@ -113,6 +116,8 @@ export const blockedProblem = (
   deps: ReadonlyArray<Dependency>,
   wakeAt: number | null,
   now: number,
+  /** No honest date to check an external wait: the owner's review shows it instead. */
+  noCheckDate = false,
 ): string | undefined => {
   if (deps.length === 0) {
     return `A blocked item needs \`blockedOn\`: what it waits on, as ${KINDS_HELP}. Add it in the same call, or use another status.`;
@@ -120,8 +125,8 @@ export const blockedProblem = (
   if (wakeAt !== null && wakeAt <= now) {
     return "A blocked item's `wakeAt` must be in the future: when to recheck it.";
   }
-  if (wakeAt === null && !allTracked(deps)) {
-    return "A blocked item that waits on an event needs `wakeAt`: when to check whether it happened. The server follows item, card, pr and date dependencies itself.";
+  if (wakeAt === null && !allTracked(deps) && !noCheckDate) {
+    return "A blocked item that waits on a person or an event needs `wakeAt`: when to follow up (the next check, not the deadline). With no real date to give, pass `noCheckDate: true` and it shows in your review instead. The server follows item, card, pr and date dependencies itself.";
   }
   return undefined;
 };
@@ -142,8 +147,10 @@ export const describeDependencies = (store: WorkItemStore, deps: ReadonlyArray<D
           return `PR ${dep.ref}${mark}`;
         case "date":
           return `${dep.ref}${mark}`;
+        case "person":
+          return `${dep.ref}${dep.expect === undefined ? "" : ` for ${dep.expect}`}${mark}`;
         default:
-          return `"${dep.ref}"${mark}`;
+          return `"${dep.ref}"${dep.expect === undefined ? "" : ` for ${dep.expect}`}${mark}`;
       }
     })
     .join(", ");
@@ -234,6 +241,12 @@ export const isStaleBlocked = (item: WorkItem) => {
   );
   return tracked.length > 0 && tracked.every((dep) => dep.resolvedAt !== undefined);
 };
+
+/** A wait on a person or event with no date to check it: the owner's review shows it. */
+export const isUndatedExternalWait = (item: WorkItem) =>
+  item.status === "blocked" &&
+  item.wakeAt === null &&
+  item.blockedOn.some((dep) => !TRACKED_KINDS.has(dep.kind) && dep.resolvedAt === undefined);
 
 /** A blocked item with no `blockedOn`: allowed for items from before it, and flagged. */
 export const isUnexplainedBlock = (item: WorkItem) =>

@@ -425,6 +425,8 @@ export interface AddInput {
   readonly note?: string | undefined;
   readonly wakeAt?: number | undefined;
   readonly blockedOn?: ReadonlyArray<DependencyInput> | undefined;
+  readonly deadline?: string | undefined;
+  readonly noCheckDate?: boolean | undefined;
   /** An agent's tool call, held to the strict rules (`Rules.AddRequest.strict`). */
   readonly strict?: boolean | undefined;
 }
