@@ -429,6 +429,7 @@ export interface AddInput {
   readonly noCheckDate?: boolean | undefined;
   readonly eventId?: string | undefined;
   readonly vaultRefs?: ReadonlyArray<Rules.VaultRefInput> | undefined;
+  readonly nextAction?: string | undefined;
   /** An agent's tool call, held to the strict rules (`Rules.AddRequest.strict`). */
   readonly strict?: boolean | undefined;
 }

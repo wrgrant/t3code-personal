@@ -53,6 +53,11 @@ const VaultRefs = Schema.Array(
     "The vault project, area of focus or goal this item serves, as references only: a vault path or gtd-id (p-jrcdnk). Optional; on update it replaces the list, and [] unlinks it.",
 });
 
+const NextActionParam = Schema.String.annotate({
+  description:
+    'Your next concrete step on an active item, in a few words ("Run the sync, then stage slot b"); or the ref or id of another item that is that step; or "title" when the title already says it. You see it every turn and in this item\'s wakes, so it survives a restart or compaction. "" clears it.',
+});
+
 const PresentedDependency = Schema.Struct({
   kind: Schema.String,
   ref: Schema.String,
@@ -101,6 +106,8 @@ const Item = Schema.Struct({
   wakeAt: Schema.optionalKey(Schema.String),
   deadline: Schema.optionalKey(Schema.String),
   eventId: Schema.optionalKey(Schema.String),
+  /** The owner's next step on an open item. */
+  nextAction: Schema.optionalKey(Schema.String),
   vaultRefs: Schema.optionalKey(
     Schema.Array(Schema.Struct({ kind: Schema.String, ref: Schema.String })),
   ),
@@ -146,6 +153,7 @@ const ItemAddTool = thread(
       deadline: Schema.optionalKey(Deadline),
       wakeAt: Schema.optionalKey(WakeAt),
       vaultRefs: Schema.optionalKey(VaultRefs),
+      nextAction: Schema.optionalKey(NextActionParam),
       eventId: Schema.optionalKey(
         Schema.String.annotate({
           description:
@@ -161,7 +169,7 @@ const ItemUpdateTool = thread(
   Tool.make("item_update", {
     ...shared,
     description:
-      "Update a work item by ref (W2, in this thread) or id: status, title, links (merged), note, blockedOn (replaces the list) or wakeAt. Blocking an item needs `blockedOn`; closing a deliverable as done needs `result`, `proven` and `evidence`. Mark it `done` or `dropped` to close it. T3 has no Someday status: to pause a job, drop it with `result` saying where the idea now lives in the vault (the Someday/Maybe list or the project note, also as `vaultRefs`); pick it up later by reopening it (same id and history) or with a new item whose `links.resumes` names it. Pass an empty `note` or `wakeAt` to clear it. To ask William for something, raise a t3_request_decision card on the item.",
+      "Update a work item by ref (W2, in this thread) or id: status, title, links (merged), note, nextAction, blockedOn (replaces the list) or wakeAt. Keep `nextAction` on an active item whose next step isn't its title. Blocking an item needs `blockedOn`; closing a deliverable as done needs `result`, `proven` and `evidence`. Mark it `done` or `dropped` to close it. T3 has no Someday status: to pause a job, drop it with `result` saying where the idea now lives in the vault (the Someday/Maybe list or the project note, also as `vaultRefs`); pick it up later by reopening it (same id and history) or with a new item whose `links.resumes` names it. Pass an empty `note` or `wakeAt` to clear it. To ask William for something, raise a t3_request_decision card on the item.",
     parameters: Schema.Struct({
       item: Schema.String.annotate({ description: "Ref such as W2, or the item id." }),
       status: Schema.optionalKey(Status),
@@ -172,6 +180,7 @@ const ItemUpdateTool = thread(
       noCheckDate: Schema.optionalKey(NoCheckDate),
       deadline: Schema.optionalKey(Deadline),
       vaultRefs: Schema.optionalKey(VaultRefs),
+      nextAction: Schema.optionalKey(NextActionParam),
       wakeAt: Schema.optionalKey(WakeAt),
       result: Schema.optionalKey(
         Schema.String.annotate({

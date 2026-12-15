@@ -23,6 +23,7 @@ const item = (overrides: Partial<WorkItem>): WorkItem => ({
   takenUpAt: null,
   proofRequired: false,
   vaultRefs: [],
+  nextAction: null,
   wakeVersion: 0,
   revision: 0,
   createdAt: 0,

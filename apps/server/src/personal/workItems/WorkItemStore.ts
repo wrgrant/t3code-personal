@@ -61,6 +61,11 @@ export interface VaultRef {
   readonly ref: string;
 }
 
+export type NextAction =
+  | { readonly text: string }
+  | { readonly item: string }
+  | { readonly title: true };
+
 export interface WorkItemLinks {
   readonly prUrl?: string | undefined;
   readonly workerThreadId?: string | undefined;
@@ -92,6 +97,11 @@ export interface WorkItem {
   readonly wakeAt: number | null;
   /** William's latest answer to a card on this item, in his words, and when (epoch ms). */
   readonly answer: WorkItemAnswer | null;
+  /**
+   * The owner's next concrete step: its words, `{ item }` for another item that is that step, or
+   * `{ title: true }` when the item's own title already says it.
+   */
+  readonly nextAction: NextAction | null;
   /** The vault project, area or goal it serves; empty when unlinked. */
   readonly vaultRefs: ReadonlyArray<VaultRef>;
   /** The requester's id for the request that made it: a retry with the same id finds this item. */
@@ -141,6 +151,7 @@ export interface WorkItemInput {
   readonly wakeAt?: number | undefined;
   readonly eventId?: string | undefined;
   readonly vaultRefs?: ReadonlyArray<VaultRef> | undefined;
+  readonly nextAction?: NextAction | undefined;
 }
 
 export interface WorkItemPatch {
@@ -162,6 +173,8 @@ export interface WorkItemPatch {
   readonly wakeAt?: number | null | undefined;
   /** William's answer to the item's card (`rules.ts` `settleAnswer`). */
   readonly answer?: WorkItemAnswer | undefined;
+  /** `null` clears it. */
+  readonly nextAction?: NextAction | null | undefined;
   /** Replaces the list; empty unlinks it. */
   readonly vaultRefs?: ReadonlyArray<VaultRef> | undefined;
   /** What came of it; `null` clears it. */
@@ -370,6 +383,7 @@ interface Row {
   readonly taken_up_at: number | null;
   readonly proof_rule: number | null;
   readonly vault_refs: string | null;
+  readonly next_action: string | null;
   readonly wake_version: number;
   readonly revision: number;
   readonly created_at: number;
@@ -518,6 +532,18 @@ const toVaultRefs = (raw: string | null | undefined): ReadonlyArray<VaultRef> =>
   }
 };
 
+const toNextAction = (raw: string | null | undefined): NextAction | null => {
+  if (raw === null || raw === undefined) return null;
+  try {
+    const parsed = JSON.parse(raw) as { text?: unknown; item?: unknown; title?: unknown };
+    if (typeof parsed?.text === "string") return { text: parsed.text };
+    if (typeof parsed?.item === "string") return { item: parsed.item };
+    return parsed?.title === true ? { title: true } : null;
+  } catch {
+    return null;
+  }
+};
+
 const vaultRefsJson = (refs: ReadonlyArray<VaultRef> | undefined) =>
   refs === undefined || refs.length === 0 ? null : JSON.stringify(refs);
 
@@ -566,6 +592,7 @@ const toItem = (row: Row): WorkItem => ({
       ? null
       : { text: row.answer, at: row.answered_at ?? row.updated_at },
   vaultRefs: toVaultRefs(row.vault_refs),
+  nextAction: toNextAction(row.next_action),
   eventId: row.source_event ?? null,
   takenUpAt: row.taken_up_at ?? null,
   result: toResult(row.result),
@@ -647,6 +674,7 @@ export class WorkItemStore {
       // Rows from before the proof rule read 0 and close as they always did.
       this.#addColumn("work_items", "proof_rule", "INTEGER NOT NULL DEFAULT 0");
       this.#addColumn("work_items", "vault_refs", "TEXT");
+      this.#addColumn("work_items", "next_action", "TEXT");
       this.#db.exec(
         "CREATE UNIQUE INDEX IF NOT EXISTS work_items_source_event ON work_items (requester, source_event) WHERE source_event IS NOT NULL",
       );
@@ -689,8 +717,8 @@ export class WorkItemStore {
     this.#db
       .prepare(
         `INSERT INTO work_items
-          (id, owner_thread_id, seq, requester, title, status, needs, due, links, note, blocked_on, deadline, wake_at, source_event, vault_refs, proof_rule, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+          (id, owner_thread_id, seq, requester, title, status, needs, due, links, note, blocked_on, deadline, wake_at, source_event, vault_refs, next_action, proof_rule, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
       )
       .run(
         id,
@@ -708,6 +736,7 @@ export class WorkItemStore {
         input.wakeAt ?? null,
         input.eventId ?? null,
         vaultRefsJson(input.vaultRefs),
+        input.nextAction === undefined ? null : JSON.stringify(input.nextAction),
         now,
         now,
       );
@@ -748,7 +777,7 @@ export class WorkItemStore {
     const status = patch.status ?? current.status;
     this.#db
       .prepare(
-        `UPDATE work_items SET title = ?, status = ?, needs = ?, due = ?, links = ?, note = ?, blocked_on = ?, deadline = ?, vault_refs = ?, wake_at = ?,
+        `UPDATE work_items SET title = ?, status = ?, needs = ?, due = ?, links = ?, note = ?, blocked_on = ?, deadline = ?, vault_refs = ?, next_action = ?, wake_at = ?,
            answer = ?, answered_at = ?, result = ?, wake_version = wake_version + ?, revision = revision + 1, updated_at = ?
          WHERE id = ?`,
       )
@@ -762,6 +791,10 @@ export class WorkItemStore {
         status === "blocked" ? dependenciesJson(patch.blockedOn ?? current.blockedOn) : null,
         patch.deadline === undefined ? current.deadline : patch.deadline,
         vaultRefsJson(patch.vaultRefs ?? current.vaultRefs),
+        (() => {
+          const next = patch.nextAction === undefined ? current.nextAction : patch.nextAction;
+          return next === null ? null : JSON.stringify(next);
+        })(),
         patch.wakeAt === undefined ? current.wakeAt : patch.wakeAt,
         (patch.answer ?? current.answer)?.text ?? null,
         (patch.answer ?? current.answer)?.at ?? null,

@@ -1384,6 +1384,12 @@ it with `result` saying where the idea now lives (the vault's Someday/Maybe list
 note). A dropped item never wakes or nags. To pick it up, reopen it (same id, the next revision, its
 history kept) or add a new item whose `links.resumes` names it; `resumes` must name a dropped item.
 
+An active item carries its owner's next step in `nextAction`: a few words, the ref or id of another
+item that is that step, or `"title"` when the title already says it. The turn block shows it
+(`next: …`) and the item's wakes carry it, so it survives a restart or a compacted thread. An open
+item with no live step (none, or a linked item that has closed), no wait the server follows, no
+future wake and no open card is what the owner's health review reports; vault links play no part.
+
 Closing an item another thread assigned answers to that thread. Done wakes it with the result; a
 drop hands the item back (`Dropped <id> … · reason: … · handed back to replan, not done`), never as
 success or permission to go on. Agents must say why in `result` to drop an assignment. If the

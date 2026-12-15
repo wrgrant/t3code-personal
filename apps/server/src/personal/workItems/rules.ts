@@ -12,6 +12,7 @@ import {
   type WorkItemLinks,
   type WorkItemNeeds,
   type WorkItemPatch,
+  type NextAction,
   type VaultRef,
   type VaultRefKind,
   VAULT_REF_KINDS,
@@ -167,7 +168,33 @@ export interface AddRequest {
   /** The requester's id for this request: a retry with it returns the item it made, unchanged. */
   readonly eventId?: string | undefined;
   readonly vaultRefs?: ReadonlyArray<VaultRefInput> | undefined;
+  /** See `parseNextAction`. */
+  readonly nextAction?: string | undefined;
 }
+
+/**
+ * `nextAction` as writers give it: the step in words, an item ref or id (another item is that
+ * step), or "title" (the item's own title already says it). "" clears it.
+ */
+export const parseNextAction = (
+  store: WorkItemStore,
+  ownerThreadId: string,
+  selfId: string | undefined,
+  input: string | undefined,
+): RuleResult<NextAction | null | undefined> => {
+  if (input === undefined) return { ok: true, value: undefined };
+  const text = input.trim();
+  if (text === "") return { ok: true, value: null };
+  if (text.toLowerCase() === "title") return { ok: true, value: { title: true } };
+  if (/^(?:w\d+|wi_[0-9a-f]{12})$/iu.test(text)) {
+    const linked = store.find(text, ownerThreadId);
+    if (linked === undefined || linked.id === selfId) {
+      return fail("invalid_request", `nextAction names ${text}, which is no other work item.`);
+    }
+    return { ok: true, value: { item: linked.id } };
+  }
+  return { ok: true, value: { text } };
+};
 
 export interface VaultRefInput {
   readonly kind: string;
@@ -211,9 +238,11 @@ export const parseVaultRefs = (
 };
 
 /** A patch as writers send it: `blockedOn` and `vaultRefs` as given, checked here. */
-export type PatchRequest = Omit<WorkItemPatch, "blockedOn" | "vaultRefs"> & {
+export type PatchRequest = Omit<WorkItemPatch, "blockedOn" | "vaultRefs" | "nextAction"> & {
   readonly blockedOn?: ReadonlyArray<DependencyInput> | undefined;
   readonly vaultRefs?: ReadonlyArray<VaultRefInput> | undefined;
+  /** See `parseNextAction`. */
+  readonly nextAction?: string | undefined;
 };
 
 export interface WriteOptions {
@@ -267,6 +296,8 @@ export const addItem = (
     if (!deadline.ok) return fail("invalid_request", deadline.message.replace(/^due/u, "deadline"));
     const vaultRefs = parseVaultRefs(request.vaultRefs);
     if (!vaultRefs.ok) return vaultRefs;
+    const nextAction = parseNextAction(store, ownerThreadId, undefined, request.nextAction);
+    if (!nextAction.ok) return nextAction;
     const resumes = request.links?.resumes?.trim();
     if (resumes !== undefined && resumes !== "") {
       const paused = store.find(resumes, ownerThreadId);
@@ -293,6 +324,7 @@ export const addItem = (
         wakeAt,
         eventId,
         vaultRefs: vaultRefs.value,
+        nextAction: nextAction.value ?? undefined,
       },
       now,
     );
@@ -335,9 +367,11 @@ export const updateItem = (
     }
     const status = checkStatus(request.status, before.status);
     if (status !== undefined) return status;
-    const { blockedOn: depInput, vaultRefs: refInput, ...rest } = request;
+    const { blockedOn: depInput, vaultRefs: refInput, nextAction: nextInput, ...rest } = request;
     const vaultRefs = parseVaultRefs(refInput);
     if (!vaultRefs.ok) return vaultRefs;
+    const nextAction = parseNextAction(store, before.ownerThreadId, before.id, nextInput);
+    if (!nextAction.ok) return nextAction;
     const deps =
       depInput === undefined
         ? undefined
@@ -360,6 +394,7 @@ export const updateItem = (
       ...(endsWait && before.wakeAt !== null ? { wakeAt: null } : {}),
       ...(deadline?.ok === true ? { deadline: deadline.value ?? null } : {}),
       ...(vaultRefs.value === undefined ? {} : { vaultRefs: vaultRefs.value }),
+      ...(nextAction.value === undefined ? {} : { nextAction: nextAction.value }),
     };
     if (options.strict === true) {
       const resultAfter = patch.result === undefined ? before.result : patch.result;
@@ -422,6 +457,7 @@ const takesUp = (before: WorkItem, patch: WorkItemPatch) =>
   patch.links?.workerThreadId !== undefined ||
   (patch.blockedOn !== undefined && patch.blockedOn.length > 0) ||
   patch.result != null ||
+  (patch.nextAction !== undefined && patch.nextAction !== null) ||
   (patch.status !== undefined && patch.status !== before.status && patch.status !== "worker on it");
 
 /** An item another thread asked for: closing it answers to that thread. */
@@ -1062,6 +1098,38 @@ export const listOpenCards = (store: WorkItemStore, threadId: string | undefined
     .openCards(threadId === undefined ? undefined : { threadId })
     .map((card) => presentCard(card, store.get(card.itemId), now));
 
+/** The next step as one line: its words, the linked item's ref, or the title it reuses. */
+export const describeNextAction = (
+  item: Pick<WorkItem, "nextAction" | "title">,
+  store?: WorkItemStore,
+): string | undefined => {
+  const next = item.nextAction;
+  if (next === null) return undefined;
+  if ("text" in next) return next.text;
+  if ("title" in next) return item.title;
+  const linked = store?.get(next.item);
+  return linked === undefined ? `item ${next.item}` : `${linked.ref} ${linked.title}`;
+};
+
+/**
+ * An open item with nothing to carry it on: no live next step (its words, its title, or an open
+ * linked item), no wait the server follows, no future wake and no open card. The owner's review
+ * reports it; nothing else does. Vault links play no part.
+ */
+export const lacksNextStep = (store: WorkItemStore, item: WorkItem, now: number) => {
+  if (!isOpenStatus(item.status)) return false;
+  const next = item.nextAction;
+  if (next !== null) {
+    if (!("item" in next)) return false;
+    const linked = store.get(next.item);
+    if (linked !== undefined && isOpenStatus(linked.status)) return false;
+  }
+  if (item.wakeAt !== null && item.wakeAt > now) return false;
+  if (store.openCards({ itemId: item.id }).length > 0) return false;
+  const waits = item.blockedOn.some((dep) => dep.kind !== "date" && dep.resolvedAt === undefined);
+  return !(item.status === "blocked" && waits);
+};
+
 /**
  * What is wrong with an item that the store still accepts from before a rule: a `blocked` item that
  * doesn't say what it waits on, or one whose dependencies are all done.
@@ -1116,6 +1184,7 @@ export const presentItem = (item: WorkItem) => ({
         },
       }),
   ...(item.eventId === null ? {} : { eventId: item.eventId }),
+  ...(item.nextAction === null ? {} : { nextAction: describeNextAction(item) ?? item.title }),
   ...(item.vaultRefs.length === 0
     ? {}
     : { vaultRefs: item.vaultRefs.map((ref) => ({ kind: ref.kind, ref: ref.ref })) }),

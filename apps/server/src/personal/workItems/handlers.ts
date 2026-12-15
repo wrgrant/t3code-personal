@@ -81,6 +81,7 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
         noCheckDate: input.noCheckDate,
         eventId: input.eventId,
         vaultRefs: input.vaultRefs,
+        nextAction: input.nextAction,
         strict: true,
       });
       return toToolItem(item);
@@ -113,6 +114,7 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
               }),
           ...(input.deadline === undefined ? {} : { deadline: input.deadline }),
           ...(input.vaultRefs === undefined ? {} : { vaultRefs: input.vaultRefs }),
+          ...(input.nextAction === undefined ? {} : { nextAction: input.nextAction }),
         },
         { strict: true, noCheckDate: input.noCheckDate, actor: caller },
       );

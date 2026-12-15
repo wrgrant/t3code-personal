@@ -1,6 +1,7 @@
 import type { WorkItemWakeReason } from "./schemas.ts";
 
 import { EVENT_HINT, EVENT_LABEL, itemEventOf } from "./eventRules.ts";
+import { describeNextAction } from "./rules.ts";
 import type { AgentNote, WorkItem } from "./WorkItemStore.ts";
 
 /** A wake about an item; routine notes render apart (`formatNoteDigest`). */
@@ -11,6 +12,15 @@ const linkParts = (item: WorkItem): string[] => [
   ...(item.links.workerThreadId ? [`worker thread ${item.links.workerThreadId}`] : []),
   ...(item.links.urls ?? []),
 ];
+
+const nextPart = (item: WorkItem, open: ReadonlyArray<WorkItem>): string[] => {
+  const next = item.nextAction;
+  if (next === null) return [];
+  const linked = "item" in next ? open.find((other) => other.id === next.item) : undefined;
+  return [
+    `next: ${linked === undefined ? describeNextAction(item) : `${linked.ref} ${linked.title}`}`,
+  ];
+};
 
 const vaultPart = (item: WorkItem): string[] =>
   item.vaultRefs.length === 0
@@ -34,9 +44,10 @@ const blockedPart = (item: WorkItem): string[] => {
 };
 
 /** `W2 [blocked] Ship the login fix · blocked on: item wi_… · PR https://…` */
-const formatItemLine = (item: WorkItem): string =>
+const formatItemLine = (item: WorkItem, open: ReadonlyArray<WorkItem> = []): string =>
   [
     `${item.ref} [${item.status}] ${item.title}`,
+    ...nextPart(item, open),
     ...blockedPart(item),
     ...deadlinePart(item),
     ...vaultPart(item),
@@ -59,7 +70,7 @@ export const formatTurnBlock = (input: {
   const lines: string[] = [];
   if (input.open.length > 0 || input.closed.length > 0) {
     lines.push("Work items (yours to keep current with item_add / item_update):");
-    for (const item of input.open) lines.push(`- ${formatItemLine(item)}`);
+    for (const item of input.open) lines.push(`- ${formatItemLine(item, input.open)}`);
     const waiting = input.open.filter((item) => item.status === "waiting on William");
     if (waiting.length > 0) {
       lines.push(`Waiting on William: ${waiting.map((item) => item.ref).join(", ")}`);
@@ -97,7 +108,7 @@ export const formatWakeLine = ({ item, reason, dependents }: Wake): string => {
             ? "Due"
             : "Assigned";
   const ref = reason.kind === "done" || reason.kind === "dropped" ? item.id : item.ref;
-  return `${label} ${ref} ${shortTitle}${answerSuffix(item, reason)}${handbackSuffix(item, reason, dependents)}${checkSuffix(item, reason)}`;
+  return `${label} ${ref} ${shortTitle}${answerSuffix(item, reason)}${handbackSuffix(item, reason, dependents)}${checkSuffix(item, reason)}${nextSuffix(item, reason)}`;
 };
 
 /** A drop is a handback, not a result: why, what of yours still waits on it, and what to do. */
@@ -123,6 +134,13 @@ const provenSuffix = (item: WorkItem) => {
   const scope = result.proven === undefined ? "" : `${result.proven}: `;
   const evidence = result.evidence === undefined ? "" : ` (evidence: ${clip(result.evidence)})`;
   return ` · ${scope}${clip(result.text)}${evidence}`;
+};
+
+/** The owner's next step rides on each wake about its open item, so a handoff carries it. */
+const nextSuffix = (item: WorkItem, reason: WorkItemWakeReason) => {
+  if (reason.kind === "done" || reason.kind === "dropped") return "";
+  const next = describeNextAction(item);
+  return next === undefined || next === item.title ? "" : ` · next: ${clip(next)}`;
 };
 
 /** A blocked item's check: what it waits on, so the owner knows what to look at. */

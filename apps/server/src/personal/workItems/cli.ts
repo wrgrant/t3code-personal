@@ -23,13 +23,13 @@ Commands:
   add     --thread <ownerThreadId> --title <text> [--requester william|<name>|<threadId>]
           [--status <s>] [--note <text>] [--wake <iso>] [--link <url>]... [--pr <url>]
           [--worker <threadId>] [--blocked-on <kind>:<ref>]... [--deadline <date>]
-          [--event-id <id>] [--vault-ref project|area|goal:<path or gtd-id>]... [--no-wake]
+          [--event-id <id>] [--vault-ref project|area|goal:<path or gtd-id>]... [--next <step>] [--no-wake]
           --event-id: the requester's id for this request; adding again with it returns the
           same item and wakes no one.
           Adds an item and wakes the owner thread with it (unless --no-wake).
   update  <ref|id> --thread <id> [--status <s>] [--title <text>] [--note <text>] [--wake <iso>]
           [--link <url>]... [--pr <url>] [--worker <threadId>] [--blocked-on <kind>:<ref>]...
-          [--result <text>] [--deadline <date>] [--vault-ref <kind>:<ref>]... An empty --note or --wake clears it. Done wakes the requester
+          [--result <text>] [--deadline <date>] [--vault-ref <kind>:<ref>]... [--next <step|ref|title>] An empty --note or --wake clears it. Done wakes the requester
           thread; dropping another thread's item hands it back to that thread with --result as why.
   get     <ref|id> [--thread <id>]   (--thread is needed for a ref like W2)
   list    [--thread <id>] [--all (include done and dropped)] [--wakes (only items with a wake)]
@@ -154,6 +154,7 @@ const run = (argv: ReadonlyArray<string>) => {
           deadline: { type: "string" },
           "event-id": { type: "string" },
           "vault-ref": { type: "string", multiple: true },
+          next: { type: "string" },
           help: { type: "boolean", short: "h" },
         },
       });
@@ -246,6 +247,7 @@ const run = (argv: ReadonlyArray<string>) => {
               deadline: values.deadline,
               eventId: values["event-id"],
               vaultRefs,
+              nextAction: values.next,
               wakeOwner: values["no-wake"] !== true,
             },
             now,
@@ -271,6 +273,7 @@ const run = (argv: ReadonlyArray<string>) => {
               ...(values.result === undefined ? {} : { result: { text: values.result } }),
               ...(values.deadline === undefined ? {} : { deadline: values.deadline }),
               ...(vaultRefs === undefined ? {} : { vaultRefs }),
+              ...(values.next === undefined ? {} : { nextAction: values.next }),
             },
             now,
           ),
