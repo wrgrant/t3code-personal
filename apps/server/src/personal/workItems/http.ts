@@ -98,7 +98,7 @@ const openCardsRoute = HttpRouter.add(
   }),
 );
 
-/** The agent notes sent to a thread, routine and FYI, newest first. */
+/** The agent notes sent to a thread, routine and FYI, newest first (`presentThreadNotes`). */
 const notesRoute = HttpRouter.add(
   "GET",
   NOTES_ROUTE,
@@ -107,9 +107,14 @@ const notesRoute = HttpRouter.add(
     const params = new URLSearchParams(admitted.url.split("?", 2)[1] ?? "");
     const threadId = params.get("threadId");
     if (!threadId) return refusal(400, "invalid_request");
-    const notes = yield* WorkItems.presentThreadNotes(threadId).pipe(Effect.option);
+    // `messageIds` (comma-separated) asks for the notes of those messages' turns only.
+    const messageIds = params
+      .get("messageIds")
+      ?.split(",")
+      .filter((id) => id !== "");
+    const notes = yield* WorkItems.presentThreadNotes(threadId, messageIds).pipe(Effect.option);
     if (notes._tag === "None") return refusal(503, "unavailable");
-    return HttpServerResponse.jsonUnsafe({ notes: notes.value }, { headers: NO_STORE });
+    return HttpServerResponse.jsonUnsafe(notes.value, { headers: NO_STORE });
   }),
 );
 

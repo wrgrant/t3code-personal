@@ -65,6 +65,35 @@ const turn = (
   },
 ];
 
+const notification = (messageId: string, run: RunId, at: string): TimelineEntry => {
+  const item = {
+    type: "notification",
+    runId: run,
+    source: { kind: "system" },
+    outcome: "updated",
+    summary: "Assigned W1 Check the export",
+  };
+  const id = `turn-item:message:${encodeURIComponent(messageId)}`;
+  return {
+    id,
+    kind: "work",
+    createdAt: at,
+    entry: {
+      id,
+      createdAt: at,
+      runId: run,
+      label: item.summary,
+      tone: "info",
+      itemType: "notification",
+      structuredPayload: item as never,
+      projectedItem: { item } as never,
+    },
+  };
+};
+
+const WAKE = "personal-work-item-batch-message:b1";
+const NOTICE = "personal-restart-notice:q1";
+
 const rowsFor = (entries: TimelineEntry[], background: ReadonlySet<RunId> | undefined) =>
   deriveMessagesTimelineRows({
     timelineEntries: entries,
@@ -96,6 +125,37 @@ describe("backgroundRunIds", () => {
       userMessage("steer", steered, william, "2026-12-15T08:21:00Z"),
     ]);
     expect([...ids]).toEqual([runId]);
+  });
+});
+
+describe("review 2 M1: runs T3's own notification rows started", () => {
+  it("a work-item wake's run folds once the server has named the answer wakes", () => {
+    const entries = turn(notification(WAKE, runId, "2026-12-15T08:00:00Z"));
+    expect([...backgroundRunIds(entries, new Set())]).toEqual([runId]);
+    // Until the server has said which wakes carried an answer, nothing folds.
+    expect([...backgroundRunIds(entries, undefined)]).toEqual([]);
+    const rows = rowsFor(entries, backgroundRunIds(entries, new Set()));
+    expect(rows.map((row) => row.kind)).toEqual(["work", "turn-fold"]);
+    expect(rows[1]).toMatchObject({ label: "Background · worked for 2m 0s" });
+  });
+
+  it("a wake carrying William's card answer never folds", () => {
+    const entries = turn(notification(WAKE, runId, "2026-12-15T08:00:00Z"));
+    const ids = backgroundRunIds(entries, new Set([WAKE]));
+    expect([...ids]).toEqual([]);
+    expect(rowsFor(entries, ids).map((row) => row.id)).toContain("assistant-final-entry");
+  });
+
+  it("a restart notice's run folds", () => {
+    const entries = turn(notification(NOTICE, runId, "2026-12-15T08:00:00Z"));
+    expect([...backgroundRunIds(entries, undefined)]).toEqual([runId]);
+  });
+
+  it("a wake run William steered into stays his", () => {
+    const entries = turn(notification(WAKE, runId, "2026-12-15T08:00:00Z"), [
+      userMessage("steer", runId, william, "2026-12-15T08:00:01Z"),
+    ]);
+    expect([...backgroundRunIds(entries, new Set())]).toEqual([]);
   });
 });
 

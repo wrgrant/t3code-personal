@@ -5,19 +5,39 @@ import { msg } from "gt-react";
 import type { MessageResolver } from "~/i18n/messages";
 
 import type { TimelineEntry } from "~/session-logic";
+import { notificationMessageId, serverNoticeKind } from "./agentNotes";
 
 /** Agent threads whose background turns fold whole (the design's David pilot). */
 export const BACKGROUND_FOLD_SOULS: ReadonlySet<string> = new Set(["david"]);
 
 /**
- * The runs background work started: every user message in the run came from an agent, T3 itself
- * (a work-item wake, a restart notice) or an automation. A run William or a guest spoke into,
- * even as a steer, is his and stays as it is. Read from trusted authorship, never message text.
+ * Runs only agents, automations, a work-item wake or a restart notice spoke into. A run William or
+ * a guest spoke into (even a steer) stays his, as does one a wake carrying his card answer started
+ * (`answerWakeIds`; while unknown, no wake run folds). Trusted authorship and ids, never text.
  */
-export function backgroundRunIds(entries: ReadonlyArray<TimelineEntry>): ReadonlySet<RunId> {
+export function backgroundRunIds(
+  entries: ReadonlyArray<TimelineEntry>,
+  answerWakeIds?: ReadonlySet<string>,
+): ReadonlySet<RunId> {
   const background = new Set<RunId>();
   const human = new Set<RunId>();
   for (const entry of entries) {
+    if (entry.kind === "work" && entry.entry.itemType === "notification") {
+      const runId = entry.entry.runId;
+      if (runId == null) continue;
+      const messageId = notificationMessageId(entry.entry.id);
+      const notice = serverNoticeKind(messageId);
+      const source = entry.entry.projectedItem?.item;
+      if (notice === null || source?.type !== "notification" || source.source.kind !== "system") {
+        continue;
+      }
+      if (notice === "restart" || (answerWakeIds !== undefined && !answerWakeIds.has(messageId!))) {
+        background.add(runId);
+      } else {
+        human.add(runId);
+      }
+      continue;
+    }
     if (entry.kind !== "message" || entry.message.role !== "user") continue;
     const runId = entry.message.runId;
     if (runId === null) continue;

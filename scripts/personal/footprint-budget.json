@@ -58,7 +58,7 @@
     "apps/web/src/components/settings/SettingsPanels.tsx": {
       "lines": 2,
       "feature": "forkAttribution",
-      "why": "Settings \u203a About is inline JSX with no slot; one row shows the unofficial-fork attribution the trademark policy requires."
+      "why": "Settings › About is inline JSX with no slot; one row shows the unofficial-fork attribution the trademark policy requires."
     },
     "apps/mobile/src/features/settings/SettingsAboutRouteScreen.tsx": {
       "lines": 2,
@@ -573,6 +573,11 @@
       "lines": 2,
       "feature": "agentDelivery",
       "why": "The rows input is built inline here; one line passes useBackgroundRunIds (personal/agentNotes), plus its import."
+    },
+    "apps/web/src/components/chat/TimelineWorkEntryRow.tsx": {
+      "lines": 3,
+      "feature": "agentDelivery",
+      "why": "A notification row is inline JSX with no slot; one wrapper (PersonalWorkEntryLines) mounts the agent-notes line under a work-item wake that took notes along."
     }
   }
 }

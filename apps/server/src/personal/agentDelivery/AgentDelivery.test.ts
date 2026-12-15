@@ -62,6 +62,8 @@ const harness = <A, E>(
     readonly sent: Sent[];
     readonly busy: Set<string>;
     readonly upstreamSends: string[];
+    /** Runs once while the wake sweep reads David's shell, as a turn starting at that moment. */
+    readonly duringShellRead: { effect: Effect.Effect<unknown> | undefined };
     readonly send: (
       input: Partial<OrchestratorMcpThreadSendInput> & { readonly message: string },
       options?: SendOptions,
@@ -73,6 +75,7 @@ const harness = <A, E>(
     const sent: Sent[] = [];
     const busy = new Set<string>();
     const upstreamSends: string[] = [];
+    const duringShellRead: { effect: Effect.Effect<unknown> | undefined } = { effect: undefined };
     let calls = 0;
     let options: SendOptions = {};
     WorkItems.setStoreForTests(store);
@@ -81,12 +84,18 @@ const harness = <A, E>(
     const firstMessage = () => options.firstMessage ?? agentMessage("m:first");
     const threadManagement = {
       getThreadShell: (threadId: string) =>
-        Effect.succeed({
-          ...liveThreadShell(ThreadId.make(threadId), {
-            activeRunId: busy.has(threadId) ? RunId.make("run:busy") : null,
+        Effect.suspend(() => {
+          const during = duringShellRead.effect ?? Effect.void;
+          duringShellRead.effect = undefined;
+          return during;
+        }).pipe(
+          Effect.as({
+            ...liveThreadShell(ThreadId.make(threadId), {
+              activeRunId: busy.has(threadId) ? RunId.make("run:busy") : null,
+            }),
+            latestRunId: RunId.make(`run:${threadId}:latest`),
           }),
-          latestRunId: RunId.make(`run:${threadId}:latest`),
-        }),
+        ),
       getThreadRecords: (
         _threadId: string,
         fields: ReadonlyArray<string>,
@@ -157,7 +166,7 @@ const harness = <A, E>(
         return { delivery: held.delivery, runId: (held as { readonly runId?: string }).runId };
       });
     const layer = Layer.succeed(ThreadManagement.ThreadManagementService, threadManagement);
-    return yield* body({ store, sent, busy, upstreamSends, send }).pipe(
+    return yield* body({ store, sent, busy, upstreamSends, duringShellRead, send }).pipe(
       Effect.provide(layer),
       Effect.ensuring(
         Effect.sync(() => {
@@ -459,14 +468,14 @@ describe("agent delivery", () => {
         yield* send({ message: "first routine" }, { clientRequestId: "r1" });
         yield* send({ message: "second routine" }, { clientRequestId: "r2" });
         yield* send({ message: "filed only", delivery: "fyi" }, { clientRequestId: "f1" });
-        const before = yield* WorkItems.presentThreadNotes(DAVID);
+        const before = (yield* WorkItems.presentThreadNotes(DAVID)).notes;
         assert.deepStrictEqual(
           before.map((note) => note.deliveredMessageId),
           [null, null, null],
           "nothing has ridden a turn yet",
         );
         yield* WorkItems.withTurnContext(DAVID, false, "William: morning", "message:william-1");
-        const after = yield* WorkItems.presentThreadNotes(DAVID);
+        const after = (yield* WorkItems.presentThreadNotes(DAVID)).notes;
         const byId = new Map(after.map((note) => [note.eventId, note]));
         assert.strictEqual(byId.get("message:r1")!.deliveredMessageId, "message:william-1");
         assert.strictEqual(byId.get("message:r2")!.deliveredMessageId, "message:william-1");
@@ -477,7 +486,7 @@ describe("agent delivery", () => {
         // A later turn takes nothing and leaves the record where it was.
         yield* WorkItems.withTurnContext(DAVID, false, "William: thanks", "message:william-2");
         assert.strictEqual(
-          (yield* WorkItems.presentThreadNotes(DAVID)).filter(
+          (yield* WorkItems.presentThreadNotes(DAVID)).notes.filter(
             (note) => note.deliveredMessageId === "message:william-2",
           ).length,
           0,
@@ -487,11 +496,195 @@ describe("agent delivery", () => {
         yield* WorkItems.addItem(WORKER, { title: "Check the export", ownerThreadId: DAVID });
         yield* tick(1_000);
         assert.strictEqual(sent.length, 1);
-        const third = (yield* WorkItems.presentThreadNotes(DAVID)).find(
+        const third = (yield* WorkItems.presentThreadNotes(DAVID)).notes.find(
           (note) => note.eventId === "message:r3",
         );
         assert.strictEqual(third!.deliveredMessageId, sent[0]!.messageId);
         WorkItems.setTitleFinderForTests(undefined);
+      }),
+    ),
+  );
+
+  it.effect("review 2 H1: a retried turn start for the same message still carries its notes", () =>
+    harness(({ send }) =>
+      Effect.gen(function* () {
+        yield* send({ message: "worker finished the export" }, { clientRequestId: "r1" });
+        // First attempt builds the provider text, then the start fails before the provider reads it
+        // (a failed stopped-task read, a provider-thread load failure, a crash), and is retried.
+        const first = yield* WorkItems.withTurnContext(DAVID, false, "William: hi", "message:w1");
+        assert.include(first, "worker finished the export");
+        const retry = yield* WorkItems.withTurnContext(DAVID, false, "William: hi", "message:w1");
+        assert.include(retry, "worker finished the export", "the retried start lost the digest");
+      }),
+    ),
+  );
+
+  it.effect(
+    "review 2 H1: a start that fails and is retried carries its notes, and later ones",
+    () =>
+      harness(({ send }) =>
+        Effect.gen(function* () {
+          yield* send({ message: "export done" }, { clientRequestId: "r1" });
+          yield* send({ message: "tests green" }, { clientRequestId: "r2" });
+          yield* WorkItems.withTurnContext(DAVID, false, "William: morning", "message:w1");
+          // The start fails (a provider-thread load, a crash) and is retried; one more note lands.
+          yield* send({ message: "deploy staged" }, { clientRequestId: "r3" });
+          const retry = yield* WorkItems.withTurnContext(
+            DAVID,
+            false,
+            "William: morning",
+            "message:w1",
+          );
+          for (const text of ["export done", "tests green", "deploy staged"]) {
+            assert.include(retry, text);
+          }
+          assert.strictEqual(retry.split("export done").length, 2, "each note once");
+          // Another message's turn carries none of them.
+          assert.notInclude(yield* nextTurn("Heartbeat"), "export done");
+          assert.notInclude(
+            yield* WorkItems.withTurnContext(DAVID, false, "William: next", "message:w2"),
+            "export done",
+          );
+          const notes = (yield* WorkItems.presentThreadNotes(DAVID)).notes;
+          assert.deepStrictEqual(
+            notes.map((note) => note.deliveredMessageId),
+            ["message:w1", "message:w1", "message:w1"],
+          );
+        }),
+      ),
+  );
+
+  it.effect("review 2 M4: a turn that takes the notes while a wake is in flight wins them", () =>
+    harness(({ send, sent, duringShellRead }) =>
+      Effect.gen(function* () {
+        yield* send({ message: "note alpha" }, { clientRequestId: "r1" });
+        yield* send({ message: "note beta" }, { clientRequestId: "r2" });
+        yield* WorkItems.addItem(WORKER, { title: "Check the export", ownerThreadId: DAVID });
+        // The sweep reads the queue, then yields on David's shell; William's turn starts then.
+        let turn = "";
+        duringShellRead.effect = WorkItems.withTurnContext(
+          DAVID,
+          false,
+          "William: morning",
+          "message:w1",
+        ).pipe(Effect.tap((text) => Effect.sync(() => void (turn = text))));
+        yield* tick(1_000);
+        assert.include(turn, "note alpha");
+        assert.include(turn, "note beta");
+        assert.strictEqual(sent.length, 1, "the item wake still goes");
+        assert.strictEqual(sent[0]!.summary, "Assigned W1 Check the export");
+        assert.notInclude(sent[0]!.text, "note alpha", "the wake sends only what it claimed");
+        const notes = (yield* WorkItems.presentThreadNotes(DAVID)).notes;
+        assert.deepStrictEqual(
+          notes.map((note) => note.deliveredMessageId),
+          ["message:w1", "message:w1"],
+        );
+      }),
+    ),
+  );
+
+  it.effect("review 2 H1: a wake's own turn does not repeat the notes its text carries", () =>
+    harness(({ send, sent }) =>
+      Effect.gen(function* () {
+        yield* send({ message: "note alpha" }, { clientRequestId: "r1" });
+        yield* WorkItems.addItem(WORKER, { title: "Check the export", ownerThreadId: DAVID });
+        yield* tick(1_000);
+        assert.strictEqual(sent.length, 1);
+        assert.include(sent[0]!.text, "note alpha");
+        // A note lands after the wake went out but before its turn starts: that turn takes it.
+        yield* send({ message: "note gamma" }, { clientRequestId: "r2" });
+        const wakeId = sent[0]!.messageId;
+        for (const attempt of [1, 2]) {
+          const text = yield* WorkItems.withTurnContext(DAVID, false, sent[0]!.text, wakeId);
+          assert.strictEqual(text.split("note alpha").length, 2, `attempt ${attempt}: alpha once`);
+          assert.include(text, "note gamma", `attempt ${attempt}: gamma rides`);
+        }
+      }),
+    ),
+  );
+
+  it.effect("review 2 M3: waiting notes always show, and no turn's count is split", () =>
+    harness(({ send }) =>
+      Effect.gen(function* () {
+        // An old turn's note, older than everything else.
+        yield* send({ message: "old turn note" }, { clientRequestId: "stuck" });
+        yield* WorkItems.withTurnContext(DAVID, false, "William: last week", "message:old-turn");
+        yield* tick(1_000);
+        // Six notes ride one turn, then 98 FYI notes land after them.
+        for (let n = 0; n < 6; n++) {
+          yield* send({ message: `turn note ${n}` }, { clientRequestId: `t${n}` });
+          yield* tick(1_000);
+        }
+        yield* WorkItems.withTurnContext(DAVID, false, "William: morning", "message:w1");
+        for (let n = 0; n < 98; n++) {
+          yield* send({ message: `fyi ${n}`, delivery: "fyi" }, { clientRequestId: `f${n}` });
+          yield* tick(1_000);
+        }
+        yield* send({ message: "late waiting" }, { clientRequestId: "late" });
+        const page = yield* WorkItems.presentThreadNotes(DAVID);
+        assert.isTrue(page.truncated);
+        assert.strictEqual(
+          page.notes.filter((note) => note.deliveredMessageId === "message:w1").length,
+          6,
+          "the turn that straddles the cut keeps its count",
+        );
+        assert.isTrue(
+          page.notes.some((note) => note.eventId === "message:late"),
+          "waiting shows",
+        );
+        assert.isFalse(
+          page.notes.some((note) => note.eventId === "message:stuck"),
+          "past the cut",
+        );
+        // Older turns are read by the messages on screen.
+        const older = yield* WorkItems.presentThreadNotes(DAVID, ["message:old-turn"]);
+        assert.deepStrictEqual(
+          older.notes.map((note) => note.eventId),
+          ["message:stuck"],
+        );
+      }),
+    ),
+  );
+
+  it.effect("review 2 M3: a waiting note older than the newest 100 still shows", () =>
+    harness(({ send }) =>
+      Effect.gen(function* () {
+        yield* send({ message: "waiting since Monday" }, { clientRequestId: "old" });
+        yield* tick(1_000);
+        for (let n = 0; n < 120; n++) {
+          yield* send({ message: `fyi ${n}`, delivery: "fyi" }, { clientRequestId: `f${n}` });
+          yield* tick(1_000);
+        }
+        const page = yield* WorkItems.presentThreadNotes(DAVID);
+        assert.isTrue(page.truncated);
+        assert.strictEqual(page.notes.length, 101);
+        assert.isTrue(page.notes.some((note) => note.eventId === "message:old"));
+      }),
+    ),
+  );
+
+  it.effect("review 2 M1: the notes route names wakes that carried William's card answer", () =>
+    harness(({ store }) =>
+      Effect.gen(function* () {
+        const item = yield* WorkItems.addItem(DAVID, { title: "Book it", ownerThreadId: WORKER });
+        store.update(item.id, { status: "done", answer: { text: "Yes", at: 1 } }, 1);
+        const answered = `${WAKE_MESSAGE_PREFIX}answered`;
+        store.putWakeMessage(
+          answered,
+          JSON.stringify([{ itemId: item.id, reason: { kind: "done", ownerThreadId: WORKER } }]),
+          1,
+          0,
+        );
+        const other = yield* WorkItems.addItem(WORKER, { title: "Check", ownerThreadId: DAVID });
+        store.putWakeMessage(
+          `${WAKE_MESSAGE_PREFIX}plain`,
+          JSON.stringify([{ itemId: other.id, reason: { kind: "assigned", from: WORKER } }]),
+          1,
+          0,
+        );
+        const page = yield* WorkItems.presentThreadNotes(DAVID);
+        assert.deepStrictEqual(page.answerWakeIds, [answered]);
+        assert.deepStrictEqual((yield* WorkItems.presentThreadNotes(WORKER)).answerWakeIds, []);
       }),
     ),
   );

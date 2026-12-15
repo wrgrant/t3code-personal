@@ -91,43 +91,53 @@ function AgentNotesDialog({ threadRef }: { readonly threadRef: ScopedThreadRef }
               <T>No agent has sent this thread a batched or FYI note.</T>
             </p>
           ) : (
-            (["waiting", "fyi", "delivered"] as const).map((section) => {
-              const list = notes.filter((note) => sectionOf(note) === section);
-              if (list.length === 0) return null;
-              return (
-                <section key={section} className="mb-4">
-                  <h3 className="mb-1 text-xs font-medium text-muted-foreground">
-                    {titles[section]} · {list.length}
-                  </h3>
-                  <ul className="flex flex-col gap-2">
-                    {list.map((note) => (
-                      <li key={note.eventId} className="rounded-md border px-2 py-1.5">
-                        <div className="flex items-baseline gap-2 text-xs text-muted-foreground">
-                          {note.senderThreadId === null ? (
-                            <span>{gt`Outside client`}</span>
-                          ) : (
-                            <button
-                              type="button"
-                              className="truncate hover:text-foreground hover:underline"
-                              onClick={() => openSender(note.senderThreadId!)}
-                            >
-                              {note.senderTitle ?? note.senderThreadId}
-                            </button>
-                          )}
-                          <span className="ms-auto shrink-0">
-                            {new Date(note.createdAt).toLocaleString()}
-                          </span>
-                          <span className="min-w-0 truncate font-mono text-3xs opacity-60">
-                            {note.eventId}
-                          </span>
-                        </div>
-                        <p className="mt-1 break-words whitespace-pre-wrap">{note.text}</p>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              );
-            })
+            <>
+              {entry.truncated ? (
+                <p className="mb-3 text-xs text-muted-foreground" role="note">
+                  <T>
+                    Every waiting note, and the latest 100 filed and delivered ones. Older notes
+                    show under their messages and in item_list notes.
+                  </T>
+                </p>
+              ) : null}
+              {(["waiting", "fyi", "delivered"] as const).map((section) => {
+                const list = notes.filter((note) => sectionOf(note) === section);
+                if (list.length === 0) return null;
+                return (
+                  <section key={section} className="mb-4">
+                    <h3 className="mb-1 text-xs font-medium text-muted-foreground">
+                      {titles[section]} · {list.length}
+                    </h3>
+                    <ul className="flex flex-col gap-2">
+                      {list.map((note) => (
+                        <li key={note.eventId} className="rounded-md border px-2 py-1.5">
+                          <div className="flex items-baseline gap-2 text-xs text-muted-foreground">
+                            {note.senderThreadId === null ? (
+                              <span>{gt`Outside client`}</span>
+                            ) : (
+                              <button
+                                type="button"
+                                className="truncate hover:text-foreground hover:underline"
+                                onClick={() => openSender(note.senderThreadId!)}
+                              >
+                                {note.senderTitle ?? note.senderThreadId}
+                              </button>
+                            )}
+                            <span className="ms-auto shrink-0">
+                              {new Date(note.createdAt).toLocaleString()}
+                            </span>
+                            <span className="min-w-0 truncate font-mono text-3xs opacity-60">
+                              {note.eventId}
+                            </span>
+                          </div>
+                          <p className="mt-1 break-words whitespace-pre-wrap">{note.text}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                );
+              })}
+            </>
           )}
         </div>
       </DialogPopup>

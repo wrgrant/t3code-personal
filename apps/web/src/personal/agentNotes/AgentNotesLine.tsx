@@ -2,48 +2,131 @@ import { ChevronDownIcon, InboxIcon } from "lucide-react";
 import { useGT } from "gt-react";
 import { use, useEffect, useState } from "react";
 
-import { TimelineRowCtx, type TimelineRow } from "~/components/chat/timelineRowContext";
+import type { RunId } from "@t3tools/contracts";
+
+import {
+  TimelineRowActivityCtx,
+  TimelineRowCtx,
+  type TimelineRow,
+  type TimelineWorkEntry,
+} from "~/components/chat/timelineRowContext";
 import { cn } from "~/lib/utils";
-import { notesByMessage, shortNoteId, shortNoteText, shouldRefetchNotes } from "./agentNotes";
-import { loadThreadNotes, threadNotesKey, useAgentNotesStore } from "./agentNotesStore";
+import { useAgentRolesStore } from "../agents/agentRolesStore";
+import {
+  notesByMessage,
+  notificationMessageId,
+  serverNoticeKind,
+  shortNoteId,
+  shortNoteText,
+  shouldRefetchNotes,
+} from "./agentNotes";
+import {
+  loadMessageNotes,
+  loadThreadNotes,
+  threadNotesKey,
+  useAgentNotesStore,
+} from "./agentNotesStore";
+import { BACKGROUND_FOLD_SOULS } from "./backgroundFold";
 
 const EMPTY: ReadonlyArray<never> = [];
 
-/**
- * Under the message whose turn carried batched agent notes: one quiet line, "6 agent notes", that
- * opens to each note's sender thread, a short text and the note id. No notification, no sound.
- */
+/** Under a user message: the notes its turn carried. */
 export function AgentNotesLine(props: { readonly row: Extract<TimelineRow, { kind: "message" }> }) {
+  const { message } = props.row;
+  if (message.role !== "user") return null;
+  return (
+    <NotesLine
+      messageId={message.id}
+      createdAt={message.createdAt}
+      runId={message.runId ?? null}
+      align="end"
+    />
+  );
+}
+
+/** Under a work-item wake's notification row: the notes that went along with it. */
+export function WakeNotesLine(props: { readonly workEntry: TimelineWorkEntry }) {
+  const { workEntry } = props;
+  const messageId = notificationMessageId(workEntry.id);
+  if (serverNoticeKind(messageId) !== "wake") return null;
+  return (
+    <NotesLine
+      messageId={messageId!}
+      createdAt={workEntry.createdAt}
+      runId={workEntry.runId ?? null}
+      align="start"
+    />
+  );
+}
+
+/**
+ * One quiet line, "6 agent notes", that opens to each note's sender thread, a short text and the
+ * note id. No notification, no sound.
+ */
+function NotesLine(props: {
+  readonly messageId: string;
+  readonly createdAt: string;
+  readonly runId: RunId | null;
+  readonly align: "start" | "end";
+}) {
   const ctx = use(TimelineRowCtx);
+  const { latestRunId } = use(TimelineRowActivityCtx);
   const gt = useGT();
   const [expanded, setExpanded] = useState(false);
+  // A queued message's row appears when its run starts, which may be long after it was sent.
+  const [mountedAt] = useState(Date.now);
   const threadRef = ctx.threadRef;
   const id =
     threadRef === null ? null : threadNotesKey(threadRef.environmentId, threadRef.threadId);
   const entry = useAgentNotesStore((state) => (id === null ? undefined : state.threads[id]));
-  const message = props.row.message;
-  const grouped = notesByMessage(entry?.notes ?? EMPTY);
-  const notes = grouped.get(message.id);
+  // Only David's thread, or one that has had notes, keeps asking about new turns.
+  const foldSoul = useAgentRolesStore((state) => {
+    const slug = state.souls[ctx.routeThreadKey]?.slug;
+    return slug !== undefined && BACKGROUND_FOLD_SOULS.has(slug);
+  });
+  const { messageId, createdAt, runId } = props;
+  const notes = notesByMessage(entry?.notes ?? EMPTY).get(messageId);
+  const polls = foldSoul || (entry?.notes.length ?? 0) > 0;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a turn's notes are recorded on the server as it starts, a moment after its message
   useEffect(() => {
-    if (threadRef === null || message.role !== "user" || notes !== undefined) return;
+    if (threadRef === null || notes !== undefined) return;
     const fetchedAt = entry?.fetchedAt ?? null;
-    if (!shouldRefetchNotes({ messageCreatedAt: message.createdAt, fetchedAt, now: Date.now() })) {
-      return;
+    if (fetchedAt !== null && entry?.truncated === true) {
+      loadMessageNotes(threadRef.environmentId, threadRef.threadId, messageId);
     }
+    if (fetchedAt !== null && !polls) return;
+    const created = Date.parse(createdAt);
+    const anchor = runId !== null && runId === latestRunId ? Math.max(created, mountedAt) : created;
+    if (!shouldRefetchNotes({ anchor, fetchedAt, now: Date.now() })) return;
     const timer = window.setTimeout(
       () => void loadThreadNotes(threadRef.environmentId, threadRef.threadId),
       fetchedAt === null ? 0 : 1_500,
     );
     return () => window.clearTimeout(timer);
-  }, [threadRef, notes, entry?.fetchedAt, message.role, message.createdAt]);
+  }, [
+    threadRef,
+    notes,
+    entry?.fetchedAt,
+    entry?.truncated,
+    polls,
+    messageId,
+    createdAt,
+    runId,
+    latestRunId,
+    mountedAt,
+  ]);
 
   if (notes === undefined || notes.length === 0 || threadRef === null) return null;
   const summary =
     notes.length === 1 ? gt`1 agent note` : gt`${{ count: String(notes.length) }} agent notes`;
   return (
-    <div className="flex w-full max-w-[80%] flex-col items-end pe-1 text-xs text-muted-foreground">
+    <div
+      className={cn(
+        "flex w-full max-w-[80%] flex-col text-xs text-muted-foreground",
+        props.align === "end" ? "items-end pe-1" : "items-start ps-1",
+      )}
+    >
       <button
         type="button"
         aria-expanded={expanded}
@@ -59,9 +142,21 @@ export function AgentNotesLine(props: { readonly row: Extract<TimelineRow, { kin
         />
       </button>
       {expanded ? (
-        <ul className="flex max-w-full flex-col items-end gap-0.5" data-testid="agent-notes-list">
+        <ul
+          className={cn(
+            "flex max-w-full flex-col gap-0.5",
+            props.align === "end" ? "items-end" : "items-start",
+          )}
+          data-testid="agent-notes-list"
+        >
           {notes.map((note) => (
-            <li key={note.eventId} className="flex max-w-full items-baseline gap-1.5 px-1 text-end">
+            <li
+              key={note.eventId}
+              className={cn(
+                "flex max-w-full items-baseline gap-1.5 px-1",
+                props.align === "end" && "text-end",
+              )}
+            >
               {note.senderThreadId === null ? (
                 <span className="shrink-0">{gt`Outside client`}</span>
               ) : (

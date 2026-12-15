@@ -68,6 +68,7 @@ import type { MessageResolver } from "~/i18n/messages";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { FetchedToolOutput, TurnItemDetailStatus, V2ItemInspector } from "./V2ItemInspector";
 import { SubagentNotificationLink } from "./V2LifecycleRow";
+import { withPersonalWorkLines } from "~/personal/PersonalMessageLines";
 import {
   TimelineRowCtx,
   TimelineRowActivityCtx,
@@ -348,7 +349,7 @@ export const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: WorkEn
   const childThreadId =
     item?.type === "notification" ? notificationChildThreadId(item.source) : undefined;
   if (item?.type !== "notification" || childThreadId === undefined) {
-    return <WorkEntryLogRow {...props} />;
+    return withPersonalWorkLines(<WorkEntryLogRow {...props} />, props.workEntry);
   }
   const ctx = use(TimelineRowCtx);
   return (

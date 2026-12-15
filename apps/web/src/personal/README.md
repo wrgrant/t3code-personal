@@ -1105,6 +1105,11 @@ Agents can send each other informational notes without starting a turn for each 
 - `routine` files the note and queues it in the work-item wake outbox (`WorkItems.fileNote`). A
   note never starts a turn: it rides the recipient's next one, appended to the turn's text by the
   turn-context hook (`takeNoteDigest`, for every provider), or goes along with a live work-item wake.
+  The hook claims the queued notes for the turn's message in one transaction (records the message
+  on each and takes it off the queue, `claimNotesFor`), then renders every note recorded under that
+  message, so a retried or recovered start of the same message carries the same notes. A wake
+  renders only the rows its batch actually froze, so a note a turn took meanwhile never goes twice,
+  and a wake's own turn leaves out the notes its text already carries.
   The digest shows the first 20 notes in full (600 characters, marked when cut), then one short
   line for each of the rest; every line names the note's event id.
 - `fyi` files the note and never delivers it: it is not a thread message, so no provider resume or
@@ -1149,27 +1154,37 @@ them separately, with no notification or sound:
   (`personal/agentNotes/AgentNotesLine.tsx`). It opens to each note's sender thread (a click opens
   it), its first line and its note id. The turn-context hook records the carrying message on each
   note (`delivered_message_id`, set by `takeNoteDigest`, and by a work-item wake that takes notes
-  along); `GET /api/personal/work-items/notes?threadId=` returns the thread's notes with it.
+  along); `GET /api/personal/work-items/notes?threadId=` returns the thread's notes with it: every
+  note still waiting, the newest 100 delivered and FYI notes plus the rest of each turn those
+  touch (`truncated` says older ones exist), and the wakes that carried William's card answer
+  (`answerWakeIds`). `&messageIds=a,b` returns the notes of those messages' turns, which the line
+  asks for a message past the page. A work-item wake that took notes along shows the same line
+  under its notification row (`WakeNotesLine`). Only David's thread, or a thread that has had
+  notes, keeps asking about new turns, and a queued message is asked about when its run starts.
 - **Agent notes for this thread** (Cmd+K) lists every note sent to the open thread in full:
   waiting, filed FYI notes (never delivered), and delivered ones, each with its sender and id.
 - **Background turns fold whole in David's thread** (`BACKGROUND_FOLD_SOULS`). A finished run in
-  which every user message came from an agent, T3 (a work-item wake, a restart notice) or an
-  automation folds into upstream's turn-fold row with its answer, labelled
-  "Background · worked for 2m". A run William or a guest spoke into, even as a steer, never folds.
+  which every user message came from an agent or an automation, or which a work-item wake or a
+  restart notice started, folds into upstream's turn-fold row with its answer, labelled
+  "Background · worked for 2m". The wake's notification row stays visible. A run William or a
+  guest spoke into, even as a steer, never folds, and neither does a run a wake carrying his card
+  answer started. A notification row's message id is read back from its item id, which T3 derives
+  from it.
   Failed items, cards and other persistent cards stay outside the fold, as upstream already keeps
   them. The run's starting message keeps upstream's one-line agent fold.
 - **Not yet:** a way for an agent to promote one background result so it stays unfolded, failure
   and needs counts in the fold's label, and the phone app (its timeline has its own rows).
 
 - **Web hooks:** `TimelineUserMessageRow.tsx` mounts `PersonalMessageLines` (the memory recall
-  line and the notes line); `MessagesTimeline.tsx` passes `useBackgroundRunIds` as the rows input
+  line and the notes line); `TimelineWorkEntryRow.tsx` passes a plain work row through
+  `withPersonalWorkLines`, which adds the notes line under a wake's notification row; `MessagesTimeline.tsx` passes `useBackgroundRunIds` as the rows input
   `backgroundRunIds`; `MessagesTimeline.logic.ts` lets `deriveTurnFolds` fold the terminal answer
   of those runs and passes each fold's label through `personalBackgroundFoldLabel`.
 - **Why there:** the turn fold is computed inside `deriveTurnFolds` with no seam, and the terminal
   answer is the one entry it always keeps, so the fold has to learn which runs may lose it there;
   the label is built in the same loop.
 
-Files: `apps/web/src/personal/agentNotes/`, `apps/web/src/personal/PersonalMessageLines.tsx`, `apps/web/src/components/chat/TimelineUserMessageRow.tsx`, `apps/web/src/components/chat/MessagesTimeline.logic.ts`, `apps/web/src/components/chat/MessagesTimeline.tsx`, `apps/server/src/personal/workItems/http.ts`, `apps/server/src/personal/workItems/orchestratorHooks.ts`, `apps/server/src/personal/agentDelivery/`, `apps/server/src/personal/workItems/WorkItems.ts`, `apps/server/src/personal/workItems/WorkItemStore.ts`, `apps/server/src/personal/workItems/format.ts`, `apps/server/src/personal/agentRoles.ts`, `apps/server/src/mcp/OrchestratorMcpService.ts`, `packages/contracts/src/orchestratorMcp.ts`, `apps/server/src/cli/thread.ts`, `apps/server/src/workflows/WorkflowAgentLinks.ts`, `apps/server/src/peer/RemoteDelegation.ts`
+Files: `apps/web/src/personal/agentNotes/`, `apps/web/src/personal/PersonalMessageLines.tsx`, `apps/web/src/components/chat/TimelineUserMessageRow.tsx`, `apps/web/src/components/chat/TimelineWorkEntryRow.tsx`, `apps/web/src/components/chat/MessagesTimeline.logic.ts`, `apps/web/src/components/chat/MessagesTimeline.tsx`, `apps/server/src/personal/workItems/http.ts`, `apps/server/src/personal/workItems/orchestratorHooks.ts`, `apps/server/src/personal/agentDelivery/`, `apps/server/src/personal/workItems/WorkItems.ts`, `apps/server/src/personal/workItems/WorkItemStore.ts`, `apps/server/src/personal/workItems/format.ts`, `apps/server/src/personal/agentRoles.ts`, `apps/server/src/mcp/OrchestratorMcpService.ts`, `packages/contracts/src/orchestratorMcp.ts`, `apps/server/src/cli/thread.ts`, `apps/server/src/workflows/WorkflowAgentLinks.ts`, `apps/server/src/peer/RemoteDelegation.ts`
 
 ### `personalSettings`
 

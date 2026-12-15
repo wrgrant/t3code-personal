@@ -1047,6 +1047,32 @@ child.on("exit", (code) => process.exit(code ?? 0));
     foldLabel = (await fold.innerText()).trim();
   }
   await deliveryShot("3-background-fold");
+  // A routine note goes along with a work-item wake: the wake's row shows the note's line, and
+  // the turn the wake started folds as Background (review 2, M1 and M2).
+  let wakeSummary = "";
+  let wakeFolds = 0;
+  if (!before) {
+    await callTool("t3_thread_send", {
+      threadId: davidThread,
+      message: "Export job finished; 3 files uploaded.",
+      delivery: "routine",
+      clientRequestId: "note-wake",
+    });
+    await callTool("item_add", { title: "Check the export", ownerThreadId: davidThread });
+    const wakeLine = page.getByTestId("agent-notes-line").nth(1);
+    await wakeLine.waitFor({ timeout: 60_000 });
+    wakeSummary = (await wakeLine.innerText()).trim();
+    if (wakeSummary !== "1 agent note") throw new Error(`Wake notes line: "${wakeSummary}"`);
+    await waitFor(
+      async () => (await page.getByText(/^Background · /u).count()) >= 2,
+      "the wake's turn to fold",
+    );
+    wakeFolds = await page.getByText(/^Background · /u).count();
+    await wakeLine.click();
+    await page.getByTestId("agent-notes-list").getByText("Export job finished").first().waitFor();
+    await deliveryShot("5-wake-notes");
+    await wakeLine.click();
+  }
   if (!before) {
     await runCommand("Agent notes for this thread");
     const notesDialog = page.getByTestId("agent-notes");
@@ -1086,7 +1112,7 @@ child.on("exit", (code) => process.exit(code ?? 0));
   console.log(
     before
       ? "Agent delivery: before screenshots only"
-      : `Agent delivery: "${notesSummary}" under William's message; "${foldLabel}" for the agent-started turn; the notes list shows the FYI note`,
+      : `Agent delivery: "${notesSummary}" under William's message; "${foldLabel}" for the agent-started turn; "${wakeSummary}" under the work-item wake, whose turn folds too (${wakeFolds} Background folds); the notes list shows the FYI note`,
   );
   const focus = await focusGuard.stop();
   console.log(describeFocusReport(focus));

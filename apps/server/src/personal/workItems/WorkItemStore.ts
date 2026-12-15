@@ -1098,7 +1098,14 @@ export class WorkItemStore {
     }));
   }
 
-  freezeWakeBatch(keys: ReadonlyArray<string>): string {
+  /**
+   * Claims the still-unclaimed rows among `keys` for a new batch. Returns its id and the rows it
+   * actually claimed: a row another writer took or froze meanwhile is not among them.
+   */
+  freezeWakeBatch(keys: ReadonlyArray<string>): {
+    readonly batchId: string;
+    readonly rows: QueuedWake[];
+  } {
     const { id } = this.#db.prepare("SELECT lower(hex(randomblob(16))) AS id").get() as {
       id: string;
     };
@@ -1107,7 +1114,12 @@ export class WorkItemStore {
         "UPDATE wake_outbox SET batch_id = ? WHERE batch_id IS NULL AND key IN (SELECT value FROM json_each(?))",
       )
       .run(id, JSON.stringify(keys));
-    return id;
+    return { batchId: id, rows: this.wakeBatch(id) };
+  }
+
+  /** The rows frozen into batch `batchId`. */
+  wakeBatch(batchId: string): QueuedWake[] {
+    return this.queuedWakes().filter((row) => row.batchId === batchId);
   }
 
   releaseWakeBatch(batchId: string): void {
@@ -1189,6 +1201,50 @@ export class WorkItemStore {
     return rows.map(toNote);
   }
 
+  /** One thread's routine notes still waiting for a turn, all of them, newest first. */
+  waitingNotes(threadId: string): AgentNote[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT ${NOTE_COLUMNS} FROM agent_notes
+         WHERE thread_id = ? AND class = 'routine' AND delivered_message_id IS NULL
+         ORDER BY created_at DESC, event_id DESC`,
+      )
+      .all(threadId) as unknown as NoteRow[];
+    return rows.map(toNote);
+  }
+
+  /** One thread's delivered and FYI notes, newest first, at most `limit`. */
+  settledNotes(threadId: string, limit: number): AgentNote[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT ${NOTE_COLUMNS} FROM agent_notes
+         WHERE thread_id = ? AND (class <> 'routine' OR delivered_message_id IS NOT NULL)
+         ORDER BY created_at DESC, event_id DESC LIMIT ?`,
+      )
+      .all(threadId, limit) as unknown as NoteRow[];
+    return rows.map(toNote);
+  }
+
+  /** Every note of `threadId` that rode the turn of one of `messageIds`. */
+  notesDeliveredWith(threadId: string, messageIds: ReadonlyArray<string>): AgentNote[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT ${NOTE_COLUMNS} FROM agent_notes
+         WHERE thread_id = ? AND delivered_message_id IN (SELECT value FROM json_each(?))
+         ORDER BY created_at DESC, event_id DESC`,
+      )
+      .all(threadId, JSON.stringify(messageIds)) as unknown as NoteRow[];
+    return rows.map(toNote);
+  }
+
+  /** Every kept wake message id with its stored item references. */
+  wakeMessages(): Array<{ readonly messageId: string; readonly items: string }> {
+    const rows = this.#db
+      .prepare("SELECT message_id, items FROM wake_messages")
+      .all() as unknown as Array<{ message_id: string; items: string }>;
+    return rows.map((row) => ({ messageId: row.message_id, items: row.items }));
+  }
+
   /** Records the message whose turn carried these notes, so the thread can show them under it. */
   markNotesDelivered(eventIds: ReadonlyArray<string>, messageId: string): void {
     const update = this.#db.prepare(
@@ -1196,6 +1252,32 @@ export class WorkItemStore {
     );
     this.transaction(() => {
       for (const eventId of eventIds) update.run(messageId, eventId);
+    });
+  }
+
+  /**
+   * Claims `threadId`'s queued notes that no wake batch holds for the turn of `messageId`: in one
+   * transaction, records `messageId` on each and takes it off the queue. Returns every note of the
+   * thread recorded under `messageId`, so a retried or recovered start of the same message gets
+   * the same notes again. A note another message already carried stays with that one.
+   */
+  claimNotesFor(threadId: string, prefix: string, messageId: string): AgentNote[] {
+    return this.transaction(() => {
+      const rows = this.queuedWakes().filter(
+        (row) => row.threadId === threadId && row.batchId === null && row.itemId.startsWith(prefix),
+      );
+      this.markNotesDelivered(
+        rows.map((row) => row.itemId.slice(prefix.length)),
+        messageId,
+      );
+      this.deleteQueuedWakes(rows.map(({ key }) => key));
+      const notes = this.#db
+        .prepare(
+          `SELECT ${NOTE_COLUMNS} FROM agent_notes
+           WHERE thread_id = ? AND delivered_message_id = ? ORDER BY created_at, event_id`,
+        )
+        .all(threadId, messageId) as unknown as NoteRow[];
+      return notes.map(toNote);
     });
   }
 

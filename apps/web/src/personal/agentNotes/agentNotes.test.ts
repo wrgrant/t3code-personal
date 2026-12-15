@@ -3,6 +3,8 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   type AgentNote,
   notesByMessage,
+  notificationMessageId,
+  serverNoticeKind,
   shortNoteId,
   shortNoteText,
   shouldRefetchNotes,
@@ -57,22 +59,39 @@ describe("shortNoteId", () => {
 });
 
 describe("shouldRefetchNotes", () => {
-  const created = "2026-12-15T08:00:00.000Z";
-  const at = Date.parse(created);
-  it("asks once for any message, and again only while a recent message's turn starts", () => {
-    expect(shouldRefetchNotes({ messageCreatedAt: created, fetchedAt: null, now: at })).toBe(true);
+  const at = Date.parse("2026-12-15T08:00:00.000Z");
+  it("asks once for any message, and again only just after its anchor", () => {
+    expect(shouldRefetchNotes({ anchor: at, fetchedAt: null, now: at })).toBe(true);
+    expect(shouldRefetchNotes({ anchor: at, fetchedAt: at + 1_000, now: at + 2_000 })).toBe(true);
+    expect(shouldRefetchNotes({ anchor: at, fetchedAt: at + 6_000, now: at + 7_000 })).toBe(false);
+    expect(shouldRefetchNotes({ anchor: at, fetchedAt: at - 1_000, now: at + 3 * 60_000 })).toBe(
+      false,
+    );
+  });
+
+  it("review 2 L1: a queued message whose run starts minutes later is asked about then", () => {
+    const started = at + 4 * 60_000;
+    // Keyed on the message alone, the window had closed.
+    expect(shouldRefetchNotes({ anchor: at, fetchedAt: at + 1_000, now: started + 1_000 })).toBe(
+      false,
+    );
     expect(
-      shouldRefetchNotes({ messageCreatedAt: created, fetchedAt: at + 1_000, now: at + 2_000 }),
+      shouldRefetchNotes({ anchor: started, fetchedAt: at + 1_000, now: started + 1_000 }),
     ).toBe(true);
+  });
+});
+
+describe("notification rows", () => {
+  it("recover the message a row was sent as, and which of T3's own messages it is", () => {
+    const wake = notificationMessageId(
+      "turn-item:message:personal-work-item-batch-message%3Aabc123",
+    );
+    expect(wake).toBe("personal-work-item-batch-message:abc123");
+    expect(serverNoticeKind(wake)).toBe("wake");
     expect(
-      shouldRefetchNotes({ messageCreatedAt: created, fetchedAt: at + 6_000, now: at + 7_000 }),
-    ).toBe(false);
-    expect(
-      shouldRefetchNotes({
-        messageCreatedAt: created,
-        fetchedAt: at - 1_000,
-        now: at + 3 * 60_000,
-      }),
-    ).toBe(false);
+      serverNoticeKind(notificationMessageId("turn-item:message:personal-restart-notice%3Ar1")),
+    ).toBe("restart");
+    expect(serverNoticeKind(notificationMessageId("turn-item:message:mcp%3Aother"))).toBe(null);
+    expect(notificationMessageId("work-1")).toBe(null);
   });
 });
