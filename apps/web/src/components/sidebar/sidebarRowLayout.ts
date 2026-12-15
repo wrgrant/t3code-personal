@@ -1,6 +1,6 @@
 import type { SidebarRowToken } from "@t3tools/client-runtime/thread-row-layout";
 
-export * from "@t3tools/client-runtime/thread-row-layout";
+export * from "~/personal/sidebar/rowLayout";
 
 const SHARED_TEXT_CLASS_NAME = "min-w-0 max-w-max basis-0 grow-[100]";
 

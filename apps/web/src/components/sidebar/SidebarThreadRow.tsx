@@ -1,6 +1,6 @@
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { QuietConversationJoin, QuietRowTrailing } from "~/personal/sidebar/QuietRow";
-import { QUIET_SIDEBAR } from "~/personal/sidebar/quietSidebar";
+import { drawsQuietRow, QUIET_SIDEBAR } from "~/personal/sidebar/rowLayout";
 import { useQuietRow } from "~/personal/sidebar/usePersonalRowStatus";
 
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
@@ -268,7 +268,6 @@ const DIMMED_PROJECT_ICON_CLASS_NAME =
 export function SidebarProviderStack(props: {
   thread: SidebarThreadSummary;
   providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>;
-  quiet?: boolean;
 }) {
   const stack = resolveThreadProviderStack(props.thread);
   const currentInstanceId = stack[stack.length - 1]!;
@@ -287,17 +286,14 @@ export function SidebarProviderStack(props: {
       acpRegistryIconUrl={currentEntry.acpRegistryIconUrl}
       showBadge={showInstanceBadge}
       size="compact"
-      {...(props.quiet ? {} : { iconClassName: "opacity-60" })}
+      iconClassName="opacity-60"
     />
   );
+  if (stack.length === 1) {
+    return <span className="inline-flex shrink-0 items-center">{current}</span>;
+  }
   return (
-    <span
-      className={cn(
-        "inline-flex shrink-0 items-center",
-        props.quiet &&
-          "opacity-55 grayscale group-hover/sidebar-row:opacity-100 group-hover/sidebar-row:grayscale-0 group-focus-within/sidebar-row:opacity-100 group-focus-within/sidebar-row:grayscale-0",
-      )}
-    >
+    <span className="inline-flex shrink-0 items-center">
       {stack.slice(0, -1).map((instanceId) => {
         const entry = props.providerEntryByInstanceId.get(instanceId);
         if (entry === undefined) return null;
@@ -1037,9 +1033,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     readOpensPullRequestsInRightPanel,
     renamingTitle,
     thread,
-    variant,
     variantAction,
   } = props;
+  const variant = props.variant === "card" && drawsQuietRow(props.layout) ? "slim" : props.variant;
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   const threadKey = scopedThreadKey(threadRef);
   const canOperateThread = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
@@ -1623,7 +1619,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     <SidebarProviderStack
       thread={thread}
       providerEntryByInstanceId={props.providerEntryByInstanceId}
-      quiet={quietSidebar}
     />
   );
   const activityTime = <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />;
@@ -1661,9 +1656,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const itemNode = (token: SidebarRowToken): ReactNode => {
     switch (token.id) {
       case "projectIcon":
-        return quietSidebar ? null : projectFavicon;
+        return projectFavicon;
       case "projectName":
-        return !quietSidebar && props.projectDisplayName ? (
+        return props.projectDisplayName ? (
           <span
             className={cn(
               "truncate font-normal text-secondary-label text-xs",
@@ -1715,7 +1710,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       case "issues":
         return issueBadge;
       case "agents":
-        if (quietSidebar) return null;
         return (
           <span aria-hidden className="pointer-events-none inline-flex shrink-0 items-center gap-1">
             {providerIcon}
@@ -1978,7 +1972,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 : "contents"
             }
           >
-            {inFolder || quietSidebar ? null : (
+            {inFolder || !shows("projectIcon") ? null : (
               <span
                 className={cn(
                   "flex shrink-0 items-center transition-opacity",

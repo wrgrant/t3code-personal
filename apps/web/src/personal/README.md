@@ -82,6 +82,15 @@ The quiet sidebar: plainer rows, a working dot, Pinned and Active shelves drawn 
 - **Why there:** the sidebar's layout is inline JSX with no slots, so the guarded swap keeps
   upstream's markup beside the fork's; the shelf variant extends upstream's header rather than
   copying it.
+- **The row is a layout preset.** `personal/sidebar/rowLayout.ts` holds the quiet row as a
+  layout on upstream's row-layout model (Settings › Appearance, `sidebarRowLayout`, the agents'
+  `t3_theme_set`): the title, a remote environment's chip, terminals and issues, then `time`, which
+  the quiet row draws as `QuietRowTrailing` (age, working dot, needs-you icon, settle on hover).
+  The rest is hidden. It wraps upstream's layout helpers with that preset as their defaults, and
+  `sidebar/sidebarRowLayout.ts` re-exports it in place of client-runtime's, so the sidebar,
+  Settings' editor and its Reset all treat it as the default. The preset draws the one-line quiet
+  row (`drawsQuietRow` in `Sidebar.tsx`); any other layout draws upstream's cards, and the slim
+  row's project icon follows `projectIcon`.
 - **Hidden work shows on its row:** a row, and an Agents shelf row, shows working while a
   delegated task, subagent, side chat or workflow step under it (at any depth) has a running turn.
   It is the same solid Working dot as the thread's own turn; only its label differs, "Working" or
@@ -104,7 +113,7 @@ The quiet sidebar: plainer rows, a working dot, Pinned and Active shelves drawn 
   that field's comment. A web-only hook would need one per surface, and the counts and sections
   would disagree with the rows.
 
-Files: `apps/web/src/personal/sidebar/`, `apps/web/src/components/sidebar/SidebarThreadGroup.tsx`, `apps/web/src/components/CommandPaletteThreadItems.tsx`, `packages/client-runtime/src/state/threadShell.ts`, `packages/client-runtime/src/state/models.ts`, `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/Sidebar.logic.ts`, `apps/web/src/components/sidebar/SidebarThreadRow.tsx`, `apps/web/src/components/sidebar/SidebarThreadHeader.tsx`, `apps/web/src/components/sidebar/SidebarListMarkers.tsx`, `apps/web/src/components/ui/collapsible-section-header.tsx`, `apps/web/src/components/ThreadStatusIndicators.tsx`, `apps/web/test/fakeEnvironment.ts`, `apps/web/src/components/Sidebar.browser.test.tsx`, `apps/web/src/components/Sidebar.search.browser.test.tsx`
+Files: `apps/web/src/personal/sidebar/`, `apps/web/src/components/sidebar/sidebarRowLayout.ts`, `apps/web/src/components/sidebar/SidebarThreadGroup.tsx`, `apps/web/src/components/CommandPaletteThreadItems.tsx`, `packages/client-runtime/src/state/threadShell.ts`, `packages/client-runtime/src/state/models.ts`, `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/Sidebar.logic.ts`, `apps/web/src/components/sidebar/SidebarThreadRow.tsx`, `apps/web/src/components/sidebar/SidebarThreadHeader.tsx`, `apps/web/src/components/sidebar/SidebarListMarkers.tsx`, `apps/web/src/components/ui/collapsible-section-header.tsx`, `apps/web/src/components/ThreadStatusIndicators.tsx`, `apps/web/test/fakeEnvironment.ts`, `apps/web/src/components/Sidebar.browser.test.tsx`, `apps/web/src/components/Sidebar.search.browser.test.tsx`
 
 ### `commandPalette`
 

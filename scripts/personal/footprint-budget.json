@@ -10,6 +10,11 @@
     "apps/server/src/persistence/**"
   ],
   "files": {
+    "apps/web/src/components/sidebar/sidebarRowLayout.ts": {
+      "lines": 2,
+      "feature": "sidebar",
+      "why": "Every web caller reads the row layout helpers through this module, so re-exporting the fork's preset-default versions here makes the quiet row the default for the sidebar, Settings' editor and its Reset at once."
+    },
     "apps/server/src/cli/thread.ts": {
       "lines": 2,
       "feature": "agentDelivery",
@@ -348,7 +353,7 @@
       "why": "The status pill is resolved here; a completion flag lets the quiet sidebar tell a finished thread from an idle one."
     },
     "apps/web/src/components/Sidebar.tsx": {
-      "lines": 46,
+      "lines": 44,
       "feature": ["sidebar", "settleWhenDone", "watch", "messageSearch", "agentsShelf"],
       "why": "The thread menu, thread partition, search ranking and quiet layout are built inline here; each feature adds one menu item, filter call, mount or QUIET_SIDEBAR guard."
     },
@@ -403,7 +408,7 @@
       "why": "QUIET_SIDEBAR guards tighten the thread search header where it is styled."
     },
     "apps/web/src/components/sidebar/SidebarThreadRow.tsx": {
-      "lines": 131,
+      "lines": 113,
       "feature": ["sidebar", "settleWhenDone", "messageSearch"],
       "why": "The row is rendered here; QuietRowTrailing, the settle mark and the search match's age mount inside it. useQuietRow wraps upstream's resolveSidebarThreadStatus with the fork's status, so an open decision card and running workers show on it."
     },
