@@ -513,6 +513,27 @@ in vim normal mode).
 
 Files: `apps/web/src/personal/vimScroll/`
 
+### `composerRow`
+
+The composer's bottom row has one job, sending, so the controls beside Send are few. The call
+button sits right beside Send, where upstream's dictation mic was. The mic is off by default:
+voice calls replace dictation. Settings › Personal › Composer › Show dictation button brings it
+back, left of the call button; while it is off, the dictation shortcut does nothing either. While
+a call runs, neither shows: the call's controls are all on the pill under the thread header, and
+the pill's Mute already uses the mic icon. Only the chat composer changes; other text fields keep
+their own dictation.
+
+- **Hooks:** `ChatComposer.tsx` imports `composerRow`, reads `useShowDictationButton()` into
+  `dictationDisabled` (which gates the mic, the shortcut and the speech session), and renders
+  `ComposerSendSideControls` in place of its `speechControls`, with the thread to call.
+  `PersonalComposerControls` no longer renders the call button.
+- **Why there:** only `ChatComposer` holds the send group's children and the dictation gate.
+- **Tests:** `composerRow/ComposerSendSideControls.browser.test.tsx` (no mic by default, the
+  call button right before Send, the mic back when switched on, nothing beside Send during a call
+  or on a draft); `remote-env-check.mjs` checks the row in William's configuration.
+
+Files: `apps/web/src/personal/composerRow/`, `apps/web/src/components/chat/ChatComposer.tsx`
+
 ### `composerVim`
 
 Vim normal and insert modes in the composer, opt in from the palette or Settings › Personal. Esc in insert mode enters
@@ -1006,7 +1027,7 @@ option's number or label answers a question. Anything unclear is asked again, ne
   hangs up, after a spoken warning 30 seconds before. Only the billed engine (OpenAI key) has a
   30-minute ceiling, also warned. The call bar shows the running minutes. Each ended call's
   transcript and reason are kept in `<stateDir>/personal/voice-calls/<callId>.json`.
-- **The call pill:** the composer's phone button starts a call; while it runs, the button steps
+- **The call pill:** the composer's phone button, right beside Send, starts a call; while it runs, the button steps
   aside and the call's pill sits under the thread header, in every thread, as its own row, so it
   never covers the composer or the messages. It shows who has the floor (Listening, Speaking,
   Agent working, Your answer when a request waits, Muted), the running time, the pause, mute and
@@ -1021,7 +1042,7 @@ option's number or label answers a question. Anything unclear is asked again, ne
   the local engine's `/api/personal/voice/local/*`;
   it subscribes to `streamDomainEvents` and sends `message.dispatch`, `run.interrupt` and
   `runtime-request.respond`, the commands the composer and approval cards send. Web:
-  `PersonalComposerControls` renders `VoiceCallControl`; `ChatView` mounts `VoiceCallPill` above
+  `ComposerSendSideControls` (`composerRow`) renders `VoiceCallControl` beside Send; `ChatView` mounts `VoiceCallPill` above
   the timeline (two lines: the import and the mount); `PersonalHost` mounts `VoiceCallHost`
   (server state every 1.5 s, the floating bar); `PersonalSettingsPanel` shows `VoiceCallSection`.
 - **Why there:** the server holds the Codex login and the key and sees every thread event, so the
@@ -1193,7 +1214,7 @@ Files: `apps/web/src/personal/agentNotes/`, `apps/web/src/personal/PersonalMessa
 ### `personalSettings`
 
 Settings › Personal holds the fork's own settings: Default tools (each server's default, its
-size, and the total for the servers on in every new thread), the composer's vim mode, the
+size, and the total for the servers on in every new thread), the composer's vim mode and dictation button, the
 Agents shelf's wake times, watch pressure, memory recall and the voice call engine. New fork settings with a switch go here.
 
 - **Hooks:** `routes/_chat.settings.personal.tsx` mounts `PersonalSettingsPanel`

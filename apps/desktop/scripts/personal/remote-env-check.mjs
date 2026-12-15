@@ -1121,6 +1121,20 @@ child.on("exit", (code) => process.exit(code ?? 0));
   const callBar = page.locator(before ? "[data-voice-call-bar]" : "[data-voice-call-pill]");
   await callBar.first().waitFor({ timeout: 10_000 });
   await sleep(500);
+  // W94: during a call every call control is in the pill; the composer row keeps none, and no
+  // dictation mic repeats the pill's Mute icon.
+  if (!before) {
+    const stray = await page
+      .locator('[data-chat-composer-footer="true"]')
+      .first()
+      .evaluate(
+        (row) =>
+          row.querySelectorAll(
+            '[data-voice-call-button], [data-voice-call-bar], button[aria-label="Start voice input"]',
+          ).length,
+      );
+    if (stray !== 0) throw new Error(`${stray} call or mic control(s) left in the composer`);
+  }
   const pillShots = [];
   for (const scheme of ["light", "dark"]) {
     await page.emulateMedia({ colorScheme: scheme });
@@ -1160,6 +1174,48 @@ child.on("exit", (code) => process.exit(code ?? 0));
     dismissCall();
   });
 
+  // Composer row (W94): the dictation mic is off by default, and the call button sits right
+  // before Send. `T3_CHECK_BEFORE=1` only takes the screenshots, for a build without the move.
+  await page.locator('[data-chat-composer-footer="true"]').first().waitFor({ timeout: 10_000 });
+  await page.locator("[data-voice-call-button]").first().waitFor({ timeout: 10_000 });
+  await page.mouse.move(0, 0);
+  await sleep(500);
+  const composerBox = await page.locator('[data-chat-composer-stack="true"]').first().boundingBox();
+  const composerShots = [];
+  for (const scheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await sleep(300);
+    const name = `composer-${scheme}${before ? "-before" : ""}`;
+    await page.screenshot({
+      path: NodePath.join(outDir, `${name}.png`),
+      clip: {
+        x: Math.max(0, composerBox.x - 16),
+        y: Math.max(0, composerBox.y - 16),
+        width: composerBox.width + 32,
+        height: composerBox.height + 32,
+      },
+    });
+    composerShots.push(name);
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+  let composerRow = "";
+  if (!before) {
+    composerRow = await page
+      .locator('[data-chat-composer-footer="true"]')
+      .first()
+      .evaluate((row) => {
+        if (row.querySelector('button[aria-label="Start voice input"]'))
+          throw new Error("The dictation mic shows with its setting off");
+        const call = row.querySelector("[data-voice-call-button]");
+        const send = row.querySelector('button[type="submit"]');
+        if (!call || !send) throw new Error("The call or Send button is missing");
+        const next = [...row.querySelectorAll("button")].filter((b) => b.getClientRects().length);
+        if (next[next.indexOf(call) + 1] !== send)
+          throw new Error("The call button is not right before Send");
+        return next.map((b) => b.getAttribute("aria-label") ?? b.innerText.trim()).join(" | ");
+      });
+  }
+
   console.log(`Connection: ${session}`);
   console.log(`Update pill: ${await banner.innerText()}`);
   console.log(`Work items strip: ${itemTitle}`);
@@ -1197,6 +1253,11 @@ child.on("exit", (code) => process.exit(code ?? 0));
     before
       ? `Call pill: before screenshots only (${pillShots.join(", ")})`
       : `Call pill: under the header on the call's thread and on another; "${backLabel}" led back to the call (${pillShots.join(", ")})`,
+  );
+  console.log(
+    before
+      ? `Composer row: before screenshots only (${composerShots.join(", ")})`
+      : `Composer row: no mic; the call button sits right before Send (${composerRow}) (${composerShots.join(", ")})`,
   );
   const focus = await focusGuard.stop();
   console.log(describeFocusReport(focus));

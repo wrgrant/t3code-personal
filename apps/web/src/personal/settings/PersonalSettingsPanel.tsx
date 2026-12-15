@@ -8,6 +8,7 @@ import {
 import { Switch } from "~/components/ui/switch";
 import { useShowAgentWakeTimes } from "../agents/agentWakesStore";
 import { useComposerVimStore } from "../composerVim/composerVimStore";
+import { useDictationButtonStore } from "../composerRow/dictationButtonStore";
 import { MemoryRecallSection } from "../memoryRecall/MemoryRecallSection";
 import { DefaultToolsSection } from "../threadTools/DefaultToolsSection";
 import { VoiceCallSection } from "../voice/VoiceCallSection";
@@ -17,6 +18,7 @@ import { WatchPressureSection } from "../watch/WatchPressureSection";
 export function PersonalSettingsPanel() {
   const gt = useGT();
   const vim = useComposerVimStore((state) => state.enabled);
+  const dictation = useDictationButtonStore((state) => state.show);
   const wakeTimes = useShowAgentWakeTimes((state) => state.showAgentWakeTimes);
   return (
     <SettingsPageContainer>
@@ -33,6 +35,19 @@ export function PersonalSettingsPanel() {
               checked={vim}
               aria-label={gt`Composer vim mode`}
               onCheckedChange={(enabled) => useComposerVimStore.setState({ enabled })}
+            />
+          }
+        />
+        <SettingsRow
+          id="personal-composer-dictation"
+          devicePreference
+          title={gt`Show dictation button`}
+          description={gt`The mic beside Send, and its shortcut. Saved in this window.`}
+          control={
+            <Switch
+              checked={dictation}
+              aria-label={gt`Show dictation button`}
+              onCheckedChange={(show) => useDictationButtonStore.setState({ show })}
             />
           }
         />

@@ -25,6 +25,7 @@ import {
   ComposerControlIcon,
   type ComposerControlSize,
 } from "~/components/chat/ComposerControl";
+import { Button } from "~/components/ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { cn } from "~/lib/utils";
 import { useThreadShell } from "~/state/entities";
@@ -340,28 +341,28 @@ export function CallBar({
 }
 
 /**
- * The composer's call button, mounted beside the thread tools in `ComposerControlsBar`. While a
- * call runs it steps aside: the call's controls are on the pill under the thread header.
+ * The composer's call button, right beside Send where upstream's dictation mic was, styled like
+ * that mic (`composerRow/ComposerSendSideControls`). While a call runs it steps aside: the call's
+ * controls are on the pill under the thread header.
  */
-export function VoiceCallControl(props: {
-  threadRef: ScopedThreadRef | null;
-  size?: ComposerControlSize;
-  hidden?: boolean;
-}) {
+export function VoiceCallControl(props: { threadRef: ScopedThreadRef | null }) {
   const gt = useGT();
   const phase = useVoiceCallStore((state) => state.phase);
-  if (props.threadRef === null || props.hidden === true || phase !== "idle") return null;
+  if (props.threadRef === null || phase !== "idle") return null;
   const threadRef = props.threadRef;
   return (
-    <ComposerControl
-      size={props.size ?? "sm"}
+    <Button
+      type="button"
+      size="icon-sm"
+      variant="ghost"
+      className="shrink-0"
       aria-label={gt`Call this thread`}
       title={gt`Call this thread`}
       onClick={() => void startCall(threadRef)}
       data-voice-call-button
     >
-      <ComposerControlIcon icon={PhoneIcon} size={props.size ?? "sm"} />
-    </ComposerControl>
+      <PhoneIcon />
+    </Button>
   );
 }
 

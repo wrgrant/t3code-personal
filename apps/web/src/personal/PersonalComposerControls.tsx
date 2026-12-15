@@ -2,11 +2,11 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 
 import type { ComposerControlSize } from "~/components/chat/ComposerControl";
 import { ThreadToolsMenu } from "./threadTools/ThreadToolsMenu";
-import { VoiceCallControl } from "./voice/VoiceCall";
 
 /**
- * Every fork control in the composer's footer row, mounted once in `ComposerControlsBar`, so a
- * new one touches no upstream file.
+ * Every fork control in the composer's footer row except the call button, mounted once in
+ * `ComposerControlsBar`, so a new one touches no upstream file. The call button sits beside Send
+ * (`composerRow/ComposerSendSideControls`).
  */
 export function PersonalComposerControls(props: {
   threadRef: ScopedThreadRef | null;
@@ -15,14 +15,5 @@ export function PersonalComposerControls(props: {
   size?: ComposerControlSize;
   hidden?: boolean;
 }) {
-  return (
-    <>
-      <ThreadToolsMenu {...props} />
-      <VoiceCallControl
-        threadRef={props.threadRef}
-        {...(props.size === undefined ? {} : { size: props.size })}
-        {...(props.hidden === undefined ? {} : { hidden: props.hidden })}
-      />
-    </>
-  );
+  return <ThreadToolsMenu {...props} />;
 }
