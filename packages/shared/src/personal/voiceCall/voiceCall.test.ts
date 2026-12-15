@@ -11,6 +11,7 @@ import {
   classifyVoiceEvent,
   createVoiceCallController,
   cutOffEngine,
+  droppedEngine,
   formatCallTime,
   formatPause,
   idleVoiceCall,
@@ -35,7 +36,15 @@ function memoryStore(): CallStore<CallThreadRef> {
 
 interface Fake {
   readonly calls: Array<{ route: string; body: unknown }>;
-  server: { live: boolean; endReason: string | null; working: boolean };
+  server: { live: boolean; endReason: string | null; working: boolean; dropped?: string | null };
+  /** Whether the server refuses a reconnect. */
+  refuseReconnect: boolean;
+  microphones: number;
+  peers: number;
+  /** Each peer's stop, in open order. */
+  readonly stopped: Array<boolean>;
+  speech: ((speaking: boolean) => void) | null;
+  watching: boolean;
   events: ((event: VoiceDataEvent) => void) | null;
   failed: (() => void) | null;
   readonly released: Array<string>;
@@ -49,6 +58,12 @@ function fakePlatform(options: { deny?: boolean; refuse?: string } = {}) {
   const fake: Fake = {
     calls: [],
     server: { live: true, endReason: null, working: false },
+    refuseReconnect: false,
+    microphones: 0,
+    peers: 0,
+    stopped: [],
+    speech: null,
+    watching: false,
     events: null,
     failed: null,
     released: [],
@@ -73,10 +88,15 @@ function fakePlatform(options: { deny?: boolean; refuse?: string } = {}) {
           transcript: [{ at: 1, speaker: "you", text: "hi" }],
         };
       if (route.includes("/local/speech")) return { items: [] };
+      if (route === "/api/personal/voice/reconnect") {
+        if (fake.refuseReconnect) throw { body: { error: "Codex voice sent no answer" } };
+        return { sdp: "answer-2" };
+      }
       return { ok: true };
     },
     microphone: async () => {
       if (options.deny === true) throw new Error("denied");
+      fake.microphones++;
       return "mic";
     },
     releaseMicrophone: (mic) => fake.released.push(mic),
@@ -85,7 +105,18 @@ function fakePlatform(options: { deny?: boolean; refuse?: string } = {}) {
     openPeer: (_mic, handlers) => {
       fake.events = handlers.onEvent;
       fake.failed = handlers.onFailed;
-      return { offer: async () => "offer", accept: async () => undefined, stop: () => undefined };
+      const index = fake.peers++;
+      fake.stopped.push(false);
+      return {
+        offer: async () => (index === 0 ? "offer" : `offer-${index + 1}`),
+        accept: async () => undefined,
+        stop: () => void (fake.stopped[index] = true),
+      };
+    },
+    watchSpeech: async (_mic, onChange) => {
+      fake.speech = onChange;
+      fake.watching = true;
+      return () => void (fake.watching = false);
     },
     openLocal: async (_mic, routes, handlers) => {
       fake.local.routes = routes;
@@ -179,9 +210,10 @@ describe("the call controller", () => {
     expect(lifecycle.at(-1)).toBe("end:idle");
   });
 
-  it("ends when the peer link fails", async () => {
+  it("ends when the peer link fails and the server no longer holds the call", async () => {
     const { store, fake, controller } = setup();
     await controller.startCall(thread);
+    fake.server = { live: false, endReason: null, working: false };
     fake.failed?.();
     await vi.waitFor(() =>
       expect(store.getState()).toMatchObject({ phase: "ended", endReason: "connection-lost" }),
@@ -218,6 +250,7 @@ describe("the call controller", () => {
       const { store, fake, controller, lifecycle } = setup("codex");
       await controller.startCall(thread);
       expect(store.getState().callEngine).toBe("codex");
+      fake.server = { live: false, endReason: null, working: false };
       fake.events?.({ type: "session.closed", reason: "rate_limited" });
       await vi.waitFor(() => expect(cutOffEngine(store.getState())).toBe("codex"));
       fake.server = { live: true, endReason: null, working: false };
@@ -230,6 +263,7 @@ describe("the call controller", () => {
         sdp: "",
         engine: "local",
         continuesFrom: "codex",
+        continuesCallId: "call-1",
       });
       expect(store.getState()).toMatchObject({
         phase: "live",
@@ -248,6 +282,96 @@ describe("the call controller", () => {
       expect(fake.calls).toHaveLength(before);
       expect(store.getState().phase).toBe("ended");
     });
+  });
+
+  describe("a dropped voice connection", () => {
+    const reconnects = (fake: Fake) =>
+      fake.calls.filter((call) => call.route === "/api/personal/voice/reconnect");
+
+    it("reconnects once, on the same microphone, while the server holds the call", async () => {
+      const { store, fake, controller, lifecycle } = setup();
+      await controller.startCall(thread);
+      fake.failed?.();
+      await vi.waitFor(() => expect(reconnects(fake)).toHaveLength(1));
+      expect(reconnects(fake)[0]?.body).toEqual({ callId: "call-1", sdp: "offer-2" });
+      await vi.waitFor(() => expect(store.getState().link).toBe("up"));
+      expect(store.getState()).toMatchObject({ phase: "live", callId: "call-1" });
+      // No new permission prompt and no new call: the same mic, the old peer closed.
+      expect(fake.microphones).toBe(1);
+      expect(fake.stopped).toEqual([true, false]);
+      expect(lifecycle).toEqual(["live:call-1"]);
+    });
+
+    it("reconnects when the server saw the drop first", async () => {
+      const { fake, controller } = setup();
+      await controller.startCall(thread);
+      fake.server = { ...fake.server, dropped: "transport_closed" };
+      await controller.refreshCall();
+      expect(reconnects(fake)).toHaveLength(1);
+    });
+
+    it("after a failed reconnect, keeps the call and offers Reconnect or local voice", async () => {
+      const { store, fake, controller } = setup();
+      await controller.startCall(thread);
+      fake.refuseReconnect = true;
+      fake.server = { ...fake.server, dropped: "transport_closed" };
+      await controller.refreshCall();
+      expect(store.getState()).toMatchObject({ phase: "live", link: "dropped" });
+      expect(droppedEngine(store.getState())).toBe("codex");
+      // Only one automatic try per drop.
+      await controller.refreshCall();
+      expect(reconnects(fake)).toHaveLength(1);
+      // His tap tries again.
+      fake.refuseReconnect = false;
+      await controller.reconnect();
+      expect(store.getState().link).toBe("up");
+      expect(reconnects(fake)).toHaveLength(2);
+    });
+
+    it("switches a dropped call to local voice, carrying its held words", async () => {
+      const { store, fake, controller } = setup();
+      await controller.startCall(thread);
+      fake.refuseReconnect = true;
+      fake.server = { ...fake.server, dropped: "transport_closed" };
+      await controller.refreshCall();
+      await controller.continueOnLocal();
+      expect(fake.calls.some((call) => call.route === "/api/personal/voice/hangup")).toBe(true);
+      const start = fake.calls.filter(
+        (call) => call.route === "/api/personal/voice/call" && call.body !== undefined,
+      );
+      expect(start.at(-1)?.body).toMatchObject({
+        engine: "local",
+        continuesFrom: "codex",
+        continuesCallId: "call-1",
+      });
+      expect(store.getState()).toMatchObject({ phase: "live", callEngine: "local", link: "up" });
+    });
+  });
+
+  it("tells the server when the mic hears William, and stops when muted or hung up", async () => {
+    const { fake, controller } = setup();
+    await controller.startCall(thread);
+    const mic = () =>
+      fake.calls.filter((call) => call.route === "/api/personal/voice/mic").map((c) => c.body);
+    fake.speech?.(true);
+    fake.speech?.(true);
+    fake.speech?.(false);
+    expect(mic()).toEqual([
+      { callId: "call-1", speaking: true },
+      { callId: "call-1", speaking: true },
+      { callId: "call-1", speaking: false },
+    ]);
+    fake.speech?.(true);
+    controller.toggleMute();
+    // Muted, speech counts as quiet, said once.
+    fake.speech?.(true);
+    fake.speech?.(true);
+    expect(mic().slice(3)).toEqual([
+      { callId: "call-1", speaking: true },
+      { callId: "call-1", speaking: false },
+    ]);
+    await controller.hangUp();
+    expect(fake.watching).toBe(false);
   });
 
   it("words a refused microphone and a server refusal", async () => {

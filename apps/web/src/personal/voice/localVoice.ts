@@ -2,7 +2,7 @@ import {
   createLocalVoiceLoop,
   type VoicePlayer,
 } from "@t3tools/shared/personal/voiceCall/localVoiceLoop";
-import type { LocalVoiceRoutes } from "@t3tools/shared/personal/voiceCall";
+import { createSpeechActivity, type LocalVoiceRoutes } from "@t3tools/shared/personal/voiceCall";
 import workletUrl from "~/speech/pcmWorklet.ts?worker&url";
 
 /**
@@ -80,5 +80,34 @@ export async function startLocalVoice(input: {
       source.disconnect();
       void context.close();
     },
+  };
+}
+
+/**
+ * Watches the mic on a Codex or OpenAI call for William's speech, through the same PCM worklet,
+ * so the server can hold his turn while he talks. The audio stays here; only "speaking" or
+ * "quiet" leaves.
+ */
+export async function watchSpeech(
+  microphone: MediaStream,
+  onChange: (speaking: boolean) => void,
+): Promise<() => void> {
+  const context = new AudioContext();
+  await context.audioWorklet.addModule(workletUrl);
+  const source = context.createMediaStreamSource(microphone);
+  const node = new AudioWorkletNode(context, "t3-pcm-capture", { channelCount: 1 });
+  source.connect(node);
+  const activity = createSpeechActivity({ onChange });
+  node.port.onmessage = ({ data }: MessageEvent<Float32Array | number | string>) => {
+    if (data instanceof Float32Array) activity.push(data);
+  };
+  // oxlint-disable-next-line unicorn/require-post-message-target-origin -- AudioWorklet MessagePorts do not accept a target origin
+  node.port.postMessage("start");
+  return () => {
+    // oxlint-disable-next-line unicorn/require-post-message-target-origin -- AudioWorklet MessagePorts do not accept a target origin
+    node.port.postMessage("stop");
+    node.disconnect();
+    source.disconnect();
+    void context.close();
   };
 }

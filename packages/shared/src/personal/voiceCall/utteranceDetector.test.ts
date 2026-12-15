@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { createUtteranceDetector } from "./utteranceDetector.ts";
+import { createSpeechActivity, createUtteranceDetector } from "./utteranceDetector.ts";
 
 const chunk = (amplitude: number) =>
   Float32Array.from({ length: 1_600 }, (_, index) => amplitude * Math.sin(index / 3));
@@ -90,5 +90,28 @@ describe("utterance detector", () => {
     expect(events).toEqual([]);
     feed(0.2, 3);
     expect(events).toEqual(["start"]);
+  });
+});
+
+describe("speech activity (Codex and OpenAI calls)", () => {
+  it("says when William starts, repeats while he talks, and says when he stops", () => {
+    const changes: Array<boolean> = [];
+    const activity = createSpeechActivity({ onChange: (speaking) => changes.push(speaking) });
+    const feed = (amplitude: number, count: number) => {
+      for (let index = 0; index < count; index++) activity.push(chunk(amplitude));
+    };
+    feed(0.002, 10);
+    expect(changes).toEqual([]);
+    // 2.5 s of talk with a 0.2 s breath in it: one turn, "speaking" repeated each second.
+    feed(0.2, 12);
+    feed(0.002, 2);
+    feed(0.2, 11);
+    expect(changes).toEqual([true, true, true]);
+    feed(0.002, 3);
+    expect(changes).toEqual([true, true, true, false]);
+    // A cough-length blip doesn't count as speech.
+    feed(0.2, 1);
+    feed(0.002, 5);
+    expect(changes).toHaveLength(4);
   });
 });

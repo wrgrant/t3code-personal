@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { mapCodexNotification } from "./codexEngine.ts";
+import { exitReason, mapCodexNotification } from "./codexEngine.ts";
 import { mapLiveEvent } from "./engine.ts";
 
 describe("GPT-Live events", () => {
@@ -98,5 +98,15 @@ describe("Codex subscription voice events", () => {
       },
     );
     assert.isNull(mapCodexNotification("thread/realtime/outputAudio/delta", {}, next));
+  });
+});
+
+describe("Codex app-server exit", () => {
+  it("says how it exited and the last thing it printed, for the server log", () => {
+    assert.strictEqual(exitReason(1, null, ""), "codex-exited (code 1)");
+    assert.strictEqual(
+      exitReason(null, "SIGKILL", "starting\nError: realtime websocket closed\n"),
+      "codex-exited (signal SIGKILL): Error: realtime websocket closed",
+    );
   });
 });

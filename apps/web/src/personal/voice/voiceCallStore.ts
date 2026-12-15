@@ -10,7 +10,7 @@ import { create } from "zustand";
 
 import { requestEnvironmentRoute } from "../environmentRequest";
 import { requestMicrophone } from "~/speech/requestMicrophone";
-import { startLocalVoice } from "./localVoice";
+import { startLocalVoice, watchSpeech } from "./localVoice";
 import { useVoiceCallSettings } from "./voiceCallSettings";
 
 /**
@@ -24,6 +24,7 @@ export {
   type CallStatus,
   callStatus,
   cutOffEngine,
+  droppedEngine,
   formatCallTime,
 } from "@t3tools/shared/personal/voiceCall";
 
@@ -36,12 +37,18 @@ export interface VoiceCallTransport {
   readonly request: typeof requestEnvironmentRoute;
   readonly microphone: () => Promise<MediaStream>;
   readonly createPeer: () => RTCPeerConnection;
+  /** Watches the mic for William's speech on a Codex or OpenAI call; tests stub it out. */
+  readonly watchSpeech: (
+    microphone: MediaStream,
+    onChange: (speaking: boolean) => void,
+  ) => Promise<() => void>;
 }
 
 let transport: VoiceCallTransport = {
   request: requestEnvironmentRoute,
   microphone: () => requestMicrophone(""),
   createPeer: () => new RTCPeerConnection(),
+  watchSpeech,
 };
 
 /** Swaps the transport (for tests); disposing clears the call and restores the real one. */
@@ -120,6 +127,7 @@ function browserPlatform(): CallPlatform<MediaStream, ScopedThreadRef["environme
     },
     openLocal: (microphone, routes, handlers) =>
       startLocalVoice({ microphone, routes, ...handlers, onError: () => undefined }),
+    watchSpeech: current.watchSpeech,
   };
 }
 
@@ -131,8 +139,15 @@ const controller = createVoiceCallController({
   endOfTurnMs: () => useVoiceCallSettings.getState().endOfTurnMs,
 });
 
-export const { startCall, continueOnLocal, hangUp, toggleMute, dismissCall, refreshCall } =
-  controller;
+export const {
+  startCall,
+  continueOnLocal,
+  reconnect,
+  hangUp,
+  toggleMute,
+  dismissCall,
+  refreshCall,
+} = controller;
 
 /**
  * Sets the pause before sending: saved as the setting, and applied to a live call from William's

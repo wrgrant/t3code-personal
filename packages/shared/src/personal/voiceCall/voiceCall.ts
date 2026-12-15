@@ -13,6 +13,12 @@ export const VOICE_HANGUP_ROUTE = "/api/personal/voice/hangup";
 export const VOICE_LOCAL_ROUTE = "/api/personal/voice/local";
 /** Changes a live call's pause before sending; the next turn waits that long. */
 export const VOICE_PAUSE_ROUTE = "/api/personal/voice/pause";
+/** A new offer for a live call whose voice connection dropped; the call carries on. */
+export const VOICE_RECONNECT_ROUTE = "/api/personal/voice/reconnect";
+/** The mic's word on whether William is speaking, for Codex and OpenAI calls. */
+export const VOICE_MIC_ROUTE = "/api/personal/voice/mic";
+
+export { createSpeechActivity } from "./utteranceDetector.ts";
 /** How often a client reads the server's view of a live call. */
 export const VOICE_CALL_REFRESH_MS = 1_500;
 /** Speech heard or said within this long counts as "now" for the call bar. */
@@ -85,6 +91,11 @@ export interface VoiceCallState<Ref extends CallThreadRef = CallThreadRef> {
   readonly transcript: ReadonlyArray<CallLine>;
   readonly endReason: string | null;
   readonly error: CallError | null;
+  /**
+   * The voice connection under a live call: up, being reconnected, or dropped and waiting on
+   * William (Reconnect, or Switch to local voice). The server holds his words meanwhile.
+   */
+  readonly link: "up" | "reconnecting" | "dropped";
   /** Call bars shown inline in a composer for the call's thread (web only). */
   readonly inlineBars: number;
 }
@@ -104,6 +115,7 @@ export const idleVoiceCall: VoiceCallState<never> = {
   transcript: [],
   endReason: null,
   error: null,
+  link: "up",
   inlineBars: 0,
 };
 
@@ -137,6 +149,12 @@ export function cutOffEngine(state: VoiceCallState<CallThreadRef>): VoiceCallEng
   if (state.callEngine === null || state.callEngine === "local") return null;
   if (state.endReason === null || NORMAL_ENDS.has(state.endReason)) return null;
   return state.callEngine;
+}
+
+/** The engine of a live call whose voice connection dropped and wasn't reconnected, or null. */
+export function droppedEngine(state: VoiceCallState<CallThreadRef>): VoiceCallEngine | null {
+  if (state.phase !== "live" || state.link !== "dropped") return null;
+  return state.callEngine === "local" ? null : state.callEngine;
 }
 
 /** Elapsed call time as m:ss. */
@@ -228,6 +246,15 @@ export interface CallPlatform<Microphone, EnvironmentId extends string = string>
       readonly endSilenceMs?: number | undefined;
     },
   ) => Promise<LocalVoiceHandle>;
+  /**
+   * Watches the mic for William's speech on a Codex or OpenAI call: `onChange(true)` when he
+   * starts and about every second while he talks, `onChange(false)` when he stops. Returns a stop.
+   * Omitted (the phone), the call times his turns by the transcript alone.
+   */
+  readonly watchSpeech?: (
+    microphone: Microphone,
+    onChange: (speaking: boolean) => void,
+  ) => Promise<() => void>;
   /** Whether a start failure means the microphone permission was refused. */
   readonly isMicrophoneDenied: (error: unknown) => boolean;
 }
@@ -250,6 +277,8 @@ interface StartedCall {
 interface ServerCall {
   readonly live: boolean;
   readonly endReason: string | null;
+  /** Why the voice connection dropped, while the server holds the call for a reconnect. */
+  readonly dropped?: string | null;
   readonly working: boolean;
   readonly pending: "approval" | "question" | null;
   readonly held?: number;
@@ -285,8 +314,13 @@ export function base64ToPcm(base64: string): Float32Array {
 export interface VoiceCallController<Ref extends CallThreadRef> {
   /** Starts a call on a thread. Resolves once the call is live or has failed. */
   readonly startCall: (threadRef: Ref) => Promise<void>;
-  /** After a cut-off, starts the same thread's call again on the local engine. */
+  /**
+   * After a cut-off, or while a dropped call waits, starts the same thread's call again on the
+   * local engine; the words the cut-off call held open its first turn.
+   */
   readonly continueOnLocal: () => Promise<void>;
+  /** Reconnects a live call whose voice connection dropped, on the same microphone. */
+  readonly reconnect: () => Promise<void>;
   /** Hangs up: the server closes the session; the microphone and link are released here. */
   readonly hangUp: () => Promise<void>;
   readonly setMuted: (muted: boolean) => void;
@@ -326,6 +360,10 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     setEndSilenceMs: (ms: number) => void;
     /** Pause changes go to the server one after another, so the last one wins. */
     pauseSent: Promise<void>;
+    /** Stops watching the mic for speech (Codex and OpenAI calls). */
+    stopWatch: () => void;
+    /** Whether this drop already had its automatic reconnect. */
+    retried: boolean;
   }
   let connection: Connection | null = null;
   const idle = idleVoiceCall as VoiceCallState<Ref>;
@@ -334,6 +372,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     const current = connection;
     connection = null;
     if (current === null) return;
+    current.stopWatch();
     current.platform.releaseMicrophone(current.microphone);
     current.stop();
   };
@@ -348,10 +387,12 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
   };
 
   /**
-   * The link closed on its own: the server's reason wins (its idle hangup also closes the link),
-   * else the link's own reason, which marks a cut-off.
+   * The link closed on its own. A call the server still holds is reconnected; otherwise the
+   * server's reason wins (its idle hangup also closes the link), else the link's own reason,
+   * which marks a cut-off.
    */
   const endFromServer = async (current: Connection, fallback: string) => {
+    if (store.getState().link === "reconnecting") return;
     const { callId } = store.getState();
     let reason = fallback;
     if (callId !== null) {
@@ -364,9 +405,69 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
           },
         )
         .catch(() => null)) as ServerCall | null;
+      if (call?.live === true && connection === current) return linkDropped(current);
       if (call?.endReason) reason = call.endReason;
     }
     if (connection === current) end(reason);
+  };
+
+  /** The voice connection dropped under a live call: one automatic reconnect, then his choice. */
+  const linkDropped = async (current: Connection) => {
+    if (store.getState().link !== "up") return;
+    if (current.retried) {
+      store.setState({ link: "dropped" });
+      return;
+    }
+    current.retried = true;
+    await reconnectLink(current);
+  };
+
+  /** A new peer on the same microphone, attached to the same call by the server. */
+  const reconnectLink = async (current: Connection) => {
+    const { callId, callEngine } = store.getState();
+    if (callId === null || callEngine === null || callEngine === "local") return;
+    if (store.getState().link === "reconnecting") return;
+    store.setState({ link: "reconnecting" });
+    current.stop();
+    try {
+      const link = openLink(current);
+      const offer = await link.offer();
+      const answer = (await current.platform.request(current.environmentId, VOICE_RECONNECT_ROUTE, {
+        method: "POST",
+        body: JSON.stringify({ callId, sdp: offer }),
+        timeoutMs: 20_000,
+      })) as { readonly sdp: string };
+      if (connection !== current) return;
+      await link.accept(answer.sdp);
+      current.retried = false;
+      store.setState({ link: "up" });
+    } catch {
+      if (connection === current) store.setState({ link: "dropped" });
+    }
+  };
+
+  /** Reports William's speech to the server, repeated while he talks; muted counts as quiet. */
+  const startWatch = async (current: Connection) => {
+    const watch = current.platform.watchSpeech;
+    if (watch === undefined) return;
+    let speaking = false;
+    const report = (next: boolean) => {
+      const { callId, muted } = store.getState();
+      const now = next && !muted;
+      if (callId === null || (!now && !speaking)) return;
+      speaking = now;
+      void current.platform
+        .request(current.environmentId, VOICE_MIC_ROUTE, {
+          method: "POST",
+          body: JSON.stringify({ callId, speaking: now }),
+          timeoutMs: 3_000,
+        })
+        .catch(() => undefined);
+    };
+    const stop = await watch(current.microphone, report).catch(() => null);
+    if (stop === null) return;
+    if (connection !== current) return stop();
+    current.stopWatch = stop;
   };
 
   const live = (callId: string) => {
@@ -379,7 +480,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     threadRef: Ref,
     engine: VoiceCallEngine,
     sdp: string,
-    continuesFrom?: VoiceCallEngine,
+    continues?: { readonly from: VoiceCallEngine; readonly callId: string | null },
   ) =>
     platform.request(threadRef.environmentId, VOICE_CALL_ROUTE, {
       method: "POST",
@@ -388,36 +489,52 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         sdp,
         engine,
         endOfTurnMs: input.endOfTurnMs?.(),
-        continuesFrom,
+        continuesFrom: continues?.from,
+        continuesCallId: continues?.callId ?? undefined,
       }),
       timeoutMs: 20_000,
     }) as Promise<StartedCall>;
 
-  const startPeerCall = async (current: Connection, threadRef: Ref, engine: VoiceCallEngine) => {
+  /** A peer link for the connection; its close or failure goes through `endFromServer`. */
+  const openLink = (current: Connection) => {
+    let open = true;
     const link = current.platform.openPeer(current.microphone, {
       onEvent: (event) => {
+        if (!open) return;
         const kind = classifyVoiceEvent(event);
         if (kind === "voice") store.setState({ voiceAt: input.now() });
         else if (kind === "heard") store.setState({ heardAt: input.now() });
         else if (kind === "closed") void endFromServer(current, event.reason ?? "closed");
       },
-      onFailed: () => void endFromServer(current, "connection-lost"),
+      onFailed: () => {
+        if (open) void endFromServer(current, "connection-lost");
+      },
     });
-    current.stop = link.stop;
+    // A replaced link's late close isn't the call's.
+    current.stop = () => {
+      open = false;
+      link.stop();
+    };
+    return link;
+  };
+
+  const startPeerCall = async (current: Connection, threadRef: Ref, engine: VoiceCallEngine) => {
+    const link = openLink(current);
     const offer = await link.offer();
     const answer = await requestStart(current.platform, threadRef, engine, offer);
     if (connection !== current) return;
     await link.accept(answer.sdp);
     live(answer.callId);
+    await startWatch(current);
   };
 
   const startLocalCall = async (
     current: Connection,
     threadRef: Ref,
-    continuesFrom?: VoiceCallEngine,
+    continues?: { readonly from: VoiceCallEngine; readonly callId: string | null },
   ) => {
     const { platform, environmentId } = current;
-    const answer = await requestStart(platform, threadRef, "local", "", continuesFrom);
+    const answer = await requestStart(platform, threadRef, "local", "", continues);
     if (connection !== current) return;
     const call = `callId=${encodeURIComponent(answer.callId)}`;
     const voice = await platform.openLocal(
@@ -475,7 +592,10 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
 
   const startCall = async (
     threadRef: Ref,
-    options?: { readonly engine: VoiceCallEngine; readonly continuesFrom: VoiceCallEngine },
+    options?: {
+      readonly engine: VoiceCallEngine;
+      readonly continues: { readonly from: VoiceCallEngine; readonly callId: string | null };
+    },
   ) => {
     if (store.getState().phase === "connecting") return;
     if (store.getState().phase === "live") await hangUp();
@@ -493,9 +613,11 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         stop: () => undefined,
         setEndSilenceMs: () => undefined,
         pauseSent: Promise.resolve(),
+        stopWatch: () => undefined,
+        retried: false,
       };
       connection = current;
-      if (engine === "local") await startLocalCall(current, threadRef, options?.continuesFrom);
+      if (engine === "local") await startLocalCall(current, threadRef, options?.continues);
       else await startPeerCall(current, threadRef, engine);
     } catch (error) {
       release();
@@ -514,6 +636,12 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     if (connection !== null)
       connection.platform.setMicrophoneEnabled(connection.microphone, !muted);
     store.setState({ muted });
+  };
+
+  const reconnect = async () => {
+    const current = connection;
+    if (current === null || store.getState().phase !== "live") return;
+    await reconnectLink(current);
   };
 
   const setPause = async (ms: number) => {
@@ -541,10 +669,14 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     setPause,
     continueOnLocal: async () => {
       const state = store.getState();
-      const from = cutOffEngine(state);
-      if (from === null || state.threadRef === null) return;
-      await startCall(state.threadRef, { engine: "local", continuesFrom: from });
+      const from = cutOffEngine(state) ?? droppedEngine(state);
+      const { threadRef, callId } = state;
+      if (from === null || threadRef === null) return;
+      // A dropped call still on the server ends first; its held words go to the new call.
+      if (state.phase === "live") await hangUp();
+      await startCall(threadRef, { engine: "local", continues: { from, callId } });
     },
+    reconnect,
     hangUp,
     setMuted,
     toggleMute: () => setMuted(!store.getState().muted),
@@ -569,7 +701,10 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
       if (!call.live) {
         store.setState({ endReason: call.endReason });
         end(call.endReason ?? "ended");
+        return;
       }
+      // The server saw the voice connection drop before the link did.
+      if (call.dropped && connection === current) await linkDropped(current);
     },
   };
 }

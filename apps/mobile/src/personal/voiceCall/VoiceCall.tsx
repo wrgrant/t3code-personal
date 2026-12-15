@@ -19,6 +19,7 @@ import {
   continueOnLocal,
   dismissCall,
   hangUp,
+  reconnect,
   type PhoneCallState,
   setVoiceCallEngine,
   setVoiceCallPause,
@@ -274,6 +275,53 @@ export function VoiceCallBar(props: {
               tintColorClassName="accent-icon-muted"
               type="monochrome"
             />
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
+
+  if (state.phase === "live" && state.link !== "up") {
+    // The voice connection dropped under a live call; the server holds his words meanwhile.
+    const dropped = state.link === "dropped";
+    return (
+      <View
+        className="mb-2 items-center gap-2 self-center rounded-2xl bg-subtle-strong px-4 py-2"
+        testID="voice-call-bar-dropped"
+      >
+        <Text
+          accessibilityRole={dropped ? "alert" : undefined}
+          className="text-center text-sm text-foreground"
+        >
+          {dropped ? gt`Voice connection dropped` : gt`Reconnecting voice…`}
+        </Text>
+        <View className="flex-row items-center gap-4">
+          {dropped ? (
+            <>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={gt`Reconnect the voice`}
+                onPress={() => void reconnect()}
+                testID="voice-call-reconnect"
+              >
+                <Text className="text-sm font-semibold text-primary">{gt`Reconnect`}</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={gt`Switch to the Mac's voice`}
+                onPress={() => void continueOnLocal()}
+                testID="voice-call-switch-local"
+              >
+                <Text className="text-sm font-semibold text-primary">{gt`Switch to local voice`}</Text>
+              </Pressable>
+            </>
+          ) : null}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt`Hang up`}
+            onPress={() => void hangUp()}
+          >
+            <Text className="text-sm font-semibold text-danger">{gt`Hang up`}</Text>
           </Pressable>
         </View>
       </View>

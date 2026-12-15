@@ -38,6 +38,10 @@ import * as SpeechService from "../../speech/SpeechService.ts";
 const CALL_ROUTE = "/api/personal/voice/call";
 const HANGUP_ROUTE = "/api/personal/voice/hangup";
 const PAUSE_ROUTE = "/api/personal/voice/pause";
+/** A new offer for a live call whose voice connection dropped; the call carries on. */
+const RECONNECT_ROUTE = "/api/personal/voice/reconnect";
+/** The client's mic: William speaking (repeated while he talks) or quiet. */
+const MIC_ROUTE = "/api/personal/voice/mic";
 const LOCAL_HEAR_ROUTE = "/api/personal/voice/local/hear";
 const LOCAL_SPEECH_ROUTE = "/api/personal/voice/local/speech";
 const LOCAL_AUDIO_ROUTE = "/api/personal/voice/local/audio";
@@ -53,7 +57,11 @@ const StartBody = Schema.Struct({
   endOfTurnMs: Schema.optional(Schema.Number),
   /** The engine of a call that was cut off, when this call continues it. */
   continuesFrom: Schema.optional(Schema.Literals(VOICE_ENGINES)),
+  /** That call's id: the words it held open this call's first turn. */
+  continuesCallId: Schema.optional(Schema.String),
 });
+const ReconnectBody = Schema.Struct({ callId: Schema.String, sdp: Schema.String });
+const MicBody = Schema.Struct({ callId: Schema.String, speaking: Schema.Boolean });
 /** End-of-turn windows outside this range are clamped: shorter cuts him off, longer drags. */
 const END_OF_TURN_RANGE = { min: 300, max: 5_000 } as const;
 const clampEndOfTurn = (ms: number | undefined) =>
@@ -193,6 +201,8 @@ const failure = (error: VoiceCallError) => {
         { error: "Add an OpenAI key in Settings › Voice to make calls." },
         { status: 412 },
       );
+    case "no-call":
+      return HttpServerResponse.jsonUnsafe({ error: "That call has ended." }, { status: 404 });
     case "no-engine":
       return HttpServerResponse.jsonUnsafe(
         { error: "That voice engine doesn't run on the server." },
@@ -312,6 +322,7 @@ const routes = (broker: VoiceBroker) =>
             body.value.engine,
             clampEndOfTurn(body.value.endOfTurnMs),
             body.value.continuesFrom,
+            body.value.continuesCallId,
           )
           .pipe(Effect.result);
         if (started._tag === "Failure") return failure(started.failure);
@@ -347,6 +358,41 @@ const routes = (broker: VoiceBroker) =>
         if (body._tag === "None") return HttpServerResponse.text("Bad Request", { status: 400 });
         const known = yield* broker.hangup(body.value.callId);
         return HttpServerResponse.jsonUnsafe({ ended: known });
+      }),
+    ),
+    HttpRouter.add(
+      "POST",
+      RECONNECT_ROUTE,
+      Effect.gen(function* () {
+        yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const body = yield* request.json.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(ReconnectBody)),
+          Effect.option,
+        );
+        if (body._tag === "None") return HttpServerResponse.text("Bad Request", { status: 400 });
+        const answer = yield* broker
+          .reconnect(body.value.callId, body.value.sdp)
+          .pipe(Effect.result);
+        if (answer._tag === "Failure") return failure(answer.failure);
+        return HttpServerResponse.jsonUnsafe({ sdp: answer.success });
+      }),
+    ),
+    HttpRouter.add(
+      "POST",
+      MIC_ROUTE,
+      Effect.gen(function* () {
+        yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const body = yield* request.json.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(MicBody)),
+          Effect.option,
+        );
+        if (body._tag === "None") return HttpServerResponse.text("Bad Request", { status: 400 });
+        const live = yield* broker.micActivity(body.value.callId, body.value.speaking);
+        return live
+          ? HttpServerResponse.jsonUnsafe({ ok: true })
+          : HttpServerResponse.text("Not Found", { status: 404 });
       }),
     ),
     HttpRouter.add(

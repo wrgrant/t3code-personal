@@ -28,6 +28,71 @@ export interface UtteranceDetector {
   readonly setEndSilenceMs: (ms: number) => void;
 }
 
+/** Whether a chunk is speech, over an adaptive noise floor; louder while the voice plays. */
+function createSpeechGate() {
+  let floor = MIN_THRESHOLD / FLOOR_FACTOR;
+  let playing = false;
+  return {
+    setPlaying: (next: boolean) => {
+      playing = next;
+    },
+    isSpeech: (chunk: Float32Array) => {
+      const level = rms(chunk);
+      const threshold =
+        Math.max(MIN_THRESHOLD, floor * FLOOR_FACTOR) * (playing ? PLAYING_FACTOR : 1);
+      const speech = level >= threshold;
+      // The floor follows quiet chunks quickly and loud ones barely, so speech doesn't raise it.
+      if (!speech) floor += (level - floor) * (level < floor ? 0.3 : 0.05);
+      return speech;
+    },
+  };
+}
+
+/** Quiet this long after speech means William stopped, for the call's own end-of-turn wait. */
+const ACTIVITY_HANG_CHUNKS = 3;
+/** While he keeps talking, "speaking" is repeated this often, so the server knows it's current. */
+const ACTIVITY_REPEAT_CHUNKS = 10;
+
+/**
+ * Whether William is speaking right now, for a call whose engine hears him remotely (Codex,
+ * GPT-Live): their transcripts arrive per segment and late, so the call can't tell a pause from a
+ * long phrase without this. `onChange(true)` repeats about every second while he talks.
+ */
+export function createSpeechActivity(handlers: { readonly onChange: (speaking: boolean) => void }) {
+  const gate = createSpeechGate();
+  let loud = 0;
+  let quiet = 0;
+  let since = 0;
+  let speaking = false;
+  return {
+    setPlaying: gate.setPlaying,
+    /** Feeds one 100 ms chunk. */
+    push: (chunk: Float32Array) => {
+      const speech = gate.isSpeech(chunk);
+      if (!speaking) {
+        loud = speech ? loud + 1 : 0;
+        if (loud < START_CHUNKS) return;
+        speaking = true;
+        loud = 0;
+        quiet = 0;
+        since = 0;
+        handlers.onChange(true);
+        return;
+      }
+      quiet = speech ? 0 : quiet + 1;
+      if (quiet >= ACTIVITY_HANG_CHUNKS) {
+        speaking = false;
+        handlers.onChange(false);
+        return;
+      }
+      if (++since >= ACTIVITY_REPEAT_CHUNKS) {
+        since = 0;
+        handlers.onChange(true);
+      }
+    },
+  };
+}
+
 /** Energy-based voice-activity detection with an adaptive noise floor. */
 export function createUtteranceDetector(handlers: {
   readonly onSpeechStart: () => void;
@@ -37,8 +102,7 @@ export function createUtteranceDetector(handlers: {
 }): UtteranceDetector {
   const chunksFor = (ms: number) => Math.max(1, Math.round(ms / CHUNK_MS));
   let endChunks = chunksFor(handlers.endSilenceMs ?? DEFAULT_END_SILENCE_MS);
-  let floor = MIN_THRESHOLD / FLOOR_FACTOR;
-  let playing = false;
+  const gate = createSpeechGate();
   let loud = 0;
   let quiet = 0;
   let speechChunks = 0;
@@ -64,19 +128,12 @@ export function createUtteranceDetector(handlers: {
   };
 
   return {
-    setPlaying: (next) => {
-      playing = next;
-    },
+    setPlaying: gate.setPlaying,
     setEndSilenceMs: (ms) => {
       endChunks = chunksFor(ms);
     },
     push: (chunk) => {
-      const level = rms(chunk);
-      const threshold =
-        Math.max(MIN_THRESHOLD, floor * FLOOR_FACTOR) * (playing ? PLAYING_FACTOR : 1);
-      const speech = level >= threshold;
-      // The floor follows quiet chunks quickly and loud ones barely, so speech doesn't raise it.
-      if (!speech) floor += (level - floor) * (level < floor ? 0.3 : 0.05);
+      const speech = gate.isSpeech(chunk);
       if (!inSpeech) {
         recent = [...recent, chunk].slice(-PRE_ROLL_CHUNKS - START_CHUNKS);
         loud = speech ? loud + 1 : 0;

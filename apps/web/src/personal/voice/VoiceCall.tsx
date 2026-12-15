@@ -14,6 +14,7 @@ import {
   PhoneIcon,
   PhoneOffIcon,
   PlusIcon,
+  RefreshCwIcon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -34,6 +35,7 @@ import {
   dismissCall,
   formatCallTime,
   hangUp,
+  reconnect,
   refreshCall,
   setCallPause,
   startCall,
@@ -220,6 +222,55 @@ export function CallBar({
         </ComposerControl>
         <ComposerControl size={size} aria-label={gt`Dismiss`} onClick={dismissCall}>
           <ComposerControlIcon icon={XIcon} size={size} />
+        </ComposerControl>
+      </div>
+    );
+  }
+
+  if (state.phase === "live" && state.link !== "up") {
+    // The voice connection dropped under a live call; the server holds his words meanwhile.
+    const dropped = state.link === "dropped";
+    return (
+      <div
+        role={dropped ? "alert" : "status"}
+        className={cn(
+          "flex items-center gap-1 text-sm text-foreground",
+          floating && "rounded-full border bg-popover px-1.5 py-1 shadow-lg",
+        )}
+        data-voice-call-bar={state.link}
+      >
+        <span className="min-w-0 truncate px-1">
+          {dropped ? gt`Voice connection dropped` : gt`Reconnecting voice…`}
+        </span>
+        {dropped ? (
+          <>
+            <ComposerControl
+              size={size}
+              className="shrink-0"
+              aria-label={gt`Reconnect the voice`}
+              onClick={() => void reconnect()}
+            >
+              <ComposerControlIcon icon={RefreshCwIcon} size={size} />
+              <span data-composer-control-label>{gt`Reconnect`}</span>
+            </ComposerControl>
+            <ComposerControl
+              size={size}
+              className="shrink-0"
+              aria-label={gt`Switch to local voice`}
+              onClick={() => void continueOnLocal()}
+            >
+              <ComposerControlIcon icon={PhoneIcon} size={size} />
+              <span data-composer-control-label>{gt`Switch to local voice`}</span>
+            </ComposerControl>
+          </>
+        ) : null}
+        <ComposerControl
+          size={size}
+          aria-label={gt`Hang up`}
+          className="text-destructive hover:bg-destructive/10 hover:text-destructive [&_svg:not([class*='text-'])]:text-destructive"
+          onClick={() => void hangUp()}
+        >
+          <ComposerControlIcon icon={PhoneOffIcon} size={size} />
         </ComposerControl>
       </div>
     );
