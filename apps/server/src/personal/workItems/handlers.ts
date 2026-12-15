@@ -206,7 +206,7 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
       }),
   ),
   t3_list_decisions: McpToolAccess.readsAsCaller((input) =>
-    Effect.map(WorkItems.listOpenCards(input.threadId), (cards) => ({ cards })),
+    WorkItems.listOpenCards(input.threadId),
   ),
   item_list: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {

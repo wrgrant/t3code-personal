@@ -310,7 +310,9 @@ describe("WorkItems", () => {
           const text = yield* WorkItems.withTurnContext("david", false, "hi");
           assert.match(text, /^hi\n\n<state-of-play>\n/u);
           assert.include(text, "- W1 [waiting on William] PR 12");
-          assert.include(text, "Waiting on William: W1");
+          // Asked, but no card is up yet: William can't see it, and its owner is told so (W79).
+          assert.include(text, "Waiting on William: none he can answer now");
+          assert.include(text, "no current card, so William can't see them");
           assert.strictEqual(
             yield* WorkItems.withTurnContext("david", true, "/compact"),
             "/compact",

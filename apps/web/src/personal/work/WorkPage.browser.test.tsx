@@ -217,13 +217,13 @@ describe("Work page", () => {
     await expect.element(kinds.getByRole("button", { name: "Input 0" })).toBeVisible();
     await expect.element(kinds.getByRole("button", { name: "Go 0" })).toBeVisible();
 
-    // Asks by due date, then oldest; the item from before cards sits under No ask yet.
+    // Asks by due date, then oldest; the item with no current card awaits its agent.
     const asks = page.getByRole("listbox", { name: "Work items" }).getByTestId("work-row");
     expect(asks.all().map((row) => row.element().getAttribute("aria-label"))).toEqual([
       "W20 Point the site at the new host",
       "W21 Winter newsletter",
     ]);
-    const noAsk = page.getByRole("listbox", { name: "No ask yet" });
+    const noAsk = page.getByRole("listbox", { name: "Awaiting its agent" });
     await expect.element(noAsk.getByRole("option", { name: "W10 Gift budget" })).toBeVisible();
 
     const dns = page.getByRole("option", { name: "W20 Point the site at the new host" });

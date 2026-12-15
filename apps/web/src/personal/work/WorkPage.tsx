@@ -275,7 +275,8 @@ export function WorkPage() {
   const inbox = filters.status === "waiting";
   const needsFilter = search.needs ?? "all";
   const groups = inbox ? inboxGroups(matching, needsFilter) : undefined;
-  const rows = groups === undefined ? matching : [...groups.asked, ...groups.noAsk];
+  const rows =
+    groups === undefined ? matching : [...groups.asked, ...groups.deferred, ...groups.repair];
   const counts = inbox ? inboxCounts(matching) : undefined;
   const [selectedKey, setSelectedKey] = useState<string | undefined>(undefined);
   // The ask just answered, shown above the next one the page moved to.
@@ -454,13 +455,27 @@ export function WorkPage() {
                   >
                     {renderRows(groups === undefined ? rows : groups.asked)}
                   </ul>
-                  {groups !== undefined && groups.noAsk.length > 0 ? (
-                    <section aria-label={gt`No ask yet`} className="flex flex-col gap-1">
+                  {groups !== undefined && groups.deferred.length > 0 ? (
+                    <section aria-label={gt`Deferred`} className="flex flex-col gap-1">
                       <h2 className="px-2 text-xs font-medium text-muted-foreground">
-                        <T>No ask yet</T>
+                        <T>Deferred: back when its wake comes</T>
                       </h2>
-                      <ul role="listbox" className="flex flex-col" aria-label={gt`No ask yet`}>
-                        {renderRows(groups.noAsk)}
+                      <ul role="listbox" className="flex flex-col" aria-label={gt`Deferred`}>
+                        {renderRows(groups.deferred)}
+                      </ul>
+                    </section>
+                  ) : null}
+                  {groups !== undefined && groups.repair.length > 0 ? (
+                    <section aria-label={gt`Awaiting its agent`} className="flex flex-col gap-1">
+                      <h2 className="px-2 text-xs font-medium text-muted-foreground">
+                        <T>Awaiting its agent: no current ask to answer</T>
+                      </h2>
+                      <ul
+                        role="listbox"
+                        className="flex flex-col"
+                        aria-label={gt`Awaiting its agent`}
+                      >
+                        {renderRows(groups.repair)}
                       </ul>
                     </section>
                   ) : null}

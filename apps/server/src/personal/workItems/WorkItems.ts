@@ -39,6 +39,7 @@ import type { OptionIntent } from "./needs.ts";
 import * as NextWake from "./nextWake.ts";
 import * as ItemMatch from "./itemMatch.ts";
 import * as Rules from "./rules.ts";
+import { answerableCards, answerableView } from "./answerable.ts";
 import * as ThreadIds from "./threadIds.ts";
 import { ThreadManagement } from "./threadManagementTag.ts";
 import * as WorkIndex from "./workIndex.ts";
@@ -536,13 +537,18 @@ export const workIndex = Effect.fn("WorkItems.workIndex")(function* (includeClos
   const items = WorkIndex.selectIndexItems(store.listAll({ includeClosed }), includeClosed);
   const ids = WorkIndex.threadIdsOf(items);
   const titles = findTitles === undefined || ids.length === 0 ? new Map() : yield* findTitles(ids);
-  return WorkIndex.presentWorkIndex(items, titles, store.openCards());
+  return WorkIndex.presentWorkIndex(
+    items,
+    titles,
+    answerableView(store, yield* Clock.currentTimeMillis),
+  );
 });
 
-/** The threads with an open decision card; none without a store. */
-export const openCardThreadIds = Effect.sync(() =>
-  WorkIndex.cardThreadIds(current?.openCards() ?? []),
-);
+/** The threads with a card William can answer now (`answerable.ts`); none without a store. */
+export const openCardThreadIds = Effect.gen(function* () {
+  const now = yield* Clock.currentTimeMillis;
+  return WorkIndex.cardThreadIds(current === undefined ? [] : answerableCards(current, now));
+});
 
 /** Other threads' open items a message is about, for first-message recall; none without a store. */
 export const openItemsAbout = (message: string, excludeThreadId: string, limit: number) =>
@@ -892,6 +898,11 @@ const turnContext = Effect.fn("WorkItems.withTurnContext")(function* (
   const extra = yield* runTurnContextCommand(threadId);
   const block = formatTurnBlock({
     open: store.list(threadId),
+    asks: new Map(
+      Object.entries(answerableView(store, yield* Clock.currentTimeMillis, threadId)).flatMap(
+        ([, entries]) => entries.map((entry) => [entry.item.id, entry.state] as const),
+      ),
+    ),
     closed: store.takeClosedSinceLastBlock(threadId, yield* Clock.currentTimeMillis),
     extra,
   });

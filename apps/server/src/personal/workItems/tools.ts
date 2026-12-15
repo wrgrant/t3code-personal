@@ -303,14 +303,29 @@ const OpenCard = Schema.Struct({
   raisedAt: Schema.String,
   expiresAt: Schema.optionalKey(Schema.String),
   age: Schema.String,
+  /** `answerable` now, `deferred` by a future wake, or `stale` (an older revision's card). */
+  state: Schema.String,
+});
+
+const WaitingWithoutCard = Schema.Struct({
+  item: Schema.String,
+  itemId: Schema.String,
+  title: Schema.String,
+  threadId: Schema.String,
+  /** `deferred` (a future wake) or `awaiting owner` (no current card to answer). */
+  state: Schema.String,
+  wakeAt: Schema.optionalKey(Schema.String),
 });
 
 const ListDecisionsTool = Tool.make("t3_list_decisions", {
   ...shared,
   description:
-    "List open decision cards (item, thread, question, raised at, expiresAt, age) in every thread, or one with `threadId`. Check before asking so you don't raise a card another thread already has, and to find stale cards to withdraw.",
+    "List open decision cards (item, thread, question, raised at, expiresAt, age, state) in every thread, or one with `threadId`, in the order William should answer them: `answerable` cards first (current revision, no future wake; real deadlines first, then what unblocks most work, then oldest), then `deferred` (a future wake or snooze holds it, even past due), then `stale` (raised at an older revision: its owner re-asks or withdraws it). Only `answerable` cards are for William now. `waiting` lists waiting items with no card up. Check before asking so you don't raise a card another thread already has.",
   parameters: Schema.Struct({ threadId: Schema.optionalKey(Schema.String) }),
-  success: Schema.Struct({ cards: Schema.Array(OpenCard) }),
+  success: Schema.Struct({
+    cards: Schema.Array(OpenCard),
+    waiting: Schema.Array(WaitingWithoutCard),
+  }),
 })
   .annotate(Tool.Readonly, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);

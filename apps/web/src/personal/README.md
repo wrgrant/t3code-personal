@@ -638,9 +638,12 @@ on its row (`workItems`).
   into one line under the title.
 - **The inbox** is Waiting on you. An item waits only through a card, which says what it `needs`
   (`input`, `review`, `go`, `do`) and may carry a `due` date. "Kind of ask" filters by need, with
-  counts (`needs` in the URL). Asks sort by due, then oldest first; each row shows its need, a due
-  chip (highlighted today, tomorrow or overdue), 📎 when the card has an attachment, and the
-  card's question under "Next action". Waiting items with no open card list under "No ask yet".
+  counts (`needs` in the URL). It reads the server's answerable view (`answerable.ts`): an ask
+  William can answer now has a current card (raised at the item's revision) and no future wake,
+  sorted by real deadline, then how many items it unblocks, then oldest. Each row shows its need, a
+  due chip (highlighted today, tomorrow or overdue), 📎 when the card has an attachment, and the
+  card's question under "Next action". Under All, items a wake defers list under "Deferred", even
+  past due, and those with no current card under "Awaiting its agent".
 - **Master-detail:** clicking a row, or j/k (arrows) then Enter, selects it; the list stays on the
   left and the pane on the right (`WorkDetailPane.tsx`) shows the card (`WorkItemDecisionCard`,
   the same card as above the composer) with its attachment, the card's first linked file in T3's
@@ -1395,6 +1398,15 @@ The owner's health review is `item_list` with `health: true` (`threadId: "*"` fo
 with its `flags`: blocked without `blockedOn`, dependencies done but still blocked, waiting on a
 person or event with no date, a request not taken up, a `wakeAt` that never fired, or, when none of
 those, no next step. It reads only: no writes, no wakes, no job, no alert; a rerun reports the same.
+
+Needs you, the sidebar's needs-you icon, `t3_list_decisions`, the Work page and the owner's turn
+block share one answerable view (`answerable.ts`). A waiting item is answerable only with a current
+card (its revision is the item's) and no future wake. A future wake defers it, even past its due
+date; a snooze past its deadline is told to the owner alone, in its health review. Anything else
+awaits the owner's repair: its turn block says William can't see it until it re-asks or moves it on.
+`t3_list_decisions` gives each card a `state` (`answerable`, `deferred`, `stale`) in the order to
+answer, and `waiting` lists waiting items with no card up. When a deferred item's wake comes, its
+owner is woken once to recheck; a settled card never comes back, and asking again raises a new one.
 
 Closing an item another thread assigned answers to that thread. Done wakes it with the result; a
 drop hands the item back (`Dropped <id> … · reason: … · handed back to replan, not done`), never as

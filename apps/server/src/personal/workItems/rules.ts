@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/global-date -- plain functions shared with the bare-node CLI.
 import type { WorkItemDecisionRef, WorkItemWakeReason } from "./schemas.ts";
+import { answerableView, snoozedPastDeadline } from "./answerable.ts";
 import type { OptionIntent } from "./needs.ts";
 import {
   type CardOption,
@@ -1093,11 +1094,46 @@ export const presentCard = (card: DecisionCard, item: WorkItem | undefined, now:
   };
 };
 
-/** Open cards, for one thread or all, as tools and the CLI list them. */
-export const listOpenCards = (store: WorkItemStore, threadId: string | undefined, now: number) =>
-  store
-    .openCards(threadId === undefined ? undefined : { threadId })
-    .map((card) => presentCard(card, store.get(card.itemId), now));
+/**
+ * Open cards, for one thread or all, as tools and the CLI list them, in the answerable view's
+ * order: `answerable` (William can answer now), `deferred` (a future wake holds it), then `stale`
+ * (raised at an older revision; the owner re-asks or withdraws it). `waiting` lists the waiting
+ * items with no card up, deferred or awaiting their owner's repair.
+ */
+export const listOpenCards = (store: WorkItemStore, threadId: string | undefined, now: number) => {
+  const view = answerableView(store, now, threadId);
+  const ordered = [...view.answerable, ...view.deferred, ...view.repair];
+  const cards = store.openCards(threadId === undefined ? undefined : { threadId });
+  const rank = new Map(ordered.map((entry, index) => [entry.item.id, index]));
+  const stateOf = (card: DecisionCard) => {
+    const entry = ordered.find((candidate) => candidate.item.id === card.itemId);
+    if (entry === undefined || entry.item.revision !== card.revision) return "stale" as const;
+    return entry.state === "deferred" ? ("deferred" as const) : ("answerable" as const);
+  };
+  const order = { answerable: 0, deferred: 1, stale: 2 };
+  return {
+    cards: cards
+      .map((card) => ({ card, state: stateOf(card) }))
+      .toSorted(
+        (a, b) =>
+          order[a.state] - order[b.state] ||
+          (rank.get(a.card.itemId) ?? ordered.length) - (rank.get(b.card.itemId) ?? ordered.length),
+      )
+      .map(({ card, state }) => ({ ...presentCard(card, store.get(card.itemId), now), state })),
+    waiting: [...view.deferred, ...view.repair]
+      .filter((entry) => entry.card === undefined)
+      .map((entry) => ({
+        item: entry.item.ref,
+        itemId: entry.item.id,
+        title: entry.item.title,
+        threadId: entry.item.ownerThreadId,
+        state: entry.state === "deferred" ? ("deferred" as const) : ("awaiting owner" as const),
+        ...(entry.item.wakeAt === null
+          ? {}
+          : { wakeAt: new Date(entry.item.wakeAt).toISOString() }),
+      })),
+  };
+};
 
 /** The next step as one line: its words, the linked item's ref, or the title it reuses. */
 export const describeNextAction = (
@@ -1156,6 +1192,7 @@ export const healthFlags = (store: WorkItemStore, item: WorkItem, now: number): 
     ...(item.wakeAt !== null && item.wakeAt < now - MISSED_WAKE_MS
       ? ["wakeAt passed unfired"]
       : []),
+    ...(snoozedPastDeadline(item, now) ? ["snoozed past its deadline"] : []),
   ];
   if (flags.length > 0) return flags;
   return lacksNextStep(store, item, now) ? ["no next step"] : [];

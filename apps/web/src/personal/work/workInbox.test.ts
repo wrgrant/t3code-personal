@@ -50,13 +50,27 @@ describe("the Waiting inbox", () => {
   it("orders asks by due date, then oldest first, and keeps items with no ask in their own group", () => {
     const groups = inboxGroups(items, "all");
     expect(groups.asked.map((item) => item.ref)).toEqual(["W3", "W2", "W4", "W1"]);
-    expect(groups.noAsk.map((item) => item.ref)).toEqual(["W5"]);
+    expect(groups.repair.map((item) => item.ref)).toEqual(["W5"]);
   });
 
   it("narrows to one kind, which leaves out items with no ask", () => {
     const groups = inboxGroups(items, "review");
     expect(groups.asked.map((item) => item.ref)).toEqual(["W3", "W2"]);
-    expect(groups.noAsk).toEqual([]);
+    expect(groups.repair).toEqual([]);
+  });
+
+  it("follows the server's answerable view: its order, and only current asks with no future wake", () => {
+    const view = [
+      waiting("W1", { needs: "go", card: card("Ship it"), ask: "answerable", rank: 1 }),
+      waiting("W2", { needs: "input", card: card("Pick one"), ask: "answerable", rank: 0 }),
+      waiting("W3", { needs: "go", ask: "deferred", rank: 2, wakeAt: "2026-12-15T12:00:00Z" }),
+      waiting("W4", { needs: "go", ask: "repair", rank: 3 }),
+    ];
+    const groups = inboxGroups(view, "all");
+    expect(groups.asked.map((item) => item.ref)).toEqual(["W2", "W1"]);
+    expect(groups.deferred.map((item) => item.ref)).toEqual(["W3"]);
+    expect(groups.repair.map((item) => item.ref)).toEqual(["W4"]);
+    expect(inboxCounts(view)).toEqual({ all: 4, input: 1, review: 0, go: 1, do: 0 });
   });
 
   it("marks a due date today or tomorrow, and one that has passed", () => {

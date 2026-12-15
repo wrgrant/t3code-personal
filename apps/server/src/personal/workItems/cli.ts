@@ -346,7 +346,7 @@ const run = (argv: ReadonlyArray<string>) => {
         return;
       }
       case "decisions": {
-        out({ cards: Rules.listOpenCards(store, owner, now) });
+        out(Rules.listOpenCards(store, owner, now));
         return;
       }
       case "next-wake": {
