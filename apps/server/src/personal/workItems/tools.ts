@@ -157,7 +157,7 @@ const ItemAddTool = thread(
       eventId: Schema.optionalKey(
         Schema.String.annotate({
           description:
-            "Your stable id for this request when assigning work (such as the message or job run it came from). Sending it again returns the same item and wakes no one twice; a different request with the same wording gets its own id. Use it for actions, never for FYIs.",
+            "Your stable id for this request when assigning work: the `messageId` t3_thread_send returned for the message that asked (the event id agent notes use; pass the same `clientRequestId` on a retry so it stays the same), or the job run it came from. Sending it again returns the same item and wakes no one twice; a different request with the same wording gets its own id. Use it for actions, never for FYIs.",
         }),
       ),
     }),

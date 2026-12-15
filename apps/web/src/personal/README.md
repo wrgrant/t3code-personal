@@ -1359,7 +1359,8 @@ William. A new `wakeAt` replaces the check, and leaving `blocked` (an early repl
 item cancels it. With honestly no date, an agent passes `noCheckDate: true`, and the wait shows in
 the owner's item health instead.
 
-An assignment can carry the requester's `eventId` for the request (a message or job run): adding
+An assignment can carry the requester's `eventId` for the request: the `messageId` of the
+`t3_thread_send` that asked, the same event id agent notes use (above), or a job run's id. Adding
 again with the same requester and id returns the same item and wakes no one twice, across restarts
 (`work_items_source_event`, unique per requester); the same words under another id are a new item.
 An assignment shows `uptake`: `not taken up` until its owner acts on it (links a worker, blocks it
