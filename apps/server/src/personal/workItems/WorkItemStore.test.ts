@@ -161,4 +161,39 @@ describe("WorkItemStore", () => {
       NodeFS.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("opens a store from before the GTD batch: items keep their status, new fields read empty", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "work-items-gtd-"));
+    try {
+      const path = NodePath.join(dir, "items.sqlite");
+      const before = new NodeSqlite.DatabaseSync(path);
+      // The live schema at 56818d20e3, before the GTD batch's columns.
+      before.exec(`CREATE TABLE work_items (
+        id TEXT PRIMARY KEY, owner_thread_id TEXT NOT NULL, seq INTEGER NOT NULL,
+        requester TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL, needs TEXT, due TEXT,
+        links TEXT NOT NULL DEFAULT '{}', note TEXT, wake_at INTEGER,
+        wake_version INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, answer TEXT, answered_at INTEGER,
+        UNIQUE (owner_thread_id, seq));
+        INSERT INTO work_items (id, owner_thread_id, seq, requester, title, status, created_at, updated_at)
+          VALUES ('wi_blocked', 'a', 1, 'b', 'Old blocked', 'blocked', 1, 1),
+                 ('wi_working', 'a', 2, 'william', 'Old working', 'worker on it', 1, 1),
+                 ('wi_waiting', 'a', 3, 'william', 'Old waiting', 'waiting on William', 1, 1);`);
+      before.close();
+      const store = new WorkItemStore(path);
+      assert.deepStrictEqual(
+        store.list("a").map((item) => [item.id, item.status, item.blockedOn]),
+        [
+          ["wi_blocked", "blocked", []],
+          ["wi_working", "worker on it", []],
+          ["wi_waiting", "waiting on William", []],
+        ],
+      );
+      store.close();
+      // Opening again is a no-op.
+      new WorkItemStore(path).close();
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

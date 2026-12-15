@@ -12,9 +12,21 @@ const linkParts = (item: WorkItem): string[] => [
   ...(item.links.urls ?? []),
 ];
 
-/** `W2 [blocked] Ship the login fix · PR https://…` */
+const blockedPart = (item: WorkItem): string[] => {
+  if (item.status !== "blocked") return [];
+  if (item.blockedOn.length === 0) return ["blocked on: not given (add blockedOn)"];
+  return [
+    `blocked on: ${item.blockedOn
+      .map((dep) => `${dep.kind} ${dep.ref}${dep.resolvedAt === undefined ? "" : " (done)"}`)
+      .join(", ")}`,
+  ];
+};
+
+/** `W2 [blocked] Ship the login fix · blocked on: item wi_… · PR https://…` */
 const formatItemLine = (item: WorkItem): string =>
-  [`${item.ref} [${item.status}] ${item.title}`, ...linkParts(item)].join(" · ");
+  [`${item.ref} [${item.status}] ${item.title}`, ...blockedPart(item), ...linkParts(item)].join(
+    " · ",
+  );
 
 const MAX_EXTRA_CHARS = 2_000;
 

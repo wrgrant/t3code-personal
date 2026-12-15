@@ -1333,6 +1333,21 @@ every wake's notification summary names the item and the event, so the owner thr
 one quiet row rather than a message bubble. The wake reasons (`schemas.ts`) have no event kind, so an
 event rides as an assignment from `event:<kind>` (`eventRules.ts`).
 
+A `blocked` item says what it waits on (`blockedOn`, `dependencies.ts`): an `item` that must be
+done, a `card` that must be answered, a `pr` that must merge, a `date`, or an `event` in words. Each
+status is named from the owner's point of view: `worker on it` (the owner or its worker is doing
+it), `blocked` (waiting on something named in `blockedOn`), `waiting on William` (a card asks him).
+Agents' `item_add` and `item_update` refuse `blocked` without `blockedOn`, refuse an `event`
+dependency without a future `wakeAt` (the server follows the other kinds itself; a `date` becomes
+the wake), and refuse leaving an item `waiting on William` with no open card and no `wakeAt`. The
+CLI accepts what it always did (ea-jobs copies items with their status); items it writes, and items
+from before the rule, carry `flags` (`blocked without blockedOn`) instead. When an item closes as
+done, a card is answered or a pull request merges, every blocked item waiting on it marks that
+dependency resolved, and once all of its item, card and pr dependencies are resolved its owner
+wakes once (`Unblocked W5 …`). A dependency that is dropped resolves nothing: the owner wakes with
+`Dependency dropped` to replan. An item still blocked after its dependencies are done carries the
+flag `dependencies done, still blocked`.
+
 Use `t3_request_decision` in the owning thread with an item ref or ID, a question, a
 recommendation, optional choices and an optional `attachment` (the post, chart, page or links the
 decision is about; see Card attachments above). The card stays open through later turns and restarts, and the

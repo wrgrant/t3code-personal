@@ -15,6 +15,15 @@ import {
   type WorkItemStatus,
   type WorkItemStore,
 } from "./WorkItemStore.ts";
+import {
+  blockedProblem,
+  type DependencyInput,
+  earliestDate,
+  isStaleBlocked,
+  isUnexplainedBlock,
+  parseDependencies,
+  resolveDependents,
+} from "./dependencies.ts";
 
 /**
  * The rules every writer follows, the agent tools, the strip and the CLI alike. Plain functions
@@ -138,9 +147,30 @@ export interface AddRequest {
   readonly links?: WorkItemLinks | undefined;
   readonly note?: string | undefined;
   readonly wakeAt?: number | undefined;
+  /** What a `blocked` item waits on. */
+  readonly blockedOn?: ReadonlyArray<DependencyInput> | undefined;
   /** Wake the owner with the new item. Set when someone other than the owner adds it. */
   readonly wakeOwner: boolean;
+  /**
+   * An agent's tool call: held to the rules outside jobs are only flagged for (`blocked` names what
+   * it waits on, a waiting item keeps a card or a wake), so the CLI's callers keep working.
+   */
+  readonly strict?: boolean | undefined;
 }
+
+/** A patch as writers send it: `blockedOn` as given, checked and resolved here. */
+export type PatchRequest = Omit<WorkItemPatch, "blockedOn"> & {
+  readonly blockedOn?: ReadonlyArray<DependencyInput> | undefined;
+};
+
+export interface WriteOptions {
+  /** See `AddRequest.strict`. */
+  readonly strict?: boolean | undefined;
+}
+
+/** A wait the server can see: an open card, or a wake to come back. */
+const WAITING_UNSEEN =
+  'This item is "waiting on William" with no open card and no wakeAt, so nothing would bring it back. Re-ask with t3_request_decision, set a wakeAt to revisit it, or change its status.';
 
 export const addItem = (
   store: WorkItemStore,
@@ -154,15 +184,25 @@ export const addItem = (
       return fail("invalid_request", "Name an owner thread.");
     const status = checkStatus(request.status);
     if (status !== undefined) return status;
+    const ownerThreadId = request.ownerThreadId.trim();
+    const deps = parseDependencies(store, ownerThreadId, undefined, request.blockedOn ?? []);
+    if (!deps.ok) return fail("invalid_request", deps.message);
+    const wakeAt =
+      request.wakeAt ?? (request.status === "blocked" ? earliestDate(deps.value) : undefined);
+    if (request.strict === true && request.status === "blocked") {
+      const problem = blockedProblem(deps.value, wakeAt ?? null, now);
+      if (problem !== undefined) return fail("invalid_request", problem);
+    }
     const item = store.add(
       {
-        ownerThreadId: request.ownerThreadId.trim(),
+        ownerThreadId,
         requester: request.requester.trim() || "william",
         title: title.value,
         status: request.status,
         links: request.links,
         note: request.note,
-        wakeAt: request.wakeAt,
+        blockedOn: deps.value,
+        wakeAt,
       },
       now,
     );
@@ -187,8 +227,9 @@ export const updateItem = (
   store: WorkItemStore,
   ownerThreadId: string | undefined,
   idOrRef: string,
-  patch: WorkItemPatch,
+  request: PatchRequest,
   now: number,
+  options: WriteOptions = {},
 ): RuleResult<WorkItem> =>
   store.transaction(() => {
     const before = store.find(idOrRef, ownerThreadId);
@@ -198,17 +239,51 @@ export const updateItem = (
         `No work item ${idOrRef}${ownerThreadId === undefined ? "" : " in this thread"}.`,
       );
     }
-    if (patch.title !== undefined) {
-      const title = checkTitle(patch.title);
+    if (request.title !== undefined) {
+      const title = checkTitle(request.title);
       if (!title.ok) return title;
     }
-    const status = checkStatus(patch.status, before.status);
+    const status = checkStatus(request.status, before.status);
     if (status !== undefined) return status;
+    const { blockedOn: depInput, ...rest } = request;
+    const deps =
+      depInput === undefined
+        ? undefined
+        : parseDependencies(store, before.ownerThreadId, before.id, depInput);
+    if (deps !== undefined && !deps.ok) return fail("invalid_request", deps.message);
+    const after = request.status ?? before.status;
+    const dateWake =
+      deps?.ok === true && request.wakeAt === undefined ? earliestDate(deps.value) : undefined;
+    const patch: WorkItemPatch = {
+      ...rest,
+      ...(deps?.ok === true ? { blockedOn: deps.value } : {}),
+      ...(dateWake === undefined ? {} : { wakeAt: dateWake }),
+    };
+    if (options.strict === true) {
+      const wakeAfter = patch.wakeAt === undefined ? before.wakeAt : patch.wakeAt;
+      const reblocks =
+        after === "blocked" &&
+        (before.status !== "blocked" || deps !== undefined || patch.wakeAt !== undefined);
+      if (reblocks) {
+        const problem = blockedProblem(patch.blockedOn ?? before.blockedOn, wakeAfter, now);
+        if (problem !== undefined) return fail("invalid_request", problem);
+      }
+      if (
+        after === WAITING &&
+        wakeAfter === null &&
+        store.openCards({ itemId: before.id }).length === 0
+      ) {
+        return fail("invalid_request", WAITING_UNSEEN);
+      }
+    }
     return { ok: true, value: applyPatch(store, before, patch, now) };
   });
 
 const applyPatch = (store: WorkItemStore, before: WorkItem, patch: WorkItemPatch, now: number) => {
   const after = store.update(before.id, patch, now) ?? before;
+  if (before.status !== after.status && !isOpenStatus(after.status)) {
+    resolveDependents(store, { kind: "item", item: after }, now);
+  }
   if (
     before.status !== "done" &&
     after.status === "done" &&
@@ -568,6 +643,26 @@ export const closeDecision = (
     }
   });
 
+/**
+ * William answered or dismissed a card (`WorkItemStore.respondToCard`); an answer resolves the
+ * items blocked on that card. Returns the refusing card for a withdrawn one, as the store does.
+ */
+export const respondToCard = (
+  store: WorkItemStore,
+  requestId: string,
+  state: "answered" | "dismissed",
+  now: number,
+  reason: string | null,
+) =>
+  store.transaction(() => {
+    const refused = store.respondToCard(requestId, state, now, reason);
+    const card = store.card(requestId);
+    if (refused === undefined && state === "answered" && card?.state === "answered") {
+      resolveDependents(store, { kind: "card", itemId: card.itemId }, now);
+    }
+    return refused;
+  });
+
 /** A card's runtime request id (`schemas.ts` `decisionRequestId`; this file stays bare-node). */
 const cardRequestId = (item: Pick<WorkItem, "id" | "revision">) =>
   `decision:${item.id}:${item.revision}`;
@@ -624,6 +719,7 @@ export const answerFromCli = (
       store.respondToCard(card.requestId, "answered", now, `Answered: ${quoteAnswer(words)}`, {
         pendingClose: true,
       });
+      resolveDependents(store, { kind: "card", itemId: item.id }, now);
     }
     const outcome = answerOutcome(words, item.needs, now);
     const after =
@@ -805,6 +901,15 @@ export const listOpenCards = (store: WorkItemStore, threadId: string | undefined
     .openCards(threadId === undefined ? undefined : { threadId })
     .map((card) => presentCard(card, store.get(card.itemId), now));
 
+/**
+ * What is wrong with an item that the store still accepts from before a rule: a `blocked` item that
+ * doesn't say what it waits on, or one whose dependencies are all done.
+ */
+export const itemFlags = (item: WorkItem): string[] => [
+  ...(isUnexplainedBlock(item) ? ["blocked without blockedOn"] : []),
+  ...(isStaleBlocked(item) ? ["dependencies done, still blocked"] : []),
+];
+
 /** What a tool, the strip or the CLI returns for an item: ISO times, no empty fields. */
 export const presentItem = (item: WorkItem) => ({
   id: item.id,
@@ -821,6 +926,18 @@ export const presentItem = (item: WorkItem) => ({
     ...(item.links.urls ? { urls: [...item.links.urls] } : {}),
   },
   ...(item.note ? { note: item.note } : {}),
+  ...(item.blockedOn.length === 0
+    ? {}
+    : {
+        blockedOn: item.blockedOn.map((dep) => ({
+          kind: dep.kind,
+          ref: dep.ref,
+          ...(dep.resolvedAt === undefined
+            ? {}
+            : { resolvedAt: new Date(dep.resolvedAt).toISOString() }),
+        })),
+      }),
+  ...(itemFlags(item).length === 0 ? {} : { flags: itemFlags(item) }),
   ...(item.wakeAt === null ? {} : { wakeAt: new Date(item.wakeAt).toISOString() }),
   ...(item.answer === null
     ? {}

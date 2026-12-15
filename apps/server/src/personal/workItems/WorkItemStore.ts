@@ -29,6 +29,26 @@ export const WAITING: WorkItemStatus = "waiting on William";
 const CLOSED: ReadonlySet<WorkItemStatus> = new Set(["done", "dropped"]);
 export const isOpenStatus = (status: WorkItemStatus): boolean => !CLOSED.has(status);
 
+/**
+ * What a blocked item waits on (`blockedOn`). The server resolves `item` (that item done), `card`
+ * (that item's card answered) and `pr` (that pull request merged) itself and wakes the owner once
+ * every one is resolved; `date` resolves at its time; `event` is free text the owner checks at
+ * `wakeAt`.
+ */
+export const DEPENDENCY_KINDS = ["item", "card", "pr", "date", "event"] as const;
+export type DependencyKind = (typeof DEPENDENCY_KINDS)[number];
+
+export interface Dependency {
+  readonly kind: DependencyKind;
+  /** An item id (item, card), a pull request URL (pr), an ISO time (date) or a description. */
+  readonly ref: string;
+  /** Epoch ms when the server saw it resolve. */
+  readonly resolvedAt?: number | undefined;
+}
+
+/** Kinds the server watches and resolves on its own. */
+export const TRACKED_KINDS: ReadonlySet<DependencyKind> = new Set(["item", "card", "pr", "date"]);
+
 export interface WorkItemLinks {
   readonly prUrl?: string | undefined;
   readonly workerThreadId?: string | undefined;
@@ -50,6 +70,8 @@ export interface WorkItem {
   readonly due: string | null;
   readonly links: WorkItemLinks;
   readonly note: string | null;
+  /** What a `blocked` item waits on; empty for any other status and for items blocked before it. */
+  readonly blockedOn: ReadonlyArray<Dependency>;
   /** Epoch ms. */
   readonly wakeAt: number | null;
   /** William's latest answer to a card on this item, in his words, and when (epoch ms). */
@@ -74,6 +96,7 @@ export interface WorkItemInput {
   readonly due?: string | undefined;
   readonly links?: WorkItemLinks | undefined;
   readonly note?: string | undefined;
+  readonly blockedOn?: ReadonlyArray<Dependency> | undefined;
   readonly wakeAt?: number | undefined;
 }
 
@@ -88,6 +111,8 @@ export interface WorkItemPatch {
   readonly links?: WorkItemLinks | undefined;
   /** `null` clears it. */
   readonly note?: string | null | undefined;
+  /** Replaces the list; kept only while the item stays `blocked`. */
+  readonly blockedOn?: ReadonlyArray<Dependency> | undefined;
   /** `null` clears it. */
   readonly wakeAt?: number | null | undefined;
   /** William's answer to the item's card (`rules.ts` `settleAnswer`). */
@@ -286,6 +311,7 @@ interface Row {
   readonly due: string | null;
   readonly links: string;
   readonly note: string | null;
+  readonly blocked_on: string | null;
   readonly wake_at: number | null;
   readonly answer: string | null;
   readonly answered_at: number | null;
@@ -392,6 +418,31 @@ const compactLinks = (links: WorkItemLinks): WorkItemLinks => ({
   ...(links.urls && links.urls.length > 0 ? { urls: [...new Set(links.urls)] } : {}),
 });
 
+const toDependencies = (raw: string | null): ReadonlyArray<Dependency> => {
+  if (raw === null || raw === undefined) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap((dep: { kind?: unknown; ref?: unknown; resolvedAt?: unknown }) =>
+      (DEPENDENCY_KINDS as ReadonlyArray<unknown>).includes(dep?.kind) &&
+      typeof dep.ref === "string"
+        ? [
+            {
+              kind: dep.kind as DependencyKind,
+              ref: dep.ref,
+              ...(typeof dep.resolvedAt === "number" ? { resolvedAt: dep.resolvedAt } : {}),
+            },
+          ]
+        : [],
+    );
+  } catch {
+    return [];
+  }
+};
+
+const dependenciesJson = (deps: ReadonlyArray<Dependency> | undefined) =>
+  deps === undefined || deps.length === 0 ? null : JSON.stringify(deps);
+
 const toStatus = (raw: string): WorkItemStatus =>
   (WORK_ITEM_STATUSES as ReadonlyArray<string>).includes(raw)
     ? (raw as WorkItemStatus)
@@ -412,6 +463,7 @@ const toItem = (row: Row): WorkItem => ({
   due: toStatus(row.status) === WAITING ? row.due : null,
   links: toLinks(row.links),
   note: row.note,
+  blockedOn: toStatus(row.status) === "blocked" ? toDependencies(row.blocked_on) : [],
   wakeAt: row.wake_at,
   answer:
     row.answer === null || row.answer === undefined
@@ -486,7 +538,17 @@ export class WorkItemStore {
         this.#db.exec("ALTER TABLE work_items ADD COLUMN answer TEXT");
         this.#db.exec("ALTER TABLE work_items ADD COLUMN answered_at INTEGER");
       }
+      this.#addColumn("work_items", "blocked_on", "TEXT");
     });
+  }
+
+  /** Adds a nullable column a store from before it lacks; existing rows read it as empty. */
+  #addColumn(table: string, column: string, type: string): void {
+    if (
+      !this.#db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = ?`).get(column)
+    ) {
+      this.#db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+    }
   }
 
   /** Runs `run` in one transaction; a nested call joins the open one. */
@@ -516,8 +578,8 @@ export class WorkItemStore {
     this.#db
       .prepare(
         `INSERT INTO work_items
-          (id, owner_thread_id, seq, requester, title, status, needs, due, links, note, wake_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, owner_thread_id, seq, requester, title, status, needs, due, links, note, blocked_on, wake_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -530,6 +592,7 @@ export class WorkItemStore {
         input.status === WAITING ? (input.due ?? null) : null,
         JSON.stringify(compactLinks(input.links ?? {})),
         input.note ?? null,
+        input.status === "blocked" ? dependenciesJson(input.blockedOn) : null,
         input.wakeAt ?? null,
         now,
         now,
@@ -571,7 +634,7 @@ export class WorkItemStore {
     const status = patch.status ?? current.status;
     this.#db
       .prepare(
-        `UPDATE work_items SET title = ?, status = ?, needs = ?, due = ?, links = ?, note = ?, wake_at = ?,
+        `UPDATE work_items SET title = ?, status = ?, needs = ?, due = ?, links = ?, note = ?, blocked_on = ?, wake_at = ?,
            answer = ?, answered_at = ?, wake_version = wake_version + ?, revision = revision + 1, updated_at = ?
          WHERE id = ?`,
       )
@@ -582,6 +645,7 @@ export class WorkItemStore {
         status === WAITING ? (patch.due === undefined ? current.due : patch.due) : null,
         JSON.stringify(links),
         patch.note === undefined ? current.note : patch.note,
+        status === "blocked" ? dependenciesJson(patch.blockedOn ?? current.blockedOn) : null,
         patch.wakeAt === undefined ? current.wakeAt : patch.wakeAt,
         (patch.answer ?? current.answer)?.text ?? null,
         (patch.answer ?? current.answer)?.at ?? null,
@@ -598,6 +662,16 @@ export class WorkItemStore {
       }
     }
     return this.get(id);
+  }
+
+  /**
+   * Records which dependencies the server saw resolve. Bookkeeping, not a change to the item: the
+   * revision stays, so an open card on it stays current.
+   */
+  setBlockedOn(id: string, deps: ReadonlyArray<Dependency>): void {
+    this.#db
+      .prepare("UPDATE work_items SET blocked_on = ? WHERE id = ? AND status = 'blocked'")
+      .run(dependenciesJson(deps), id);
   }
 
   card(requestId: string): DecisionCard | undefined {

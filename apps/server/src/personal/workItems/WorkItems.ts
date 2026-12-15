@@ -42,6 +42,7 @@ import * as Rules from "./rules.ts";
 import * as ThreadIds from "./threadIds.ts";
 import { ThreadManagement } from "./threadManagementTag.ts";
 import * as WorkIndex from "./workIndex.ts";
+import type { DependencyInput } from "./dependencies.ts";
 import {
   CHAT_SOURCE_KEY,
   decisionClosePayload,
@@ -59,7 +60,6 @@ import {
   type WorkItem,
   type WorkItemLinks,
   type WorkItemNeeds,
-  type WorkItemPatch,
   type WorkItemStatus,
   WorkItemStore,
 } from "./WorkItemStore.ts";
@@ -401,6 +401,9 @@ export interface AddInput {
   readonly links?: WorkItemLinks | undefined;
   readonly note?: string | undefined;
   readonly wakeAt?: number | undefined;
+  readonly blockedOn?: ReadonlyArray<DependencyInput> | undefined;
+  /** An agent's tool call, held to the strict rules (`Rules.AddRequest.strict`). */
+  readonly strict?: boolean | undefined;
 }
 
 /**
@@ -447,7 +450,8 @@ export const addItem = Effect.fn("WorkItems.addItem")(function* (
 export const updateItem = Effect.fn("WorkItems.updateItem")(function* (
   ownerThreadId: string | undefined,
   idOrRef: string,
-  patch: WorkItemPatch,
+  patch: Rules.PatchRequest,
+  options?: Rules.WriteOptions,
 ) {
   const store = yield* requireStore;
   const links = yield* normalizeLinks(patch.links);
@@ -458,6 +462,7 @@ export const updateItem = Effect.fn("WorkItems.updateItem")(function* (
       idOrRef,
       links === patch.links ? patch : { ...patch, links },
       yield* Clock.currentTimeMillis,
+      options,
     ),
   );
   return item;
@@ -671,7 +676,9 @@ export const respondToCard = Effect.fn("WorkItems.respondToCard")(function* (
 ) {
   const store = current;
   const now = yield* Clock.currentTimeMillis;
-  return store?.transaction(() => store.respondToCard(requestId, state, now, reason ?? null));
+  return store === undefined
+    ? undefined
+    : Rules.respondToCard(store, requestId, state, now, reason ?? null);
 });
 
 export const raiseCard = Effect.fn("WorkItems.raiseCard")(function* (input: CardRaise) {

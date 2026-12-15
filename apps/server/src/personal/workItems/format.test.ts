@@ -14,6 +14,7 @@ const item = (overrides: Partial<WorkItem>): WorkItem => ({
   due: null,
   links: {},
   note: null,
+  blockedOn: [],
   wakeAt: null,
   answer: null,
   wakeVersion: 0,

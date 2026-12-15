@@ -9,11 +9,27 @@ import * as ServerConfig from "../../config.ts";
 import * as HtmlRender from "../../htmlRender/HtmlRender.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { WorkItemDecisionToolInput } from "./schemas.ts";
-import { WORK_ITEM_STATUSES } from "./WorkItemStore.ts";
+import { DEPENDENCY_KINDS, WORK_ITEM_STATUSES } from "./WorkItemStore.ts";
 
 const Status = Schema.Literals(WORK_ITEM_STATUSES).annotate({
   description:
-    "`worker on it` (someone is working), `blocked`, `done`, `dropped`. `waiting on William` is set by t3_request_decision.",
+    "From whose point of view: `worker on it` (the owner agent or its worker is doing it), `blocked` (waiting for something else; needs `blockedOn`), `done`, `dropped`. `waiting on William` is set by t3_request_decision.",
+});
+
+const Dependency = Schema.Struct({
+  kind: Schema.Literals(DEPENDENCY_KINDS),
+  ref: Schema.String,
+});
+
+const BlockedOn = Schema.Array(Dependency).annotate({
+  description:
+    "What a `blocked` item waits on, required to block it: `item` (an item id, or W12 in this thread; resolves when it is done), `card` (an item whose decision card must be answered), `pr` (a pull request URL that must merge), `date` (an ISO time; also becomes wakeAt), `event` (what must happen, in words). When every item, card and pr dependency resolves, you wake once; a dropped dependency wakes you to replan. An `event` dependency needs a future `wakeAt` to check it.",
+});
+
+const PresentedDependency = Schema.Struct({
+  kind: Schema.String,
+  ref: Schema.String,
+  resolvedAt: Schema.optionalKey(Schema.String),
 });
 
 const Links = Schema.Struct({
@@ -38,6 +54,9 @@ const Item = Schema.Struct({
   status: Schema.String,
   links: Links,
   note: Schema.optionalKey(Schema.String),
+  blockedOn: Schema.optionalKey(Schema.Array(PresentedDependency)),
+  /** Rules an item from before them breaks, such as `blocked without blockedOn`. */
+  flags: Schema.optionalKey(Schema.Array(Schema.String)),
   wakeAt: Schema.optionalKey(Schema.String),
   updatedAt: Schema.String,
   /** With `query`: a link to the thread that owns the item, labelled with its title. */
@@ -74,6 +93,7 @@ const ItemAddTool = thread(
       note: Schema.optionalKey(
         Schema.String.annotate({ description: "Context or draft text for the item." }),
       ),
+      blockedOn: Schema.optionalKey(BlockedOn),
       wakeAt: Schema.optionalKey(WakeAt),
     }),
     success: Item,
@@ -84,13 +104,14 @@ const ItemUpdateTool = thread(
   Tool.make("item_update", {
     ...shared,
     description:
-      "Update a work item by ref (W2, in this thread) or id: status, title, links (merged), note, or wakeAt. Mark it `done` or `dropped` to close it. Pass an empty `note` or `wakeAt` to clear it. To ask William for something, raise a t3_request_decision card on the item.",
+      "Update a work item by ref (W2, in this thread) or id: status, title, links (merged), note, blockedOn (replaces the list) or wakeAt. Blocking an item needs `blockedOn`. Mark it `done` or `dropped` to close it. Pass an empty `note` or `wakeAt` to clear it. To ask William for something, raise a t3_request_decision card on the item.",
     parameters: Schema.Struct({
       item: Schema.String.annotate({ description: "Ref such as W2, or the item id." }),
       status: Schema.optionalKey(Status),
       title: Schema.optionalKey(Schema.String),
       links: Schema.optionalKey(Links),
       note: Schema.optionalKey(Schema.String),
+      blockedOn: Schema.optionalKey(BlockedOn),
       wakeAt: Schema.optionalKey(WakeAt),
     }),
     success: Item,

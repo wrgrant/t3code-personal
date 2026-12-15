@@ -22,10 +22,10 @@ const USAGE = `Usage: bin/t3-items <command> [options]
 Commands:
   add     --thread <ownerThreadId> --title <text> [--requester william|<name>|<threadId>]
           [--status <s>] [--note <text>] [--wake <iso>] [--link <url>]... [--pr <url>]
-          [--worker <threadId>] [--no-wake]
+          [--worker <threadId>] [--blocked-on <kind>:<ref>]... [--no-wake]
           Adds an item and wakes the owner thread with it (unless --no-wake).
   update  <ref|id> --thread <id> [--status <s>] [--title <text>] [--note <text>] [--wake <iso>]
-          [--link <url>]... [--pr <url>] [--worker <threadId>]
+          [--link <url>]... [--pr <url>] [--worker <threadId>] [--blocked-on <kind>:<ref>]...
           An empty --note or --wake clears it. Done wakes the requester thread.
   get     <ref|id> [--thread <id>]   (--thread is needed for a ref like W2)
   list    [--thread <id>] [--all (include done and dropped)] [--wakes (only items with a wake)]
@@ -51,6 +51,9 @@ Commands:
           Withdraws the report.
 
 Statuses: worker on it, blocked, done, dropped. "waiting on William" comes only from a decision card.
+--blocked-on says what a blocked item waits on: item:<id|ref>, card:<id|ref>, pr:<url>, date:<iso>
+or event:<words>. The CLI accepts a blocked item without it, and the item is flagged; agents' tools
+refuse it.
 
 --owner, --wake-at and --url are accepted for --thread, --wake and --link.
 
@@ -142,6 +145,7 @@ const run = (argv: ReadonlyArray<string>) => {
           question: { type: "string" },
           needs: { type: "string" },
           due: { type: "string" },
+          "blocked-on": { type: "string", multiple: true },
           help: { type: "boolean", short: "h" },
         },
       });
@@ -197,6 +201,13 @@ const run = (argv: ReadonlyArray<string>) => {
         }
       : undefined;
   const wakeAt = unwrap(Rules.parseWakeAt(wakeAtText));
+  // `--blocked-on item:W12`, `--blocked-on event:Plaid replies`: the kind, then what it names.
+  const blockedOn = values["blocked-on"]?.map((entry) => {
+    const colon = entry.indexOf(":");
+    return colon < 0
+      ? { kind: "", ref: entry }
+      : { kind: entry.slice(0, colon), ref: entry.slice(colon + 1) };
+  });
   const store = new WorkItemStore(dbPath);
   try {
     const now = Date.now();
@@ -215,6 +226,7 @@ const run = (argv: ReadonlyArray<string>) => {
               links,
               note: values.note,
               wakeAt: wakeAt ?? undefined,
+              blockedOn,
               wakeOwner: values["no-wake"] !== true,
             },
             now,
@@ -236,6 +248,7 @@ const run = (argv: ReadonlyArray<string>) => {
               links,
               note: values.note === undefined ? undefined : values.note.trim() || null,
               wakeAt,
+              blockedOn,
             },
             now,
           ),

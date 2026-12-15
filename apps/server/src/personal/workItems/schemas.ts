@@ -32,6 +32,12 @@ export const WorkItemWakeReason = Schema.Union([
 ]);
 export type WorkItemWakeReason = typeof WorkItemWakeReason.Type;
 
+/**
+ * The contract's wake reasons have no event kind, and contracts stay upstream's. An event rides as
+ * an assignment from `event:<kind>`, which no thread id or requester name starts with.
+ */
+export const EVENT_SOURCE = "event:";
+
 export const WorkItemWakeRef = Schema.Struct({
   itemId: TrimmedNonEmptyString,
   reason: WorkItemWakeReason,

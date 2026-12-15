@@ -69,7 +69,9 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
         status: input.status,
         links: input.links,
         note: input.note,
+        blockedOn: input.blockedOn,
         wakeAt: wakeAt ?? undefined,
+        strict: true,
       });
       return toToolItem(item);
     }),
@@ -78,13 +80,19 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
     Effect.gen(function* () {
       const caller = yield* callerThreadId;
       const wakeAt = yield* parseWakeAt(input.wakeAt);
-      const item = yield* WorkItems.updateItem(caller, input.item, {
-        title: input.title,
-        status: input.status,
-        links: input.links,
-        note: input.note === undefined ? undefined : input.note.trim() === "" ? null : input.note,
-        wakeAt,
-      });
+      const item = yield* WorkItems.updateItem(
+        caller,
+        input.item,
+        {
+          title: input.title,
+          status: input.status,
+          links: input.links,
+          note: input.note === undefined ? undefined : input.note.trim() === "" ? null : input.note,
+          blockedOn: input.blockedOn,
+          wakeAt,
+        },
+        { strict: true },
+      );
       return toToolItem(item);
     }),
   ),
