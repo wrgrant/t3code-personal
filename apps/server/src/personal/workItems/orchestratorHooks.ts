@@ -64,7 +64,7 @@ export const withTurnContext = (
   message?: { readonly id: string; readonly text: string },
 ) =>
   MemoryRecall.withRecall(threadId, skip, message, text).pipe(
-    Effect.flatMap((recalled) => WorkItems.withTurnContext(threadId, skip, recalled)),
+    Effect.flatMap((recalled) => WorkItems.withTurnContext(threadId, skip, recalled, message?.id)),
   );
 
 type ExtensionDispatch = Extract<

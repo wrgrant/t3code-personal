@@ -67,7 +67,7 @@ import {
   SnapShotAttachmentDetails,
 } from "./SnapShotAttachmentDetails";
 import { GuestMessageName, guestBubbleClassName } from "./guestMessageStyle";
-import { RecalledContextLine } from "~/personal/memoryRecall/RecalledContextLine";
+import { PersonalMessageLines } from "~/personal/PersonalMessageLines";
 import { MessageCopyButton } from "./MessageCopyButton";
 import { promptLinkFor } from "../promptLinks/copyPromptLink";
 import { PierreEntryIcon } from "./PierreEntryIcon";
@@ -1295,7 +1295,7 @@ function UserTimelineRow({
         ) : null}
       </div>
       <UserMessageProjectedStatus row={row} />
-      <RecalledContextLine row={row} />
+      <PersonalMessageLines row={row} />
       {note ? (
         <div className="flex w-full max-w-[80%] min-w-0 flex-wrap-reverse items-center justify-end gap-x-2 pe-1">
           {footerActions}

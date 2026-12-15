@@ -1,6 +1,7 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
 
 import type { CommandPaletteActionItem } from "~/components/CommandPalette.logic";
+import { useAgentNotesPaletteItem } from "~/personal/agentNotes/AgentNotesDialog";
 import { useComposerVimPaletteItem } from "~/personal/composerVim/composerVimPaletteItem";
 import { useSettleWhenDonePaletteItem } from "~/personal/settleWhenDone/settleWhenDoneActions";
 import { useWatchPaletteItem, useWatchPressurePaletteItem } from "~/personal/watch/watchActions";
@@ -23,6 +24,7 @@ export function usePersonalPaletteItems(
   const agentRoles = useAgentRolePaletteItems(threadRef);
   const agentWakeTimes = useAgentWakeTimesPaletteItem();
   const work = useWorkPaletteItems();
+  const agentNotes = useAgentNotesPaletteItem(threadRef);
   return [
     settleWhenDone,
     watch,
@@ -32,5 +34,6 @@ export function usePersonalPaletteItems(
     composerVim,
     defaultTools,
     ...work,
+    agentNotes,
   ].filter((item) => item !== null);
 }

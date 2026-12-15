@@ -335,6 +335,8 @@ export interface AgentNote {
   readonly class: "routine" | "fyi";
   readonly text: string;
   readonly createdAt: number;
+  /** The message whose turn carried the note; null while it waits, and always for FYI. */
+  readonly deliveredMessageId?: string | null;
 }
 
 interface NoteRow {
@@ -344,6 +346,7 @@ interface NoteRow {
   readonly class: string;
   readonly text: string;
   readonly created_at: number;
+  readonly delivered_message_id: string | null;
 }
 
 const toNote = (row: NoteRow): AgentNote => ({
@@ -353,7 +356,11 @@ const toNote = (row: NoteRow): AgentNote => ({
   class: row.class === "fyi" ? "fyi" : "routine",
   text: row.text,
   createdAt: row.created_at,
+  deliveredMessageId: row.delivered_message_id ?? null,
 });
+
+const NOTE_COLUMNS =
+  "event_id, thread_id, sender_thread_id, class, text, created_at, delivered_message_id";
 
 export interface QueuedWake {
   readonly key: string;
@@ -678,6 +685,7 @@ export class WorkItemStore {
       this.#addColumn("work_items", "proof_rule", "INTEGER NOT NULL DEFAULT 0");
       this.#addColumn("work_items", "vault_refs", "TEXT");
       this.#addColumn("work_items", "next_action", "TEXT");
+      this.#addColumn("agent_notes", "delivered_message_id", "TEXT");
       this.#db.exec(
         "CREATE UNIQUE INDEX IF NOT EXISTS work_items_source_event ON work_items (requester, source_event) WHERE source_event IS NOT NULL",
       );
@@ -1155,9 +1163,7 @@ export class WorkItemStore {
 
   note(eventId: string): AgentNote | undefined {
     const row = this.#db
-      .prepare(
-        "SELECT event_id, thread_id, sender_thread_id, class, text, created_at FROM agent_notes WHERE event_id = ?",
-      )
+      .prepare(`SELECT ${NOTE_COLUMNS} FROM agent_notes WHERE event_id = ?`)
       .get(eventId) as NoteRow | undefined;
     return row === undefined ? undefined : toNote(row);
   }
@@ -1176,11 +1182,21 @@ export class WorkItemStore {
   listNotes(threadId: string, limit: number): AgentNote[] {
     const rows = this.#db
       .prepare(
-        `SELECT event_id, thread_id, sender_thread_id, class, text, created_at FROM agent_notes
+        `SELECT ${NOTE_COLUMNS} FROM agent_notes
          WHERE thread_id = ? ORDER BY created_at DESC, event_id DESC LIMIT ?`,
       )
       .all(threadId, limit) as unknown as NoteRow[];
     return rows.map(toNote);
+  }
+
+  /** Records the message whose turn carried these notes, so the thread can show them under it. */
+  markNotesDelivered(eventIds: ReadonlyArray<string>, messageId: string): void {
+    const update = this.#db.prepare(
+      "UPDATE agent_notes SET delivered_message_id = ? WHERE event_id = ? AND delivered_message_id IS NULL",
+    );
+    this.transaction(() => {
+      for (const eventId of eventIds) update.run(messageId, eventId);
+    });
   }
 
   /** Removes and returns `threadId`'s queued notes that no wake batch has claimed. */
@@ -1204,7 +1220,7 @@ export class WorkItemStore {
     const where = words.map(() => "instr(lower(text), ?) > 0").join(" AND ");
     const rows = this.#db
       .prepare(
-        `SELECT event_id, thread_id, sender_thread_id, class, text, created_at FROM agent_notes
+        `SELECT ${NOTE_COLUMNS} FROM agent_notes
          WHERE ${where} ORDER BY created_at DESC LIMIT ?`,
       )
       .all(...words.map((word) => word.toLowerCase()), limit) as unknown as NoteRow[];

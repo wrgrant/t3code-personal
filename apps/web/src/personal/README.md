@@ -926,7 +926,8 @@ mid-thread with the `vault_search` tool, and find other threads' open items with
   update; each item as `W28 · MCP servers · waiting on William · owned by [thread](link)`.
 - **What William sees:** under the first message, one quiet line, "Recalled 2 notes, 1 thread",
   that opens to the notes (each opens in the side panel), threads and items (each opens its
-  thread). `RecalledContextLine` reads `/api/personal/memory-recall/thread?threadId=` and asks
+  thread). `TimelineUserMessageRow.tsx` mounts it through `PersonalMessageLines`, beside the
+  agent notes line (`agentDelivery`). `RecalledContextLine` reads `/api/personal/memory-recall/thread?threadId=` and asks
   again a few times while a just-sent message's recall lands.
 - **Per provider:** the block is part of the turn text, so Claude, Codex, Grok (Cursor), Gemini
   and Antigravity (ACP) and Pi all get it. `vault_search` (569 bytes) loads up front for Claude
@@ -1141,7 +1142,34 @@ Filing and queueing are one transaction. A failure inside the hook delivers the 
 - **Core edits:** `orchestratorMcp.ts` adds the optional `delivery` input, the two results, and
   makes `runId` and `status` optional. The send's schema has no extension point.
 
-Files: `apps/server/src/personal/agentDelivery/`, `apps/server/src/personal/workItems/WorkItems.ts`, `apps/server/src/personal/workItems/WorkItemStore.ts`, `apps/server/src/personal/workItems/format.ts`, `apps/server/src/personal/agentRoles.ts`, `apps/server/src/mcp/OrchestratorMcpService.ts`, `packages/contracts/src/orchestratorMcp.ts`, `apps/server/src/cli/thread.ts`, `apps/server/src/workflows/WorkflowAgentLinks.ts`, `apps/server/src/peer/RemoteDelegation.ts`
+**What William sees (web).** Notes reach the provider with the turn's text, so the timeline shows
+them separately, with no notification or sound:
+
+- **Under the message whose turn carried them,** one quiet line, "6 agent notes"
+  (`personal/agentNotes/AgentNotesLine.tsx`). It opens to each note's sender thread (a click opens
+  it), its first line and its note id. The turn-context hook records the carrying message on each
+  note (`delivered_message_id`, set by `takeNoteDigest`, and by a work-item wake that takes notes
+  along); `GET /api/personal/work-items/notes?threadId=` returns the thread's notes with it.
+- **Agent notes for this thread** (Cmd+K) lists every note sent to the open thread in full:
+  waiting, filed FYI notes (never delivered), and delivered ones, each with its sender and id.
+- **Background turns fold whole in David's thread** (`BACKGROUND_FOLD_SOULS`). A finished run in
+  which every user message came from an agent, T3 (a work-item wake, a restart notice) or an
+  automation folds into upstream's turn-fold row with its answer, labelled
+  "Background · worked for 2m". A run William or a guest spoke into, even as a steer, never folds.
+  Failed items, cards and other persistent cards stay outside the fold, as upstream already keeps
+  them. The run's starting message keeps upstream's one-line agent fold.
+- **Not yet:** a way for an agent to promote one background result so it stays unfolded, failure
+  and needs counts in the fold's label, and the phone app (its timeline has its own rows).
+
+- **Web hooks:** `TimelineUserMessageRow.tsx` mounts `PersonalMessageLines` (the memory recall
+  line and the notes line); `MessagesTimeline.tsx` passes `useBackgroundRunIds` as the rows input
+  `backgroundRunIds`; `MessagesTimeline.logic.ts` lets `deriveTurnFolds` fold the terminal answer
+  of those runs and passes each fold's label through `personalBackgroundFoldLabel`.
+- **Why there:** the turn fold is computed inside `deriveTurnFolds` with no seam, and the terminal
+  answer is the one entry it always keeps, so the fold has to learn which runs may lose it there;
+  the label is built in the same loop.
+
+Files: `apps/web/src/personal/agentNotes/`, `apps/web/src/personal/PersonalMessageLines.tsx`, `apps/web/src/components/chat/TimelineUserMessageRow.tsx`, `apps/web/src/components/chat/MessagesTimeline.logic.ts`, `apps/web/src/components/chat/MessagesTimeline.tsx`, `apps/server/src/personal/workItems/http.ts`, `apps/server/src/personal/workItems/orchestratorHooks.ts`, `apps/server/src/personal/agentDelivery/`, `apps/server/src/personal/workItems/WorkItems.ts`, `apps/server/src/personal/workItems/WorkItemStore.ts`, `apps/server/src/personal/workItems/format.ts`, `apps/server/src/personal/agentRoles.ts`, `apps/server/src/mcp/OrchestratorMcpService.ts`, `packages/contracts/src/orchestratorMcp.ts`, `apps/server/src/cli/thread.ts`, `apps/server/src/workflows/WorkflowAgentLinks.ts`, `apps/server/src/peer/RemoteDelegation.ts`
 
 ### `personalSettings`
 

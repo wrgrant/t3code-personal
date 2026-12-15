@@ -336,6 +336,10 @@ const sendWakeBatch = Effect.fn("WorkItems.sendWakeBatch")(function* (
     sent._tag === "Success" ||
     sent.failure._tag === "ThreadManagementDurableRunProjectionError"
   ) {
+    store.markNotesDelivered(
+      items.flatMap((ref) => (ref.reason.kind === "note" ? [ref.reason.eventId] : [])),
+      messageId,
+    );
     store.deleteQueuedWakes(batchKeys);
     return;
   }
@@ -398,6 +402,30 @@ export const searchNotes = (query: string) =>
 export const listNotes = (threadId: string) =>
   Effect.map(requireStore, (store) => store.listNotes(threadId, NOTE_LIST_LIMIT));
 
+/** One thread's notes for the web, each with its sender thread's title when T3 still has it. */
+export const presentThreadNotes = Effect.fn("WorkItems.presentThreadNotes")(function* (
+  threadId: string,
+) {
+  const notes = yield* listNotes(threadId);
+  const senders = [
+    ...new Set(
+      notes.flatMap((note) => (note.senderThreadId === null ? [] : [note.senderThreadId])),
+    ),
+  ];
+  const titles =
+    findTitles === undefined || senders.length === 0 ? new Map() : yield* findTitles(senders);
+  return notes.map((note) => ({
+    eventId: note.eventId,
+    class: note.class,
+    senderThreadId: note.senderThreadId,
+    senderTitle:
+      note.senderThreadId === null ? null : (titles.get(note.senderThreadId)?.title ?? null),
+    text: note.text,
+    createdAt: note.createdAt,
+    deliveredMessageId: note.deliveredMessageId ?? null,
+  }));
+});
+
 /** Whether a work-item wake message carries William's answer to a card. */
 export const wakeCarriesAnswer = (messageId: string): boolean => {
   const store = current;
@@ -416,13 +444,25 @@ export const wakeCarriesAnswer = (messageId: string): boolean => {
  * The routine notes waiting for `threadId`, as one digest, taken off the queue: the turn about to
  * start carries them. Undefined when none wait. Notes frozen into a wake being sent stay with it.
  */
-const takeNoteDigest = (store: WorkItemStore, threadId: string): string | undefined => {
+const takeNoteDigest = (
+  store: WorkItemStore,
+  threadId: string,
+  messageId: string | undefined,
+): string | undefined => {
   const rows = store.takeNoteWakes(threadId, NOTE_ITEM_PREFIX);
   const notes = rows.flatMap((row) => {
     const note = store.note(row.itemId.slice(NOTE_ITEM_PREFIX.length));
     return note === undefined ? [] : [note];
   });
-  return notes.length === 0 ? undefined : formatNoteDigest(notes.toSorted(byCreatedAt));
+  if (notes.length === 0) return undefined;
+  // The thread shows the notes under this message (`AgentNotesLine` on the web).
+  if (messageId !== undefined) {
+    store.markNotesDelivered(
+      notes.map((note) => note.eventId),
+      messageId,
+    );
+  }
+  return formatNoteDigest(notes.toSorted(byCreatedAt));
 };
 
 const sendQueuedWakes = Effect.fn("WorkItems.sendQueuedWakes")(function* (store: WorkItemStore) {
@@ -927,13 +967,19 @@ export const runTurnContextCommand = (threadId: string): Effect.Effect<string> =
  * The state-of-play block appended to a turn's text, after the user's words, as output
  * instructions are. Commands and empty resumes go out untouched.
  */
-export const withTurnContext = (threadId: string, skip: boolean, text: string) =>
-  turnContext(threadId, skip, text).pipe(Effect.catchCause(() => Effect.succeed(text)));
+export const withTurnContext = (
+  threadId: string,
+  skip: boolean,
+  text: string,
+  messageId?: string | undefined,
+) =>
+  turnContext(threadId, skip, text, messageId).pipe(Effect.catchCause(() => Effect.succeed(text)));
 
 const turnContext = Effect.fn("WorkItems.withTurnContext")(function* (
   threadId: string,
   skip: boolean,
   text: string,
+  messageId: string | undefined,
 ) {
   const store = current;
   if (skip || text === "" || store === undefined) return text;
@@ -948,7 +994,7 @@ const turnContext = Effect.fn("WorkItems.withTurnContext")(function* (
     closed: store.takeClosedSinceLastBlock(threadId, yield* Clock.currentTimeMillis),
     extra,
   });
-  const notes = takeNoteDigest(store, threadId);
+  const notes = takeNoteDigest(store, threadId, messageId);
   return [text, block, notes].filter((part) => part !== undefined).join("\n\n");
 });
 

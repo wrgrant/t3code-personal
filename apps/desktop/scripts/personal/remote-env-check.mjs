@@ -119,6 +119,13 @@ try {
     `# Probe\n\nYou are Probe, a sample agent.\n\n## Job\n${job}\n\n## Boundaries\n- Ask before anything outward-facing.\n`;
   NodeFS.writeFileSync(soulFile, soulText("Check that the soul reaches the model."));
   vaultGit("add", "-f", "agents/probe/SOUL.md");
+  // agentDelivery: David's soul, so his thread batches agent notes and folds background turns.
+  NodeFS.mkdirSync(NodePath.join(vault, "agents/david"), { recursive: true });
+  NodeFS.writeFileSync(
+    NodePath.join(vault, "agents/david/SOUL.md"),
+    "# David\n\nYou are David, a sample chief of staff.\n\n## Job\nKeep William's day moving.\n",
+  );
+  vaultGit("add", "-f", "agents/david/SOUL.md");
   vaultGit("commit", "-qm", "Add the Probe soul");
   NodeFS.writeFileSync(
     soulFile,
@@ -958,6 +965,96 @@ child.on("exit", (code) => process.exit(code ?? 0));
   await sleep(500);
   await page.screenshot({ path: NodePath.join(outDir, "memory-recall-after.png") });
 
+  // agentDelivery (W67 slice 2): routine notes ride William's next message in David's thread and
+  // show as one quiet line under it; a turn an agent's message started folds whole; the palette
+  // lists the thread's notes, FYI ones included. `T3_CHECK_BEFORE=1` only takes the screenshots,
+  // for a build without the feature.
+  const before = process.env.T3_CHECK_BEFORE === "1";
+  const deliveryShot = (name) =>
+    page.screenshot({
+      path: NodePath.join(outDir, `agent-delivery-${name}${before ? "-before" : ""}.png`),
+    });
+  const davidThread = startThread("David", "Good morning");
+  await page.goto("t3code-dev://app/#/");
+  await page.getByText("David", { exact: true }).first().click({ timeout: 30_000 });
+  await runCommand("Make agent: Inner circle");
+  await page.locator("[data-agents-shelf]").getByText("David").waitFor({ timeout: 10_000 });
+  await runCommand("Agent instructions (SOUL.md)");
+  await soulDialog.getByRole("textbox").fill("david");
+  await soulDialog.getByRole("button", { name: "Save" }).click();
+  await sleep(1_000);
+  await page.keyboard.press("Escape");
+  const routine = [
+    "Nightly backup finished green (412 files).",
+    "W12 merged into personal/main; staged build is ready on the pill.",
+    "Calendar sync: two new events tomorrow, no conflicts.",
+    "Inbox triage moved 9 newsletters to Later.",
+    "The garage inventory scan found 3 unlabelled bins.",
+    "Weekly review prep: 4 projects have no next action.",
+  ];
+  for (const [index, message] of routine.entries()) {
+    const sent = await callTool("t3_thread_send", {
+      threadId: davidThread,
+      message,
+      delivery: "routine",
+      clientRequestId: `note-${index + 1}`,
+    });
+    if (!before && !sent.includes("batched")) throw new Error(`A routine note went out: ${sent}`);
+  }
+  await callTool("t3_thread_send", {
+    threadId: davidThread,
+    message: "FYI the backup rotated its keys; nothing to do.",
+    delivery: "fyi",
+    clientRequestId: "note-fyi",
+  });
+  // William's own message starts the turn the notes ride.
+  const davidComposer = page.locator('[contenteditable="true"]').last();
+  await davidComposer.click({ timeout: 30_000 });
+  await page.keyboard.type("Morning, anything I need to know?");
+  await page.keyboard.press("Enter");
+  await page.getByText("Morning, anything I need to know?").first().waitFor({ timeout: 30_000 });
+  const notesLine = page.getByTestId("agent-notes-line");
+  let notesSummary = "";
+  if (before) {
+    await sleep(8_000);
+    await deliveryShot("1-turn");
+  } else {
+    await notesLine.waitFor({ timeout: 30_000 });
+    notesSummary = (await notesLine.innerText()).trim();
+    if (notesSummary !== "6 agent notes") throw new Error(`Notes line: "${notesSummary}"`);
+    await deliveryShot("1-turn");
+    await notesLine.click();
+    await page.getByTestId("agent-notes-list").getByText("Card check").first().waitFor();
+    await deliveryShot("2-notes-open");
+    await notesLine.click();
+  }
+  // A message from an agent starts a background turn; once it ends, the turn folds whole.
+  await callTool("t3_thread_send", {
+    threadId: davidThread,
+    message: "Need your call on the release date for the newsletter.",
+    delivery: "now",
+  });
+  await page
+    .getByText("Need your call on the release date", { exact: false })
+    .first()
+    .waitFor({ timeout: 30_000 })
+    .catch(() => {});
+  await sleep(10_000);
+  let foldLabel = "";
+  if (!before) {
+    const fold = page.getByText(/^Background · /u).first();
+    await fold.waitFor({ timeout: 60_000 });
+    foldLabel = (await fold.innerText()).trim();
+  }
+  await deliveryShot("3-background-fold");
+  if (!before) {
+    await runCommand("Agent notes for this thread");
+    const notesDialog = page.getByTestId("agent-notes");
+    await notesDialog.getByText("rotated its keys", { exact: false }).waitFor({ timeout: 10_000 });
+    await deliveryShot("4-notes-dialog");
+    await page.keyboard.press("Escape");
+  }
+
   console.log(`Connection: ${session}`);
   console.log(`Update pill: ${await banner.innerText()}`);
   console.log(`Work items strip: ${itemTitle}`);
@@ -985,6 +1082,11 @@ child.on("exit", (code) => process.exit(code ?? 0));
             .threads.map((t) => t.title)
             .join(", ")}`
     }`,
+  );
+  console.log(
+    before
+      ? "Agent delivery: before screenshots only"
+      : `Agent delivery: "${notesSummary}" under William's message; "${foldLabel}" for the agent-started turn; the notes list shows the FYI note`,
   );
   const focus = await focusGuard.stop();
   console.log(describeFocusReport(focus));

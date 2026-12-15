@@ -21,6 +21,8 @@ const DECISION_ATTACHMENT_ROUTE = `${WORK_ITEMS_ROUTE}/decision-attachment`;
 const WORK_INDEX_ROUTE = `${WORK_ITEMS_ROUTE}/all`;
 /** The sidebar polls which threads have an open card here, for its needs-you icon. */
 const OPEN_CARDS_ROUTE = `${WORK_ITEMS_ROUTE}/open-cards`;
+/** A thread's agent notes: the quiet "N agent notes" line and the notes list read them here. */
+const NOTES_ROUTE = `${WORK_ITEMS_ROUTE}/notes`;
 
 const NO_STORE = { "cache-control": "no-store" };
 const refusal = (status: number, error: string) =>
@@ -96,6 +98,21 @@ const openCardsRoute = HttpRouter.add(
   }),
 );
 
+/** The agent notes sent to a thread, routine and FYI, newest first. */
+const notesRoute = HttpRouter.add(
+  "GET",
+  NOTES_ROUTE,
+  Effect.gen(function* () {
+    const admitted = yield* admit(AuthOrchestrationReadScope);
+    const params = new URLSearchParams(admitted.url.split("?", 2)[1] ?? "");
+    const threadId = params.get("threadId");
+    if (!threadId) return refusal(400, "invalid_request");
+    const notes = yield* WorkItems.presentThreadNotes(threadId).pipe(Effect.option);
+    if (notes._tag === "None") return refusal(503, "unavailable");
+    return HttpServerResponse.jsonUnsafe({ notes: notes.value }, { headers: NO_STORE });
+  }),
+);
+
 const decodeAttachment = Schema.decodeUnknownOption(CardAttachment);
 
 /**
@@ -150,6 +167,7 @@ export const layer = Layer.mergeAll(
   listRoute,
   indexRoute,
   openCardsRoute,
+  notesRoute,
   updateRoute,
   attachmentRoute,
   WorkItemEvents.layer,

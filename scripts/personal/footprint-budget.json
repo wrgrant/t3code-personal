@@ -58,7 +58,7 @@
     "apps/web/src/components/settings/SettingsPanels.tsx": {
       "lines": 2,
       "feature": "forkAttribution",
-      "why": "Settings › About is inline JSX with no slot; one row shows the unofficial-fork attribution the trademark policy requires."
+      "why": "Settings \u203a About is inline JSX with no slot; one row shows the unofficial-fork attribution the trademark policy requires."
     },
     "apps/mobile/src/features/settings/SettingsAboutRouteScreen.tsx": {
       "lines": 2,
@@ -511,8 +511,8 @@
     },
     "apps/web/src/components/chat/TimelineUserMessageRow.tsx": {
       "lines": 2,
-      "feature": "memoryRecall",
-      "why": "The user message row is inline JSX with no slot, so one element mounts the recalled-context line under it."
+      "feature": ["memoryRecall", "agentDelivery"],
+      "why": "The user message row is inline JSX with no slot, so one element (PersonalMessageLines) mounts the fork's quiet lines under it: the recalled-context line and the agent-notes line."
     },
     "apps/web/src/routes/_chat.work.tsx": {
       "lines": 9,
@@ -563,6 +563,16 @@
       "lines": 40,
       "feature": "mobileVoiceCall",
       "why": "The lockfile entries for react-native-webrtc."
+    },
+    "apps/web/src/components/chat/MessagesTimeline.logic.ts": {
+      "lines": 8,
+      "feature": "agentDelivery",
+      "why": "deriveTurnFolds always keeps a turn's terminal answer and builds the fold label inline, with no seam; one optional backgroundRunIds input lets David's background turns fold whole, and the label passes through personalBackgroundFoldLabel (personal/agentNotes/backgroundFold.ts)."
+    },
+    "apps/web/src/components/chat/MessagesTimeline.tsx": {
+      "lines": 2,
+      "feature": "agentDelivery",
+      "why": "The rows input is built inline here; one line passes useBackgroundRunIds (personal/agentNotes), plus its import."
     }
   }
 }

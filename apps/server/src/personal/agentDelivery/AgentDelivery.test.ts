@@ -448,6 +448,54 @@ describe("agent delivery", () => {
     ),
   );
 
+  it.effect("slice 2: the thread can show which notes rode which turn, with their senders", () =>
+    harness(({ send, sent }) =>
+      Effect.gen(function* () {
+        WorkItems.setTitleFinderForTests((ids) =>
+          Effect.succeed(
+            new Map(ids.map((id) => [id, { title: `Title of ${id}`, archived: false }])),
+          ),
+        );
+        yield* send({ message: "first routine" }, { clientRequestId: "r1" });
+        yield* send({ message: "second routine" }, { clientRequestId: "r2" });
+        yield* send({ message: "filed only", delivery: "fyi" }, { clientRequestId: "f1" });
+        const before = yield* WorkItems.presentThreadNotes(DAVID);
+        assert.deepStrictEqual(
+          before.map((note) => note.deliveredMessageId),
+          [null, null, null],
+          "nothing has ridden a turn yet",
+        );
+        yield* WorkItems.withTurnContext(DAVID, false, "William: morning", "message:william-1");
+        const after = yield* WorkItems.presentThreadNotes(DAVID);
+        const byId = new Map(after.map((note) => [note.eventId, note]));
+        assert.strictEqual(byId.get("message:r1")!.deliveredMessageId, "message:william-1");
+        assert.strictEqual(byId.get("message:r2")!.deliveredMessageId, "message:william-1");
+        assert.strictEqual(byId.get("message:f1")!.deliveredMessageId, null, "FYI never rides");
+        assert.strictEqual(byId.get("message:f1")!.class, "fyi");
+        assert.strictEqual(byId.get("message:r1")!.senderTitle, `Title of ${WORKER}`);
+        assert.strictEqual(byId.get("message:r1")!.text, "first routine");
+        // A later turn takes nothing and leaves the record where it was.
+        yield* WorkItems.withTurnContext(DAVID, false, "William: thanks", "message:william-2");
+        assert.strictEqual(
+          (yield* WorkItems.presentThreadNotes(DAVID)).filter(
+            (note) => note.deliveredMessageId === "message:william-2",
+          ).length,
+          0,
+        );
+        // Notes that go along with an item wake are recorded under the wake message.
+        yield* send({ message: "third routine" }, { clientRequestId: "r3" });
+        yield* WorkItems.addItem(WORKER, { title: "Check the export", ownerThreadId: DAVID });
+        yield* tick(1_000);
+        assert.strictEqual(sent.length, 1);
+        const third = (yield* WorkItems.presentThreadNotes(DAVID)).find(
+          (note) => note.eventId === "message:r3",
+        );
+        assert.strictEqual(third!.deliveredMessageId, sent[0]!.messageId);
+        WorkItems.setTitleFinderForTests(undefined);
+      }),
+    ),
+  );
+
   it.effect("outside David's thread, an agent note is delivered as before", () =>
     harness(({ send }) =>
       Effect.gen(function* () {

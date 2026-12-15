@@ -1,3 +1,4 @@
+import { AgentNotesDialogHost } from "./agentNotes/AgentNotesDialog";
 import { AgentRolesSync } from "./agents/AgentRolesSync";
 import { SoulDialogHost } from "./agents/SoulDialog";
 import { ThreadPeekHost } from "./peek/ThreadPeekDialog";
@@ -14,6 +15,7 @@ import { DecisionThreadsSync } from "./workItems/decisionThreadsStore";
 export function PersonalHost() {
   return (
     <>
+      <AgentNotesDialogHost />
       <AgentRolesSync />
       <DecisionThreadsSync />
       <QuickThreadDialogHost />
