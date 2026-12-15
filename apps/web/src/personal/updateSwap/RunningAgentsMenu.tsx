@@ -3,7 +3,7 @@ import { useGT } from "gt-react";
 import { useState } from "react";
 
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "~/components/ui/menu";
-import { useThreadShells } from "~/state/entities";
+import { useAllThreadShells } from "~/personal/state/useAllThreadShells";
 import { runningThreads } from "./updateSwapState";
 
 /** "N agents running" in the update banner opens the list of those agents, each a link to its thread. */
@@ -12,7 +12,7 @@ export function RunningAgentsMenu(props: { label: string }) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   // Read only while open: the full shell list changes on every streamed tick.
-  const running = runningThreads(useThreadShells(open));
+  const running = runningThreads(useAllThreadShells(open));
   return (
     <Menu open={open} onOpenChange={setOpen}>
       <MenuTrigger

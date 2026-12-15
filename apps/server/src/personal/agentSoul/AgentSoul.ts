@@ -9,8 +9,8 @@ import * as NodePath from "node:path";
 
 import { AuthOrchestrationOperateScope, type OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import type {
-  ProviderAdapterV2Error,
-  ProviderAdapterV2SessionRuntime,
+  ProviderAdapterError,
+  ProviderAdapterSessionRuntime,
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -178,8 +178,8 @@ const SOUL_TURNS = new Set<PropertyKey>(["startTurn", "resumeTurn", "compactThre
  * A proxy, so every other member (live getters, later reassignments) reads through unchanged.
  */
 export function withSoulTurns(
-  runtime: ProviderAdapterV2SessionRuntime,
-): ProviderAdapterV2SessionRuntime {
+  runtime: ProviderAdapterSessionRuntime,
+): ProviderAdapterSessionRuntime {
   return new Proxy(runtime, {
     get(target, property, receiver) {
       const value: unknown = Reflect.get(target, property, receiver);
@@ -187,7 +187,7 @@ export function withSoulTurns(
       return <I extends SeamInput>(input: I) =>
         withThreadInstructions(input).pipe(
           Effect.flatMap((soul) =>
-            (value as (input: I) => Effect.Effect<unknown, ProviderAdapterV2Error>).call(
+            (value as (input: I) => Effect.Effect<unknown, ProviderAdapterError>).call(
               target,
               soul,
             ),

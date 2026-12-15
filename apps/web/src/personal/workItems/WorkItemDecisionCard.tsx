@@ -10,7 +10,7 @@ import {
   type RuntimeRequestId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
-import { msg, useGT } from "gt-react";
+import { mSource, msg, useGT } from "gt-react";
 import { ChevronDownIcon, MessageCircleQuestionIcon } from "lucide-react";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 
@@ -18,7 +18,6 @@ import ChatMarkdown from "~/components/ChatMarkdown";
 import { ComposerBanner } from "~/components/chat/ComposerBanner";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
-import { m } from "~/i18n/messages";
 import { useQuietThreadProjection } from "~/state/entities";
 import { useEnvironmentHttpBaseUrl } from "~/state/environments";
 import { useEnvironmentScope } from "~/state/session";
@@ -44,7 +43,7 @@ type AtomResult = AtomCommandResult<unknown, unknown>;
 /** A failed command's reason, or undefined when it succeeded or was interrupted. */
 function failureOf(result: AtomResult, fallback: string) {
   if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return undefined;
-  return thrownErrorMessage(squashAtomCommandFailure(result), m) ?? fallback;
+  return thrownErrorMessage(squashAtomCommandFailure(result), mSource) ?? fallback;
 }
 
 /**
@@ -194,7 +193,7 @@ function DecisionCard({
         if (answers === null) return undefined;
         const failure = failureOf(
           await respond({ environmentId, input: { threadId, requestId, answers } }),
-          m(msg("Failed to submit user input.")),
+          mSource(msg("Failed to submit user input.")),
         );
         if (failure === undefined) {
           unsentAnswers.clear(answerKey);
@@ -207,7 +206,7 @@ function DecisionCard({
       onDismiss={async () =>
         failureOf(
           await dismiss({ environmentId, input: { threadId, requestId } }),
-          m(msg("Failed to dismiss the question.")),
+          mSource(msg("Failed to dismiss the question.")),
         )
       }
     />

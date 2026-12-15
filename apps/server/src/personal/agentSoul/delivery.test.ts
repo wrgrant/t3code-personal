@@ -8,8 +8,8 @@ import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeI
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
-import * as ClaudeAdapterV2 from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
-import * as CodexAdapterV2 from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as ClaudeAdapter from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
+import * as CodexAdapter from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import { splitUtf8 } from "./codexContext.ts";
 import { withThreadInstructions } from "./AgentSoul.ts";
 
@@ -17,9 +17,9 @@ const SOUL = '<agent_soul path="agents/ada/SOUL.md">\nYou are Ada.\n</agent_soul
 
 const claudeAppend = (threadInstructions?: string) =>
   (
-    ClaudeAdapterV2.makeClaudeQueryOptions({
+    ClaudeAdapter.makeClaudeQueryOptions({
       modelSelection: {
-        instanceId: ProviderInstanceId.make(ClaudeAdapterV2.CLAUDE_PROVIDER),
+        instanceId: ProviderInstanceId.make(ClaudeAdapter.CLAUDE_PROVIDER),
         model: "claude-sonnet-4-6",
       },
       nativeThreadId: "native-soul",
@@ -30,7 +30,7 @@ const claudeAppend = (threadInstructions?: string) =>
   ).append;
 
 const codexContext = (threadInstructions?: string) =>
-  CodexAdapterV2.buildCodexTurnStartParams({
+  CodexAdapter.buildCodexTurnStartParams({
     nativeThreadId: "native-soul",
     codexInput: [{ type: "text", text: "hello" }],
     runtimePolicy: { runtimeMode: "full-access", interactionMode: "default", cwd: null },

@@ -62,12 +62,12 @@ Files: `apps/web/src/personal/PersonalHost.tsx`, `apps/web/src/personal/Personal
 
 Command-N opens a quick-thread dialog (project, model, prompt) instead of upstream's new chat.
 
-- **Hooks:** `appInit.tsx` calls `installQuickThreadCommands` after upstream installs its
+- **Hooks:** `AppRoot.tsx` calls `installQuickThreadCommands` after upstream installs its
   `chat.new` scope; `PersonalHost` mounts the dialog.
 - **Why there:** keybinding scopes resolve in install order, so the fork's scope must install
   right after upstream's to take Command-N; there is no keybinding registry to add to.
 
-Files: `apps/web/src/personal/quickThread/`, `apps/web/src/appInit.tsx`
+Files: `apps/web/src/personal/quickThread/`, `apps/web/src/AppRoot.tsx`
 
 ### `sidebar`
 
@@ -480,15 +480,15 @@ so a compaction can't erode it, on every provider.
 - **Core edits:** `ProviderSessionManager.ts` (one map where it opens the runtime),
   `provider-core` `ProviderAdapter.ts` (the optional `threadInstructions` field) and
   `runtimeInstructions.ts` (appends it), one field in the cursor and ACP adapters' calls,
-  `ClaudeAdapterV2.ts` (the append, and the soul in the key that reopens the query) and
-  `CodexAdapterV2.ts` (one call), and `ElectronShell.ts` (the exact
+  `ClaudeAdapter.ts` (the append, and the soul in the key that reopens the query) and
+  `CodexAdapter.ts` (one call), and `ElectronShell.ts` (the exact
   `obsidian://open` link shape).
 - **Tests:** `agentSoul/soulFile.test.ts` (a real git vault: committed vs pending, missing, cap,
   symlinks, invalid slug, history), `pins.test.ts`, `delivery.test.ts` (each adapter's delivery and
   the Codex split), `AgentSoul.test.ts` (pin until compaction, pending vs applied, restart),
   `soulDialog.logic.test.ts`, and `apps/desktop/src/personal/obsidianLink.test.ts`.
 
-Files: `apps/server/src/personal/agentSoul/`, `apps/server/src/personal/agentRoles.ts`, `apps/web/src/personal/agents/`, `apps/desktop/src/personal/`, `apps/server/src/orchestration-v2/ProviderSessionManager.ts`, `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`, `packages/provider-core/src/server/ProviderAdapter.ts`, `packages/provider-core/src/server/runtimeInstructions.ts`, `packages/provider-cursor/src/server/adapter.ts`, `packages/provider-acp/src/server/adapter.ts`, `apps/desktop/src/electron/ElectronShell.ts`
+Files: `apps/server/src/personal/agentSoul/`, `apps/server/src/personal/agentRoles.ts`, `apps/web/src/personal/agents/`, `apps/desktop/src/personal/`, `apps/server/src/orchestration-v2/ProviderSessionManager.ts`, `apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts`, `packages/provider-core/src/server/ProviderAdapter.ts`, `packages/provider-core/src/server/runtimeInstructions.ts`, `packages/provider-cursor/src/server/adapter.ts`, `packages/provider-acp/src/server/adapter.ts`, `apps/desktop/src/electron/ElectronShell.ts`
 
 ### `peek`
 
@@ -883,16 +883,16 @@ its id. Code outside T3 uses `bin/t3-tools`: `overrides --set email --on slack` 
   where it is built; the composer bar is the only control row beside the composer; a scheduled
   task's thread is launched only in `ScheduledTaskService`, and switches given at `thread.create`
   are in place before the first turn.
-- **Core edits:** `ClaudeAdapterV2.ts` (`withClaudeNativeBlocks` deny rules; `recordClaudeInit`,
+- **Core edits:** `ClaudeAdapter.ts` (`withClaudeNativeBlocks` deny rules; `recordClaudeInit`,
   which also starts the size count; the query session's optional `contextUsage`, which wraps the
-  SDK's `getContextUsage`) and `CodexAdapterV2.ts` (`codexNativeBlockConfig`;
+  SDK's `getContextUsage`) and `CodexAdapter.ts` (`codexNativeBlockConfig`;
   `withCodexConfigServers` where it reads its config's servers; `recordCodexServerReady` on a
   server's startup), one call each into `personal/threadTools/providerHooks.ts`: each provider's
   own server list, session config, notifications and live query exist only inside its adapter.
   `packages/provider-core/src/server/mcpSession.ts` adds the optional `nativeBlocks` field to
   `McpProviderSessionTools`, the one value the server hands each adapter, and `thread_tools` to
   `CODEX_DIRECT_ONLY_T3_TOOLS`, the one list that puts a T3 tool on Codex's direct registration
-  (`CodexAdapterV2.test.ts` spells that list out).
+  (`CodexAdapter.test.ts` spells that list out).
 - **Tests:** `threadTools.test.ts` (blocks, listing, defaults, sizes), `selfService.test.ts` (the
   off clause and its cap, names and sets, scheduled launch switches, pending-then-apply with the
   follow-up and its row, another working thread refused, a T3-managed server),
@@ -900,7 +900,7 @@ its id. Code outside T3 uses `bin/t3-tools`: `overrides --set email --on slack` 
   server list and HTTP config keys, the can't-switch rows and refusals, the providers' MCP files,
   `thread_tools` listed where T3 defers), web `defaultTools.test.ts` (up front per provider).
 
-Files: `apps/server/src/personal/threadTools/`, `apps/web/src/personal/threadTools/`, `bin/t3-tools`, `apps/web/src/components/chat/ComposerControlsBar.tsx`, `apps/web/src/components/CommandPalette.tsx`, `apps/server/src/server.ts`, `apps/server/src/mcp/resolveAgentTools.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/mcp/McpToolExposure.ts`, `apps/server/src/scheduledTasks/ScheduledTaskService.ts`, `apps/server/src/provider/agentContextBudget.json`, `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts`, `packages/provider-core/src/server/mcpSession.ts`
+Files: `apps/server/src/personal/threadTools/`, `apps/web/src/personal/threadTools/`, `bin/t3-tools`, `apps/web/src/components/chat/ComposerControlsBar.tsx`, `apps/web/src/components/CommandPalette.tsx`, `apps/server/src/server.ts`, `apps/server/src/mcp/resolveAgentTools.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/mcp/McpToolExposure.ts`, `apps/server/src/scheduledTasks/ScheduledTaskService.ts`, `apps/server/src/provider/agentContextBudget.json`, `apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts`, `packages/provider-core/src/server/mcpSession.ts`
 
 ### `memoryRecall`
 
@@ -948,7 +948,7 @@ mid-thread with the `vault_search` tool, and find other threads' open items with
   no slot under it.
 - **Core edits:** `ProviderTurnStartService.ts` passes the message to the existing hook (one line);
   `provider-core` `mcpSession.ts` adds `vault_search` to `CODEX_DIRECT_ONLY_T3_TOOLS`, the only
-  way to list a T3 tool directly to Codex (`CodexAdapterV2.test.ts` spells the list out).
+  way to list a T3 tool directly to Codex (`CodexAdapter.test.ts` spells the list out).
 - **Tests:** `memoryRecall/recall.test.ts` (paragraph queries, lift, caps, exclusions, the block),
   `noteTitles.test.ts` (a note's title from its description on disk),
   `MemoryRecall.test.ts` (a fake daemon on a real socket: first message only, retries, off, down,
@@ -956,7 +956,7 @@ mid-thread with the `vault_search` tool, and find other threads' open items with
   `workItems/itemMatch.test.ts` and `handlers.test.ts` (the cross-thread query), and
   `apps/web/src/personal/memoryRecall/recallLine.test.ts`.
 
-Files: `apps/server/src/personal/memoryRecall/`, `apps/server/src/personal/workItems/`, `apps/web/src/personal/memoryRecall/`, `apps/web/src/personal/settings/`, `apps/server/src/server.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/mcp/McpToolExposure.ts`, `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts`, `packages/provider-core/src/server/mcpSession.ts`, `apps/web/src/components/chat/TimelineUserMessageRow.tsx`
+Files: `apps/server/src/personal/memoryRecall/`, `apps/server/src/personal/workItems/`, `apps/web/src/personal/memoryRecall/`, `apps/web/src/personal/settings/`, `apps/server/src/server.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/mcp/McpToolExposure.ts`, `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts`, `packages/provider-core/src/server/mcpSession.ts`, `apps/web/src/components/chat/TimelineUserMessageRow.tsx`
 
 ### `voiceCall`
 

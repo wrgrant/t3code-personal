@@ -167,13 +167,15 @@ describe("dropPairedConnections", () => {
   });
 });
 
-const layerShellEnvironment = Layer.succeed(DesktopShellEnvironment.DesktopShellEnvironment, {
-  installIntoProcess: Effect.succeed(true),
-  awaitDiscovery: Effect.succeed(true),
-  awaitUserShellDiscovery: Effect.succeed(true),
-  discoveryFinished: Effect.succeed(true),
-  updates: Stream.empty,
-});
+// The same shell double upstream's DesktopBackendConfiguration.test.ts uses.
+const layerShellEnvironment = (prepared = true) =>
+  Layer.succeed(DesktopShellEnvironment.DesktopShellEnvironment, {
+    installIntoProcess: Effect.succeed(prepared),
+    awaitDiscovery: Effect.succeed(prepared),
+    awaitUserShellDiscovery: Effect.succeed(prepared),
+    discoveryFinished: Effect.succeed(true),
+    updates: Stream.empty,
+  });
 
 const layerServerExposure = Layer.succeed(DesktopServerExposure.DesktopServerExposure, {
   getState: Effect.die("unexpected getState"),
@@ -250,7 +252,7 @@ describe("an attached primary", () => {
       const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration.pipe(
         Effect.provide(
           DesktopBackendConfiguration.layer.pipe(
-            Layer.provide(layerShellEnvironment),
+            Layer.provide(layerShellEnvironment()),
             Layer.provide(DesktopState.layer),
             Layer.provide(layerServerExposure),
             Layer.provide(DesktopAppSettings.layerTest()),

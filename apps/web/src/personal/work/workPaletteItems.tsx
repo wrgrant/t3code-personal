@@ -1,5 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
-import { msg, useGT } from "gt-react";
+import { mSource, msg, useGT } from "gt-react";
 import { ListTodoIcon } from "lucide-react";
 
 import {
@@ -7,7 +7,7 @@ import {
   type CommandPaletteGroup,
   ITEM_ICON_CLASS,
 } from "~/components/CommandPalette.logic";
-import { m, type MessageResolver } from "~/i18n/messages";
+import type { MessageResolver } from "~/i18n/messages";
 import { openWorkItemDetails } from "../workItems/workItemsStore";
 import { useWorkIndexPoll, useWorkIndexStore } from "./workIndexStore";
 import { useStatusLabels } from "./workPresentation";
@@ -108,7 +108,7 @@ export function registerWorkRow(row: CommandPaletteActionItem, item: IndexedWork
 export function workItemGroup(
   rows: ReadonlyArray<{ row: CommandPaletteActionItem; item: IndexedWorkItem }>,
   query: string,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): CommandPaletteGroup | null {
   const matches = paletteWorkMatches(
     rows.map((entry) => entry.item),

@@ -1,12 +1,12 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ContextMenuItem, ScopedThreadRef } from "@t3tools/contracts";
-import { msg, useGT } from "gt-react";
+import { mSource, msg, useGT } from "gt-react";
 import { AlarmClockIcon, BotIcon, BotOffIcon, ScrollTextIcon } from "lucide-react";
 
 import { ITEM_ICON_CLASS, type CommandPaletteActionItem } from "~/components/CommandPalette.logic";
 import type { ThreadActionMenuId } from "~/components/threadActionMenu.logic";
 import { toastManager } from "~/components/ui/toast";
-import { m, type MessageResolver } from "~/i18n/messages";
+import type { MessageResolver } from "~/i18n/messages";
 import { canMakeAgent, setAgentRole, useAgentRolesStore } from "./agentRolesStore";
 import type { AgentRole } from "./agentShelf.logic";
 import { toggleShowAgentWakeTimes, useShowAgentWakeTimes } from "./agentWakesStore";
@@ -30,7 +30,10 @@ function assign(threadRef: ScopedThreadRef, role: AgentRole | null, resolve: Mes
  * A `flatMap` callback that puts "Make agent ▸" just after the menu's Pin item, and for an agent
  * "Instructions…" (its SOUL.md) after that.
  */
-export function withAgentRoleMenuItem(threadRef: ScopedThreadRef, resolve: MessageResolver = m) {
+export function withAgentRoleMenuItem(
+  threadRef: ScopedThreadRef,
+  resolve: MessageResolver = mSource,
+) {
   const role = useAgentRolesStore.getState().roles[scopedThreadKey(threadRef)] ?? null;
   const offered = canMakeAgent(threadRef);
   return (item: ContextMenuItem<ThreadActionMenuId>): Array<ContextMenuItem<ThreadActionMenuId>> =>
@@ -63,7 +66,7 @@ export function withAgentRoleMenuItem(threadRef: ScopedThreadRef, resolve: Messa
 export function handleAgentRoleChoice(
   value: string,
   threadRef: ScopedThreadRef,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): boolean {
   if (!value.startsWith(MENU_PREFIX)) return false;
   const choice = value.slice(MENU_PREFIX.length);
@@ -91,7 +94,7 @@ export function useAgentRolePaletteItems(
     searchTerms,
     title: target === "inner" ? gt`Make agent: Inner circle` : gt`Make agent: Area of focus`,
     icon: <BotIcon className={ITEM_ICON_CLASS} />,
-    run: async () => assign(threadRef, target, m),
+    run: async () => assign(threadRef, target, mSource),
   });
   const items: CommandPaletteActionItem[] = [];
   if (role !== "inner") items.push(make("inner"));
@@ -103,7 +106,7 @@ export function useAgentRolePaletteItems(
       searchTerms,
       title: gt`Make agent: Not an agent`,
       icon: <BotOffIcon className={ITEM_ICON_CLASS} />,
-      run: async () => assign(threadRef, null, m),
+      run: async () => assign(threadRef, null, mSource),
     });
   }
   if (role !== null) {

@@ -1,12 +1,12 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ContextMenuItem, ScopedThreadRef } from "@t3tools/contracts";
-import { msg, useGT } from "gt-react";
+import { mSource, msg, useGT } from "gt-react";
 import { CheckCheckIcon } from "lucide-react";
 
 import { ITEM_ICON_CLASS, type CommandPaletteActionItem } from "~/components/CommandPalette.logic";
 import type { ThreadActionMenuId } from "~/components/threadActionMenu.logic";
 import { toastManager } from "~/components/ui/toast";
-import { m, type MessageResolver } from "~/i18n/messages";
+import type { MessageResolver } from "~/i18n/messages";
 import {
   canSettleWhenDone,
   toggleSettleWhenDone,
@@ -40,7 +40,7 @@ function announce(armed: boolean, resolve: MessageResolver) {
 /** A `flatMap` callback that puts "Settle when done" right after the menu's Settle item. */
 export function withSettleWhenDoneMenuItem(
   threadRef: ScopedThreadRef,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ) {
   const armed = scopedThreadKey(threadRef) in useSettleWhenDoneStore.getState().armed;
   const offered = canSettleWhenDone(threadRef);
@@ -62,7 +62,7 @@ export function withSettleWhenDoneMenuItem(
 export function handleSettleWhenDoneChoice(
   value: string,
   threadRef: ScopedThreadRef,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): boolean {
   if (value !== MENU_ID) return false;
   toggle(threadRef, resolve);
@@ -84,6 +84,6 @@ export function useSettleWhenDonePaletteItem(
     searchTerms: ["settle", "done", "finish", "auto", "inbox", "when"],
     title: armed ? gt`Don't settle when this run finishes` : gt`Settle when this run finishes`,
     icon: <CheckCheckIcon className={ITEM_ICON_CLASS} />,
-    run: async () => toggle(threadRef, m),
+    run: async () => toggle(threadRef, mSource),
   };
 }

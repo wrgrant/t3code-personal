@@ -8,7 +8,7 @@ import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import { afterEach, assert, beforeEach, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
-import type { ProviderAdapterV2SessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 
 import { describeSoul, register, withSoulTurns, withThreadInstructions } from "./AgentSoul.ts";
 
@@ -141,7 +141,7 @@ describe("AgentSoul", () => {
           return session;
         },
       };
-      const runtime = withSoulTurns(raw as unknown as ProviderAdapterV2SessionRuntime);
+      const runtime = withSoulTurns(raw as unknown as ProviderAdapterSessionRuntime);
       yield* runtime.startTurn(turn() as never);
       yield* runtime.compactThread!(turn() as never);
       yield* runtime.steerTurn(turn() as never);

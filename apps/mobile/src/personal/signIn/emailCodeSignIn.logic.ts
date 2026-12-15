@@ -1,6 +1,4 @@
-import { msg } from "gt-react-native";
-
-import { m } from "../../i18n/messages";
+import { mSource, msg } from "gt-react-native";
 
 /**
  * Email-code sign-in for fork builds (README: phoneSignIn). Clerk's native AuthView offers Google
@@ -42,13 +40,14 @@ export async function sendEmailCode(
   email: string,
 ): Promise<EmailCodeOutcome> {
   const identifier = email.trim();
-  if (!EMAIL.test(identifier)) return { step: "email", error: m(msg("Enter your email address.")) };
+  if (!EMAIL.test(identifier))
+    return { step: "email", error: mSource(msg("Enter your email address.")) };
   const created = message(
     await client.create({ identifier }),
-    m(msg("Couldn't start signing in.")),
+    mSource(msg("Couldn't start signing in.")),
   );
   if (created) return { step: "email", error: created };
-  const sent = message(await client.emailCode.sendCode(), m(msg("Couldn't send the code.")));
+  const sent = message(await client.emailCode.sendCode(), mSource(msg("Couldn't send the code.")));
   if (sent) return { step: "email", error: sent };
   return { step: "code", error: null };
 }
@@ -59,20 +58,21 @@ export async function verifyEmailCode(
   code: string,
 ): Promise<EmailCodeOutcome> {
   const digits = code.replace(/\s/g, "");
-  if (!/^\d{6}$/.test(digits)) return { step: "code", error: m(msg("Enter the 6-digit code.")) };
+  if (!/^\d{6}$/.test(digits))
+    return { step: "code", error: mSource(msg("Enter the 6-digit code.")) };
   const verified = message(
     await client.emailCode.verifyCode({ code: digits }),
-    m(msg("That code didn't work.")),
+    mSource(msg("That code didn't work.")),
   );
   if (verified) return { step: "code", error: verified };
   if (client.status !== "complete") {
     // A second factor or another task: the email code alone can't finish this account.
     return {
       step: "code",
-      error: m(msg("This account needs more than an email code to sign in.")),
+      error: mSource(msg("This account needs more than an email code to sign in.")),
     };
   }
-  const finalized = message(await client.finalize(), m(msg("Couldn't finish signing in.")));
+  const finalized = message(await client.finalize(), mSource(msg("Couldn't finish signing in.")));
   if (finalized) return { step: "code", error: finalized };
   return { step: "done", error: null };
 }

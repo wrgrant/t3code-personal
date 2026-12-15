@@ -14,7 +14,8 @@ import { Kbd } from "~/components/ui/kbd";
 import { useNowMinute } from "~/hooks/useNowMinute";
 import { getDocumentActivity, subscribeDocumentActivity } from "~/lib/documentActivity";
 import { cn } from "~/lib/utils";
-import { useAllEnvironmentShellsBootstrapped, useThreadShells } from "~/state/entities";
+import { useAllEnvironmentShellsBootstrapped } from "~/state/entities";
+import { useAllThreadShells } from "~/personal/state/useAllThreadShells";
 import { useUiStateStore } from "~/uiStateStore";
 import {
   advancePressure,
@@ -56,7 +57,7 @@ export function WatchPressure() {
 }
 
 function WatchPressureClock() {
-  const shells = useThreadShells();
+  const shells = useAllThreadShells();
   const watched = useWatchStore((state) => state.watched);
   const localVisits = useUiStateStore((state) => state.threadLastVisitedAtById);
   const settings = usePressureSettings();

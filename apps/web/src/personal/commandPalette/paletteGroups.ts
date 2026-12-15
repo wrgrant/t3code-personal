@@ -1,5 +1,5 @@
 import { foldSearchQuery } from "@t3tools/shared/paletteSearch";
-import { msg } from "gt-react";
+import { mSource, msg } from "gt-react";
 
 import {
   type CommandPaletteGroup,
@@ -7,7 +7,7 @@ import {
   filterCommandPaletteGroups,
   getCommandPaletteInputPlaceholder,
 } from "~/components/CommandPalette.logic";
-import { m, type MessageResolver } from "~/i18n/messages";
+import type { MessageResolver } from "~/i18n/messages";
 import { withoutWorkRows, workItemGroup, workRowsOf } from "../work/workPaletteItems";
 
 /** Digits the open palette assigns to recent threads, in order. */
@@ -30,7 +30,7 @@ function attentionFor(query: string): CommandPaletteItem["threadAttention"] | nu
  */
 export function filterPersonalPaletteGroups(
   input: Parameters<typeof filterCommandPaletteGroups>[0],
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): CommandPaletteGroup[] {
   // Work items arrive as action rows; they are searched here, never listed as commands.
   const workRows = workRowsOf(input.activeGroups);
@@ -97,7 +97,7 @@ function threadFirstGroups(
 export function personalPalettePlaceholder(
   placeholder: string,
   threadToolsOpen: boolean,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string {
   if (threadToolsOpen) return resolve(msg("Search MCP servers"));
   return placeholder === getCommandPaletteInputPlaceholder("root", resolve)
