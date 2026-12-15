@@ -261,7 +261,7 @@
       "why": "Upstream's stopped-subagents handoff test races its own completion wake and currently fails every run on William's Mac, upstream main included; hostSkips skips it with that reason. Upstream candidate."
     },
     "apps/server/src/server.ts": {
-      "lines": 25,
+      "lines": 27,
       "feature": [
         "workItems",
         "settleWhenDone",
@@ -272,7 +272,8 @@
         "restartSafety",
         "memoryRecall",
         "voiceCall",
-        "phoneBuild"
+        "phoneBuild",
+        "deviceSweep"
       ],
       "why": "server.ts composes every route and core layer, so each fork server feature adds its Layer here with one line, and the restart drain taps the served routes' scope."
     },
