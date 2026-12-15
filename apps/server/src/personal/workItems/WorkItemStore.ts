@@ -76,10 +76,16 @@ export interface WorkItem {
   readonly wakeAt: number | null;
   /** William's latest answer to a card on this item, in his words, and when (epoch ms). */
   readonly answer: WorkItemAnswer | null;
+  /** What came of it, as its owner closed it: on a drop, why. */
+  readonly result: WorkItemResult | null;
   readonly wakeVersion: number;
   readonly revision: number;
   readonly createdAt: number;
   readonly updatedAt: number;
+}
+
+export interface WorkItemResult {
+  readonly text: string;
 }
 
 export interface WorkItemAnswer {
@@ -117,6 +123,8 @@ export interface WorkItemPatch {
   readonly wakeAt?: number | null | undefined;
   /** William's answer to the item's card (`rules.ts` `settleAnswer`). */
   readonly answer?: WorkItemAnswer | undefined;
+  /** What came of it; `null` clears it. */
+  readonly result?: WorkItemResult | null | undefined;
 }
 
 /**
@@ -315,6 +323,7 @@ interface Row {
   readonly wake_at: number | null;
   readonly answer: string | null;
   readonly answered_at: number | null;
+  readonly result: string | null;
   readonly wake_version: number;
   readonly revision: number;
   readonly created_at: number;
@@ -443,6 +452,16 @@ const toDependencies = (raw: string | null): ReadonlyArray<Dependency> => {
 const dependenciesJson = (deps: ReadonlyArray<Dependency> | undefined) =>
   deps === undefined || deps.length === 0 ? null : JSON.stringify(deps);
 
+const toResult = (raw: string | null | undefined): WorkItemResult | null => {
+  if (raw === null || raw === undefined) return null;
+  try {
+    const parsed = JSON.parse(raw) as { text?: unknown };
+    return typeof parsed?.text === "string" ? { ...parsed, text: parsed.text } : null;
+  } catch {
+    return null;
+  }
+};
+
 const toStatus = (raw: string): WorkItemStatus =>
   (WORK_ITEM_STATUSES as ReadonlyArray<string>).includes(raw)
     ? (raw as WorkItemStatus)
@@ -469,6 +488,7 @@ const toItem = (row: Row): WorkItem => ({
     row.answer === null || row.answer === undefined
       ? null
       : { text: row.answer, at: row.answered_at ?? row.updated_at },
+  result: toResult(row.result),
   wakeVersion: row.wake_version,
   revision: row.revision,
   createdAt: row.created_at,
@@ -539,6 +559,7 @@ export class WorkItemStore {
         this.#db.exec("ALTER TABLE work_items ADD COLUMN answered_at INTEGER");
       }
       this.#addColumn("work_items", "blocked_on", "TEXT");
+      this.#addColumn("work_items", "result", "TEXT");
     });
   }
 
@@ -635,7 +656,7 @@ export class WorkItemStore {
     this.#db
       .prepare(
         `UPDATE work_items SET title = ?, status = ?, needs = ?, due = ?, links = ?, note = ?, blocked_on = ?, wake_at = ?,
-           answer = ?, answered_at = ?, wake_version = wake_version + ?, revision = revision + 1, updated_at = ?
+           answer = ?, answered_at = ?, result = ?, wake_version = wake_version + ?, revision = revision + 1, updated_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -649,6 +670,10 @@ export class WorkItemStore {
         patch.wakeAt === undefined ? current.wakeAt : patch.wakeAt,
         (patch.answer ?? current.answer)?.text ?? null,
         (patch.answer ?? current.answer)?.at ?? null,
+        (() => {
+          const result = patch.result === undefined ? current.result : patch.result;
+          return result === null ? null : JSON.stringify(result);
+        })(),
         patch.wakeAt === undefined ? 0 : 1,
         now,
         id,

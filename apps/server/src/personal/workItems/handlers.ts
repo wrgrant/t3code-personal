@@ -90,6 +90,7 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
           note: input.note === undefined ? undefined : input.note.trim() === "" ? null : input.note,
           blockedOn: input.blockedOn,
           wakeAt,
+          ...(input.result === undefined ? {} : { result: { text: input.result } }),
         },
         { strict: true },
       );

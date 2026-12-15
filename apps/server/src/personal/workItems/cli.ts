@@ -26,7 +26,8 @@ Commands:
           Adds an item and wakes the owner thread with it (unless --no-wake).
   update  <ref|id> --thread <id> [--status <s>] [--title <text>] [--note <text>] [--wake <iso>]
           [--link <url>]... [--pr <url>] [--worker <threadId>] [--blocked-on <kind>:<ref>]...
-          An empty --note or --wake clears it. Done wakes the requester thread.
+          [--result <text>] An empty --note or --wake clears it. Done wakes the requester
+          thread; dropping another thread's item hands it back to that thread with --result as why.
   get     <ref|id> [--thread <id>]   (--thread is needed for a ref like W2)
   list    [--thread <id>] [--all (include done and dropped)] [--wakes (only items with a wake)]
   withdraw <ref|id> --thread <id> [--reason <text>]
@@ -146,6 +147,7 @@ const run = (argv: ReadonlyArray<string>) => {
           needs: { type: "string" },
           due: { type: "string" },
           "blocked-on": { type: "string", multiple: true },
+          result: { type: "string" },
           help: { type: "boolean", short: "h" },
         },
       });
@@ -249,6 +251,7 @@ const run = (argv: ReadonlyArray<string>) => {
               note: values.note === undefined ? undefined : values.note.trim() || null,
               wakeAt,
               blockedOn,
+              ...(values.result === undefined ? {} : { result: { text: values.result } }),
             },
             now,
           ),

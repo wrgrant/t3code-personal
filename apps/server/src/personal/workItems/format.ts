@@ -59,23 +59,55 @@ export const formatTurnBlock = (input: {
   return `<state-of-play>\n${lines.join("\n")}\n</state-of-play>`;
 };
 
-type Wake = { readonly item: WorkItem; readonly reason: ItemWakeReason };
+type Wake = {
+  readonly item: WorkItem;
+  readonly reason: ItemWakeReason;
+  /** On a handback: the receiving thread's items still blocked on it. */
+  readonly dependents?: ReadonlyArray<string>;
+};
 
 /** `Assigned W2 Ship the login fix`, `Worker finished W3 …`: the event, the item, its title. */
-export const formatWakeLine = ({ item, reason }: Wake): string => {
+export const formatWakeLine = ({ item, reason, dependents }: Wake): string => {
   const title = item.title.replace(/\s+/gu, " ");
   const shortTitle = title.length > 60 ? `${title.slice(0, 59)}…` : title;
   const event = itemEventOf(reason);
   const label =
     event !== undefined
       ? EVENT_LABEL[event]
-      : reason.kind === "done"
-        ? "Done"
-        : reason.kind === "due"
-          ? "Due"
-          : "Assigned";
-  const ref = reason.kind === "done" ? item.id : item.ref;
-  return `${label} ${ref} ${shortTitle}${answerSuffix(item, reason)}`;
+      : reason.kind === "dropped"
+        ? "Dropped"
+        : reason.kind === "done"
+          ? "Done"
+          : reason.kind === "due"
+            ? "Due"
+            : "Assigned";
+  const ref = reason.kind === "done" || reason.kind === "dropped" ? item.id : item.ref;
+  return `${label} ${ref} ${shortTitle}${answerSuffix(item, reason)}${handbackSuffix(item, reason, dependents)}`;
+};
+
+/** A drop is a handback, not a result: why, what of yours still waits on it, and what to do. */
+const handbackSuffix = (
+  item: WorkItem,
+  reason: WorkItemWakeReason,
+  dependents: ReadonlyArray<string> | undefined,
+) => {
+  if (reason.kind !== "dropped") return "";
+  const why = item.result === null ? "no reason given" : clip(item.result.text);
+  const waiting =
+    dependents === undefined || dependents.length === 0
+      ? ""
+      : ` · your ${dependents.join(", ")} stays blocked on it`;
+  return ` · reason: ${why}${waiting} · handed back to replan, not done`;
+};
+
+const clip = (text: string) => {
+  const words = Array.from(text.replace(/\s+/gu, " ").trim());
+  return words.length > ANSWER_LENGTH
+    ? `${words
+        .slice(0, ANSWER_LENGTH - 1)
+        .join("")
+        .trimEnd()}…`
+    : words.join("");
 };
 
 const ANSWER_LENGTH = 200;

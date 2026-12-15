@@ -17,6 +17,7 @@ const item = (overrides: Partial<WorkItem>): WorkItem => ({
   blockedOn: [],
   wakeAt: null,
   answer: null,
+  result: null,
   wakeVersion: 0,
   revision: 0,
   createdAt: 0,

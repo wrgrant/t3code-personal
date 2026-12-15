@@ -154,6 +154,14 @@ const currentItem = (store: WorkItemStore, threadId: string, ref: WorkItemWakeRe
   if (reason.kind === "note") return;
   const item = store.get(ref.itemId);
   if (item === undefined) return;
+  if (reason.kind === "dropped") {
+    // A reopened item suppresses the stale handback.
+    return item.status === "dropped" &&
+      item.requester === threadId &&
+      item.ownerThreadId === reason.ownerThreadId
+      ? item
+      : undefined;
+  }
   if (reason.kind === "done") {
     return item.status === "done" &&
       item.requester === threadId &&
@@ -166,6 +174,17 @@ const currentItem = (store: WorkItemStore, threadId: string, ref: WorkItemWakeRe
   if (reason.kind === "assigned") return item.requester === reason.from ? item : undefined;
   return item.wakeAt === null && item.wakeVersion === (reason.wakeVersion ?? 0) ? item : undefined;
 };
+
+/** This thread's blocked items that wait on `item`: a handback names them, so one wake covers both. */
+const dependentsIn = (store: WorkItemStore, threadId: string, item: WorkItem) =>
+  store
+    .list(threadId)
+    .filter(
+      (other) =>
+        other.status === "blocked" &&
+        other.blockedOn.some((dep) => dep.kind === "item" && dep.ref === item.id),
+    )
+    .map((other) => other.ref);
 
 const renderWake = (
   store: WorkItemStore,
@@ -190,7 +209,11 @@ const renderWake = (
   }
   if (live.size === 0 && notes.size === 0) return;
   const entries = [...live.values()];
-  const wakes = entries.map(({ item, ref }) => ({ item, reason: ref.reason as ItemWakeReason }));
+  const wakes = entries.map(({ item, ref }) => ({
+    item,
+    reason: ref.reason as ItemWakeReason,
+    ...(ref.reason.kind === "dropped" ? { dependents: dependentsIn(store, threadId, item) } : {}),
+  }));
   const noteList = [...notes.values()];
   // The thread shows the summary as one quiet row: the item and what happened to it.
   const itemSummary =

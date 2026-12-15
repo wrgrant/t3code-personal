@@ -1348,6 +1348,14 @@ wakes once (`Unblocked W5 …`). A dependency that is dropped resolves nothing: 
 `Dependency dropped` to replan. An item still blocked after its dependencies are done carries the
 flag `dependencies done, still blocked`.
 
+Closing an item another thread assigned answers to that thread. Done wakes it with the result; a
+drop hands the item back (`Dropped <id> … · reason: … · handed back to replan, not done`), never as
+success or permission to go on. Agents must say why in `result` to drop an assignment. If the
+requester has its own item blocked on the dropped one, the handback names it and stands in for
+that item's `Dependency dropped` wake, so the requester wakes once; other threads' dependents wake
+to replan, and none of them resolve. Reopening the item before the handback is delivered cancels it,
+and a thread dropping its own (or William's) item wakes nobody.
+
 Use `t3_request_decision` in the owning thread with an item ref or ID, a question, a
 recommendation, optional choices and an optional `attachment` (the post, chart, page or links the
 decision is about; see Card attachments above). The card stays open through later turns and restarts, and the

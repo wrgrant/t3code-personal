@@ -55,6 +55,7 @@ const Item = Schema.Struct({
   links: Links,
   note: Schema.optionalKey(Schema.String),
   blockedOn: Schema.optionalKey(Schema.Array(PresentedDependency)),
+  result: Schema.optionalKey(Schema.Struct({ text: Schema.String })),
   /** Rules an item from before them breaks, such as `blocked without blockedOn`. */
   flags: Schema.optionalKey(Schema.Array(Schema.String)),
   wakeAt: Schema.optionalKey(Schema.String),
@@ -113,6 +114,12 @@ const ItemUpdateTool = thread(
       note: Schema.optionalKey(Schema.String),
       blockedOn: Schema.optionalKey(BlockedOn),
       wakeAt: Schema.optionalKey(WakeAt),
+      result: Schema.optionalKey(
+        Schema.String.annotate({
+          description:
+            "What came of it, in a sentence, sent with the close to the thread that asked. Required to drop an item another thread assigned you: why, so it can replan (a drop is never reported as done).",
+        }),
+      ),
     }),
     success: Item,
   }),

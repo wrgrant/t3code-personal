@@ -169,6 +169,9 @@ export interface WriteOptions {
 }
 
 /** A wait the server can see: an open card, or a wake to come back. */
+const DROP_NEEDS_REASON =
+  "This item was assigned by another thread, so dropping it hands it back for replanning: say why in `result` (a sentence the requester can act on, such as where the idea now lives or what it needs instead).";
+
 const WAITING_UNSEEN =
   'This item is "waiting on William" with no open card and no wakeAt, so nothing would bring it back. Re-ask with t3_request_decision, set a wakeAt to revisit it, or change its status.';
 
@@ -260,6 +263,15 @@ export const updateItem = (
       ...(dateWake === undefined ? {} : { wakeAt: dateWake }),
     };
     if (options.strict === true) {
+      const resultAfter = patch.result === undefined ? before.result : patch.result;
+      if (
+        after === "dropped" &&
+        before.status !== "dropped" &&
+        isAssignment(before) &&
+        (resultAfter === null || resultAfter.text.trim() === "")
+      ) {
+        return fail("invalid_request", DROP_NEEDS_REASON);
+      }
       const wakeAfter = patch.wakeAt === undefined ? before.wakeAt : patch.wakeAt;
       const reblocks =
         after === "blocked" &&
@@ -279,17 +291,31 @@ export const updateItem = (
     return { ok: true, value: applyPatch(store, before, patch, now) };
   });
 
+/** An item another thread asked for: closing it answers to that thread. */
+export const isAssignment = (item: Pick<WorkItem, "requester" | "ownerThreadId">) =>
+  item.requester !== "william" && item.requester !== item.ownerThreadId;
+
 const applyPatch = (store: WorkItemStore, before: WorkItem, patch: WorkItemPatch, now: number) => {
   const after = store.update(before.id, patch, now) ?? before;
-  if (before.status !== after.status && !isOpenStatus(after.status)) {
-    resolveDependents(store, { kind: "item", item: after }, now);
+  const handedBack =
+    before.status !== "dropped" && after.status === "dropped" && isAssignment(after);
+  if (handedBack) {
+    // One handback per drop; it also stands in for the requester's own dependency wake.
+    queueWake(
+      store,
+      after.requester,
+      after,
+      { kind: "dropped", ownerThreadId: after.ownerThreadId },
+      `${after.id}:dropped:${after.revision}`,
+      now,
+    );
   }
-  if (
-    before.status !== "done" &&
-    after.status === "done" &&
-    after.requester !== "william" &&
-    after.requester !== after.ownerThreadId
-  ) {
+  if (before.status !== after.status && !isOpenStatus(after.status)) {
+    resolveDependents(store, { kind: "item", item: after }, now, {
+      skipOwner: handedBack ? after.requester : undefined,
+    });
+  }
+  if (before.status !== "done" && after.status === "done" && isAssignment(after)) {
     queueWake(
       store,
       after.requester,
@@ -942,5 +968,6 @@ export const presentItem = (item: WorkItem) => ({
   ...(item.answer === null
     ? {}
     : { answer: { text: item.answer.text, at: new Date(item.answer.at).toISOString() } }),
+  ...(item.result === null ? {} : { result: item.result }),
   updatedAt: new Date(item.updatedAt).toISOString(),
 });

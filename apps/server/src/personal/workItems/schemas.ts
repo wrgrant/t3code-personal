@@ -29,6 +29,8 @@ export const WorkItemWakeReason = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("done"), ownerThreadId: TrimmedNonEmptyString }),
   /** A routine agent note (`personal/agentDelivery`); its text lives in the note store. */
   Schema.Struct({ kind: Schema.Literal("note"), eventId: TrimmedNonEmptyString }),
+  /** An assignment its owner dropped, handed back to the requester to replan. */
+  Schema.Struct({ kind: Schema.Literal("dropped"), ownerThreadId: TrimmedNonEmptyString }),
 ]);
 export type WorkItemWakeReason = typeof WorkItemWakeReason.Type;
 

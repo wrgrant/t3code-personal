@@ -1,4 +1,9 @@
 // oxlint-disable effecttsgo/process-env-in-effect -- the test sets the hook command the server reads.
+// oxlint-disable effecttsgo/node-builtin-import -- a real file proves a handback survives a restart.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
@@ -652,4 +657,132 @@ describe("WorkItems", () => {
       ),
     );
   });
+});
+
+describe("W85 handback of a dropped assignment", () => {
+  it.effect("A assigns B, B drops while A is busy, restart: A gets one current handback", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "work-items-handback-"));
+    const path = NodePath.join(dir, "items.sqlite");
+    return withStore((_memory, sent, held) =>
+      Effect.gen(function* () {
+        WorkItems.setStoreForTests(new WorkItemStore(path));
+        // A's own item waits on the assignment.
+        const assignment = yield* WorkItems.addItem("A", {
+          title: "Research venue pricing",
+          ownerThreadId: "B",
+        });
+        yield* WorkItems.addItem("A", { title: "Book the venue" });
+        yield* WorkItems.updateItem(
+          "A",
+          "W1",
+          { status: "blocked", blockedOn: [{ kind: "item", ref: assignment.id }] },
+          { strict: true },
+        );
+        yield* WorkItems.runDueWakes;
+        assert.deepStrictEqual(
+          sent.map((s) => s.threadId),
+          ["B"],
+        );
+
+        // A bare drop of someone else's assignment is refused: the requester needs the reason.
+        const bare = yield* Effect.flip(
+          WorkItems.updateItem("B", "W1", { status: "dropped" }, { strict: true }),
+        );
+        assert.include(bare.message, "say why in `result`");
+
+        held.add("A");
+        yield* WorkItems.updateItem(
+          "B",
+          "W1",
+          {
+            status: "dropped",
+            result: {
+              text: "Venue closed for renovation; the idea lives in the vault project note.",
+            },
+          },
+          { strict: true },
+        );
+        yield* WorkItems.runDueWakes;
+        assert.lengthOf(sent, 1, "A is busy: the handback waits");
+
+        // Restart: a fresh store on the same file, A free again.
+        WorkItems.setStoreForTests(undefined);
+        WorkItems.setStoreForTests(new WorkItemStore(path));
+        held.delete("A");
+        yield* WorkItems.runDueWakes;
+        yield* WorkItems.runDueWakes;
+        const toA = sent.filter((s) => s.threadId === "A");
+        assert.lengthOf(toA, 1, "one wake, carrying the dependency too");
+        assert.include(toA[0]!.text, `Dropped ${assignment.id} Research venue pricing`);
+        assert.include(toA[0]!.text, "reason: Venue closed for renovation");
+        assert.include(toA[0]!.text, "your W1 stays blocked on it");
+        assert.include(toA[0]!.text, "handed back to replan, not done");
+        assert.notInclude(toA[0]!.text, "Dependency dropped");
+        // The dependent stays unresolved; William's threads get nothing.
+        const dependent = (yield* WorkItems.listItems("A", false))[0]!;
+        assert.strictEqual(dependent.status, "blocked");
+        assert.isUndefined(dependent.blockedOn[0]?.resolvedAt);
+        assert.deepStrictEqual(
+          sent.map((s) => s.threadId),
+          ["B", "A"],
+        );
+      }),
+    ).pipe(
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true }))),
+    );
+  });
+
+  it.effect("a reopened item suppresses the stale drop, and same-thread drops stay quiet", () =>
+    withStore((_store, sent, held) =>
+      Effect.gen(function* () {
+        held.add("A");
+        yield* WorkItems.addItem("A", { title: "Draft the post", ownerThreadId: "B" });
+        yield* WorkItems.updateItem("B", "W1", {
+          status: "dropped",
+          result: { text: "duplicate" },
+        });
+        yield* WorkItems.updateItem("B", "W1", { status: "worker on it" });
+        held.delete("A");
+        yield* WorkItems.runDueWakes;
+        assert.deepStrictEqual(
+          sent.filter((s) => s.threadId === "A"),
+          [],
+        );
+
+        // A thread dropping its own item, or William's, wakes nobody.
+        yield* WorkItems.addItem("A", { title: "Own idea" });
+        yield* WorkItems.updateItem("A", "W1", { status: "dropped" }, { strict: true });
+        yield* WorkItems.runDueWakes;
+        assert.deepStrictEqual(
+          sent.map((s) => s.threadId),
+          ["B"],
+        );
+      }),
+    ),
+  );
+
+  it.effect("another thread's dependent on a dropped item wakes once to replan", () =>
+    withStore((_store, sent) =>
+      Effect.gen(function* () {
+        const dep = yield* WorkItems.addItem("A", { title: "Upstream PR", ownerThreadId: "B" });
+        yield* WorkItems.addItem("C", { title: "Ship on top" });
+        yield* WorkItems.updateItem(
+          "C",
+          "W1",
+          { status: "blocked", blockedOn: [{ kind: "item", ref: dep.id }] },
+          { strict: true },
+        );
+        yield* WorkItems.updateItem(
+          "B",
+          "W1",
+          { status: "dropped", result: { text: "upstream rejected it" } },
+          { strict: true },
+        );
+        yield* WorkItems.runDueWakes;
+        const toC = sent.filter((s) => s.threadId === "C");
+        assert.lengthOf(toC, 1);
+        assert.include(toC[0]!.text, "Dependency dropped W1 Ship on top");
+      }),
+    ),
+  );
 });
