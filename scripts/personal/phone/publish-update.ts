@@ -255,10 +255,12 @@ async function checkServed(manifestUrl: string, runtimeFlag: string | undefined)
   log(
     `message "${manifest.extra.personal?.message ?? ""}", commit ${manifest.extra.personal?.commit ?? "?"}`,
   );
-  const launch = await fetch(manifest.launchAsset.url);
+  // The asset from the server checked, which may not be the one the manifest names yet.
+  const assetUrl = new URL(new URL(manifest.launchAsset.url).pathname, manifestUrl);
+  const launch = await fetch(assetUrl);
   const bytes = new Uint8Array(await launch.arrayBuffer());
   if (sha256Base64Url(bytes) !== manifest.launchAsset.hash)
-    throw new Error("launch asset hash mismatch");
+    throw new Error(`launch asset hash mismatch (GET ${assetUrl.href} -> ${launch.status})`);
   log(`launch asset ${launch.status}, ${Math.round(bytes.byteLength / 1024)} KB, hash OK`);
 }
 
