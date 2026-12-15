@@ -45,6 +45,8 @@ export interface VoiceEngineSession {
   /** A behavior instruction for the voice, such as "the next answer is about this approval". */
   readonly instruct: (text: string) => void;
   readonly close: () => void;
+  /** Why the voice can't speak on this call (no local voice installed), for the call bar. */
+  readonly problem?: () => string | null;
 }
 
 export interface VoiceEngine {

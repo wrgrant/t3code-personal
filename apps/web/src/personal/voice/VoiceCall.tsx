@@ -1,4 +1,5 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
+import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import {
   formatPause,
@@ -15,6 +16,7 @@ import {
   PhoneOffIcon,
   PlusIcon,
   RefreshCwIcon,
+  Settings2Icon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -240,7 +242,7 @@ export function CallBar({
         data-voice-call-bar={state.link}
       >
         <span className="min-w-0 truncate px-1">
-          {dropped ? gt`Voice connection dropped` : gt`Reconnecting voice…`}
+          {dropped ? gt`Voice dropped` : gt`Reconnecting voice…`}
         </span>
         {dropped ? (
           <>
@@ -260,7 +262,7 @@ export function CallBar({
               onClick={() => void continueOnLocal()}
             >
               <ComposerControlIcon icon={PhoneIcon} size={size} />
-              <span data-composer-control-label>{gt`Switch to local voice`}</span>
+              <span data-composer-control-label>{gt`Local voice`}</span>
             </ComposerControl>
           </>
         ) : null}
@@ -330,6 +332,9 @@ export function CallBar({
       >
         {formatCallTime(elapsed)}
       </span>
+      {state.phase === "live" && state.voiceProblem !== null ? (
+        <VoiceProblem message={state.voiceProblem} size={size} />
+      ) : null}
       {state.phase === "live" ? <PauseControl size={size} /> : null}
       <ComposerControl
         size={size}
@@ -349,6 +354,32 @@ export function CallBar({
         <ComposerControlIcon icon={PhoneOffIcon} size={size} />
       </ComposerControl>
     </div>
+  );
+}
+
+/**
+ * The voice can't speak (no local voice installed): one control that says so and opens Read
+ * aloud settings, so the bar stays short. The full message is announced and is its tooltip.
+ */
+function VoiceProblem({ message, size }: { message: string; size: ComposerControlSize }) {
+  const gt = useGT();
+  const navigate = useNavigate();
+  return (
+    <>
+      <span role="alert" className="sr-only">
+        {message}
+      </span>
+      <ComposerControl
+        size={size}
+        className="shrink-0 text-destructive hover:text-destructive [&_svg:not([class*='text-'])]:text-destructive"
+        title={message}
+        aria-label={gt`No voice installed. Open Read aloud settings`}
+        onClick={() => void navigate({ to: "/settings/voice", hash: "read-aloud-section" })}
+      >
+        <ComposerControlIcon icon={Settings2Icon} size={size} />
+        <span data-composer-control-label>{gt`Install voice`}</span>
+      </ComposerControl>
+    </>
   );
 }
 

@@ -90,6 +90,8 @@ export interface CallSnapshot {
   readonly lastError: string | null;
   /** His words a dropped connection left unsent; a continuing call starts with them. */
   readonly heldWords: string;
+  /** Why the voice can't speak on this call (no local voice installed); null when it can. */
+  readonly voiceProblem: string | null;
   readonly transcript: ReadonlyArray<TranscriptLine>;
 }
 
@@ -224,6 +226,7 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     dropped: call.state.dropped?.reason ?? null,
     lastError: call.lastError,
     heldWords: heldWords(call.state),
+    voiceProblem: call.session.problem?.() ?? null,
     transcript: call.state.transcript,
   });
 

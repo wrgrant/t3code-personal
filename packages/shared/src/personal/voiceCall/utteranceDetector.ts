@@ -28,16 +28,26 @@ export interface UtteranceDetector {
   readonly setEndSilenceMs: (ms: number) => void;
 }
 
+/**
+ * Speech has gaps between words and breaths; a sound that never dips for this long is the room
+ * (a TV, a fan), and the floor rises to it. Without this, a steady sound louder than the quiet
+ * room the floor learned counts as speech forever, and an utterance stays open to its 30 s cap.
+ */
+const NOISE_WINDOW_CHUNKS = 80;
+
 /** Whether a chunk is speech, over an adaptive noise floor; louder while the voice plays. */
 function createSpeechGate() {
   let floor = MIN_THRESHOLD / FLOOR_FACTOR;
   let playing = false;
+  let levels: Array<number> = [];
   return {
     setPlaying: (next: boolean) => {
       playing = next;
     },
     isSpeech: (chunk: Float32Array) => {
       const level = rms(chunk);
+      levels = [...levels, level].slice(-NOISE_WINDOW_CHUNKS);
+      if (levels.length === NOISE_WINDOW_CHUNKS) floor = Math.max(floor, Math.min(...levels));
       const threshold =
         Math.max(MIN_THRESHOLD, floor * FLOOR_FACTOR) * (playing ? PLAYING_FACTOR : 1);
       const speech = level >= threshold;

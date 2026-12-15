@@ -96,6 +96,8 @@ export interface VoiceCallState<Ref extends CallThreadRef = CallThreadRef> {
    * William (Reconnect, or Switch to local voice). The server holds his words meanwhile.
    */
   readonly link: "up" | "reconnecting" | "dropped";
+  /** Why the voice can't speak on this call (no local voice installed); the bar says so. */
+  readonly voiceProblem: string | null;
   /** Call bars shown inline in a composer for the call's thread (web only). */
   readonly inlineBars: number;
 }
@@ -116,6 +118,7 @@ export const idleVoiceCall: VoiceCallState<never> = {
   endReason: null,
   error: null,
   link: "up",
+  voiceProblem: null,
   inlineBars: 0,
 };
 
@@ -279,6 +282,7 @@ interface ServerCall {
   readonly endReason: string | null;
   /** Why the voice connection dropped, while the server holds the call for a reconnect. */
   readonly dropped?: string | null;
+  readonly voiceProblem?: string | null;
   readonly working: boolean;
   readonly pending: "approval" | "question" | null;
   readonly held?: number;
@@ -697,6 +701,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         pending: call.pending,
         held: call.held ?? 0,
         transcript: call.transcript,
+        voiceProblem: call.voiceProblem ?? null,
       });
       if (!call.live) {
         store.setState({ endReason: call.endReason });

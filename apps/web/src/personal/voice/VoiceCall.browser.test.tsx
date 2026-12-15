@@ -58,6 +58,7 @@ function fakeCall(options: { failPeer?: boolean } = {}) {
     live: true,
     endReason: null as string | null,
     dropped: null as string | null,
+    voiceProblem: null as string | null,
     working: false,
     pending: null as "approval" | "question" | null,
     transcript: [] as Array<{ at: number; speaker: string; text: string }>,
@@ -237,9 +238,7 @@ it("keeps a dropped call up, offering Reconnect or local voice after the automat
   // The server saw Codex's connection drop; the one automatic reconnect fails too.
   call.control.refuseReconnect = true;
   call.server.dropped = "transport_closed";
-  await expect
-    .element(screen.getByText("Voice connection dropped"), { timeout: 4_000 })
-    .toBeVisible();
+  await expect.element(screen.getByText("Voice dropped"), { timeout: 4_000 }).toBeVisible();
   const keep = import.meta.env.VITE_VOICE_CALL_SHOTS === "1";
   for (const theme of ["light", "dark"] as const) {
     document.documentElement.classList.toggle("dark", theme === "dark");
@@ -276,6 +275,44 @@ it("keeps a dropped call up, offering Reconnect or local voice after the automat
     continuesCallId: "live_test",
   });
   await userEvent.click(screen.getByRole("button", { name: "Hang up" }));
+});
+
+it("warns at the start of a local call that can't speak, and opens Read aloud settings", async () => {
+  using call = fakeCall();
+  useVoiceCallSettings.setState({ engine: "local" });
+  try {
+    // The server found no local voice installed when the call started.
+    call.server.voiceProblem = "Install Kokoro under Settings › Voice › Read aloud.";
+    await using screen = await render(<Composer />, { router: "/" });
+    await userEvent.click(screen.getByRole("button", { name: "Call this thread" }));
+    // Announced in full; on the bar, one short control whose tooltip is the full message.
+    await expect
+      .element(screen.getByRole("alert"), { timeout: 4_000 })
+      .toHaveTextContent("Install Kokoro under Settings › Voice › Read aloud.");
+    const fix = screen.getByRole("button", {
+      name: "No voice installed. Open Read aloud settings",
+    });
+    await expect
+      .element(fix)
+      .toHaveAttribute("title", "Install Kokoro under Settings › Voice › Read aloud.");
+    const keep = import.meta.env.VITE_VOICE_CALL_SHOTS === "1";
+    for (const theme of ["light", "dark"] as const) {
+      document.documentElement.classList.toggle("dark", theme === "dark");
+      document.body.style.background = theme === "dark" ? "#0b0b0c" : "#ffffff";
+      if (keep)
+        await screen
+          .getByTestId("composer")
+          .screenshot({ path: `__screenshots__/call-no-voice-${theme}.png` });
+    }
+    document.documentElement.classList.remove("dark");
+    document.body.style.background = "";
+    await userEvent.click(fix);
+    await expect
+      .poll(() => screen.router?.state.location.href)
+      .toBe("/settings/voice#read-aloud-section");
+  } finally {
+    useVoiceCallSettings.setState({ engine: "codex" });
+  }
 });
 
 it("captures the call bar in light and dark", async () => {

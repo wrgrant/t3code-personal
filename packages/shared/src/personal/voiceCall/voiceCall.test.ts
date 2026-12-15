@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { createLocalVoiceLoop } from "./localVoiceLoop.ts";
+import { createLocalVoiceLoop, PLAYBACK_GUARD_MS } from "./localVoiceLoop.ts";
 import {
   base64ToPcm,
   type CallPlatform,
@@ -36,7 +36,13 @@ function memoryStore(): CallStore<CallThreadRef> {
 
 interface Fake {
   readonly calls: Array<{ route: string; body: unknown }>;
-  server: { live: boolean; endReason: string | null; working: boolean; dropped?: string | null };
+  server: {
+    live: boolean;
+    endReason: string | null;
+    working: boolean;
+    dropped?: string | null;
+    voiceProblem?: string | null;
+  };
   /** Whether the server refuses a reconnect. */
   refuseReconnect: boolean;
   microphones: number;
@@ -348,6 +354,18 @@ describe("the call controller", () => {
     });
   });
 
+  it("carries the server's word that the local voice can't speak, and clears it", async () => {
+    const { store, fake, controller } = setup("local");
+    await controller.startCall(thread);
+    const install = "Install Kokoro under Settings › Voice › Read aloud.";
+    fake.server = { ...fake.server, voiceProblem: install };
+    await controller.refreshCall();
+    expect(store.getState().voiceProblem).toBe(install);
+    fake.server = { ...fake.server, voiceProblem: null };
+    await controller.refreshCall();
+    expect(store.getState().voiceProblem).toBeNull();
+  });
+
   it("tells the server when the mic hears William, and stops when muted or hung up", async () => {
     const { fake, controller } = setup();
     await controller.startCall(thread);
@@ -447,6 +465,62 @@ describe("the pause before sending", () => {
 
 describe("the local voice loop", () => {
   const loud = () => Float32Array.from({ length: 1_600 }, (_, index) => 0.3 * Math.sin(index / 3));
+
+  /** A quiet room, then William at a normal level: loud enough alone, not over the echo bar. */
+  const quiet = () => Float32Array.from({ length: 1_600 }, (_, index) => 0.001 * Math.sin(index));
+  const normal = () => Float32Array.from({ length: 1_600 }, (_, i) => 0.02 * Math.sin(i / 3));
+  const speakNormally = (loop: { push: (chunk: Float32Array) => void }) => {
+    for (let index = 0; index < 10; index++) loop.push(quiet());
+    for (let index = 0; index < 10; index++) loop.push(normal());
+    for (let index = 0; index < 16; index++) loop.push(quiet());
+  };
+
+  it("still hears William when the voice's audio fails (no local voice installed)", async () => {
+    vi.useFakeTimers();
+    const heard: Array<number> = [];
+    const loop = createLocalVoiceLoop({
+      routes: {
+        hear: async (pcm) => void heard.push(pcm.length),
+        speech: async (after) => (after < 1 ? [{ id: 1, text: "Sent to the agent." }] : []),
+        audio: async () => {
+          throw new Error("502 Install Kokoro under Settings › Voice › Read aloud.");
+        },
+      },
+      player: { play: async () => undefined, stop: () => undefined },
+      onHeard: () => undefined,
+      onSpeaking: () => undefined,
+    });
+    await vi.advanceTimersByTimeAsync(10);
+    speakNormally(loop);
+    expect(heard).toHaveLength(1);
+    loop.stop();
+    vi.useRealTimers();
+  });
+
+  it("stops raising the echo bar when a playback never ends", async () => {
+    vi.useFakeTimers();
+    const heard: Array<number> = [];
+    const loop = createLocalVoiceLoop({
+      routes: {
+        hear: async (pcm) => void heard.push(pcm.length),
+        speech: async (after) => (after < 1 ? [{ id: 1, text: "Sent to the agent." }] : []),
+        audio: async () => "mp3",
+      },
+      // The audio element never reports an end or an error.
+      player: { play: () => new Promise<void>(() => undefined), stop: () => undefined },
+      onHeard: () => undefined,
+      onSpeaking: () => undefined,
+    });
+    await vi.advanceTimersByTimeAsync(10);
+    // While it "plays", his normal voice is under the echo bar.
+    speakNormally(loop);
+    expect(heard).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(PLAYBACK_GUARD_MS);
+    speakNormally(loop);
+    expect(heard).toHaveLength(1);
+    loop.stop();
+    vi.useRealTimers();
+  });
 
   it("plays new speech in order and stops it when William talks over it", async () => {
     vi.useFakeTimers();

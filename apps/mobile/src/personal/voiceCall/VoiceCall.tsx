@@ -367,7 +367,7 @@ export function VoiceCallBar(props: {
   const status = callStatus(state, now);
   const elapsed = state.startedAt === null ? 0 : now - state.startedAt;
   const route = routeLabel(state);
-  return (
+  const bar = (
     <View
       className="mb-2 flex-row items-center gap-1 self-center rounded-full bg-subtle-strong py-1 pl-4 pr-1"
       testID={`voice-call-bar-${status}`}
@@ -491,6 +491,16 @@ export function VoiceCallBar(props: {
           </ScrollView>
         </View>
       </Modal>
+    </View>
+  );
+  if (state.voiceProblem === null) return bar;
+  // The voice can't speak on this call (no local voice installed on the Mac): say so up front.
+  return (
+    <View className="items-center gap-1 self-center" testID="voice-call-voice-problem">
+      <Text accessibilityRole="alert" className="px-4 text-center text-sm text-danger">
+        {state.voiceProblem}
+      </Text>
+      {bar}
     </View>
   );
 }

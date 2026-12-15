@@ -113,20 +113,27 @@ const make = Effect.gen(function* () {
 
   const speech = yield* SpeechService.SpeechService;
   const synthesis = yield* LocalSpeechSynthesis.LocalSpeechSynthesis;
+  const NO_LOCAL_VOICE = "Install Kokoro under Settings › Voice › Read aloud.";
+  /** The installed read-aloud model the local voice speaks with: Kokoro, else the first one. */
+  const localVoiceModel = synthesis.catalog.pipe(
+    Effect.map((catalog) => {
+      const installed = catalog.models.filter((model) => model.install?.state === "installed");
+      return installed.find((entry) => entry.id === LOCAL_VOICE_MODEL) ?? installed.at(0) ?? null;
+    }),
+  );
   const local = makeLocalEngine({
+    // Checked at call start, so the call bar can say so before William talks.
+    synthesisProblem: localVoiceModel.pipe(
+      Effect.map((model) => (model === null ? NO_LOCAL_VOICE : null)),
+      Effect.catchCause(() => Effect.succeed(null)),
+    ),
     transcribe: (pcm) =>
       speech
         .transcribe(pcm, DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS)
         .pipe(Effect.mapError((error) => ({ message: error.message }))),
     synthesize: Effect.fn("synthesize")(function* (text: string) {
-      const catalog = yield* synthesis.catalog;
-      const installed = catalog.models.filter((model) => model.install?.state === "installed");
-      const model =
-        installed.find((entry) => entry.id === LOCAL_VOICE_MODEL) ?? installed.at(0) ?? null;
-      if (model === null)
-        return yield* Effect.fail({
-          message: "Install Kokoro under Settings › Voice › Read aloud.",
-        });
+      const model = yield* localVoiceModel;
+      if (model === null) return yield* Effect.fail({ message: NO_LOCAL_VOICE });
       const voice = model.voices.includes(LOCAL_VOICE) ? LOCAL_VOICE : (model.voices[0] ?? "");
       const parts = yield* synthesis
         .stream({ text, model: model.id, voice, speed: 1.1, language: "en" })
