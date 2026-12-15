@@ -129,6 +129,7 @@ import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { placeDelegation } from "../personal/crossProjectDelegate.ts";
+import { holdSend } from "../personal/agentDelivery/AgentDelivery.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
@@ -4154,6 +4155,8 @@ const make = Effect.gen(function* () {
         requestKey: key,
         operation: "thread-send",
       });
+      const held = yield* holdSend({ threadManagement, scope, parent, target, input, messageId });
+      if (held !== undefined) return held;
       const result = yield* threadManagement
         .sendToThread({
           projectId: target.thread.projectId,

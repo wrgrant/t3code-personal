@@ -1,5 +1,6 @@
 import { OrchestratorMcpFailure, ThreadId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
@@ -166,7 +167,24 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
   ),
   item_list: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
-      if (input.query !== undefined) return { items: yield* searchAcrossThreads(input.query) };
+      if (input.query !== undefined) {
+        const notes = yield* WorkItems.searchNotes(input.query);
+        return {
+          items: yield* searchAcrossThreads(input.query),
+          ...(notes.length === 0
+            ? {}
+            : {
+                notes: notes.map((note) => ({
+                  eventId: note.eventId,
+                  threadId: note.threadId,
+                  from: note.senderThreadId,
+                  class: note.class,
+                  text: note.text,
+                  at: DateTime.formatIso(DateTime.makeUnsafe(note.createdAt)),
+                })),
+              }),
+        };
+      }
       const caller = yield* callerThreadId;
       const items = yield* WorkItems.listItemsFor(
         input.threadId ?? caller,

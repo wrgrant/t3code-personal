@@ -634,6 +634,10 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
     }),
   ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
+  delivery: Schema.optional(Schema.Literals(["now", "routine", "fyi"])).annotate({
+    description:
+      "`routine`: an informational note, delivered in one digest per 30 minutes, no turn of its own. `fyi`: filed for search, never delivered. `now`: wake as usual. Some standing agents treat an agent's note as routine; pass `now` for a request.",
+  }),
 });
 export type OrchestratorMcpThreadSendInput = typeof OrchestratorMcpThreadSendInput.Type;
 
@@ -644,7 +648,7 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   runId: RunId,
   taskId: Schema.optional(NodeId),
   status: OrchestrationV2RunStatus,
-  delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
+  delivery: Schema.Literals(["started", "queued", "steered", "restarted", "batched", "filed"]),
   /** With `steered`: whether the provider has read the message yet. */
   read: Schema.optional(Schema.Boolean),
 });

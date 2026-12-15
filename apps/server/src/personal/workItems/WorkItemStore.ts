@@ -237,6 +237,34 @@ export interface ReportedWake {
   readonly updatedAt: number;
 }
 
+/** An agent note held for a digest (`routine`) or filed without a turn (`fyi`). */
+export interface AgentNote {
+  readonly eventId: string;
+  readonly threadId: string;
+  readonly senderThreadId: string | null;
+  readonly class: "routine" | "fyi";
+  readonly text: string;
+  readonly createdAt: number;
+}
+
+interface NoteRow {
+  readonly event_id: string;
+  readonly thread_id: string;
+  readonly sender_thread_id: string | null;
+  readonly class: string;
+  readonly text: string;
+  readonly created_at: number;
+}
+
+const toNote = (row: NoteRow): AgentNote => ({
+  eventId: row.event_id,
+  threadId: row.thread_id,
+  senderThreadId: row.sender_thread_id,
+  class: row.class === "fyi" ? "fyi" : "routine",
+  text: row.text,
+  createdAt: row.created_at,
+});
+
 export interface QueuedWake {
   readonly key: string;
   readonly threadId: string;
@@ -330,6 +358,15 @@ CREATE TABLE IF NOT EXISTS next_wakes (
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (thread_id, source)
 );
+CREATE TABLE IF NOT EXISTS agent_notes (
+  event_id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL,
+  sender_thread_id TEXT,
+  class TEXT NOT NULL,
+  text TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS agent_notes_thread ON agent_notes (thread_id, created_at);
 CREATE TABLE IF NOT EXISTS item_signals (
   item_id TEXT NOT NULL,
   signal TEXT NOT NULL,
@@ -841,6 +878,46 @@ export class WorkItemStore {
       .prepare("SELECT items FROM wake_messages WHERE message_id = ?")
       .get(messageId) as { items: string } | undefined;
     return row?.items;
+  }
+
+  /**
+   * Files a note once per event id: a retry with the same id is a no-op and returns false, so a
+   * note is never held or delivered twice.
+   */
+  putNote(note: AgentNote): boolean {
+    const result = this.#db
+      .prepare(
+        `INSERT INTO agent_notes (event_id, thread_id, sender_thread_id, class, text, created_at)
+         VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (event_id) DO NOTHING`,
+      )
+      .run(note.eventId, note.threadId, note.senderThreadId, note.class, note.text, note.createdAt);
+    return Number(result.changes) > 0;
+  }
+
+  note(eventId: string): AgentNote | undefined {
+    const row = this.#db
+      .prepare(
+        "SELECT event_id, thread_id, sender_thread_id, class, text, created_at FROM agent_notes WHERE event_id = ?",
+      )
+      .get(eventId) as NoteRow | undefined;
+    return row === undefined ? undefined : toNote(row);
+  }
+
+  /** Notes whose text contains every word of `query`, newest first. */
+  searchNotes(query: string, limit: number): AgentNote[] {
+    const words = query
+      .trim()
+      .split(/\s+/u)
+      .filter((word) => word !== "");
+    if (words.length === 0) return [];
+    const where = words.map(() => "instr(lower(text), ?) > 0").join(" AND ");
+    const rows = this.#db
+      .prepare(
+        `SELECT event_id, thread_id, sender_thread_id, class, text, created_at FROM agent_notes
+         WHERE ${where} ORDER BY created_at DESC LIMIT ?`,
+      )
+      .all(...words.map((word) => word.toLowerCase()), limit) as unknown as NoteRow[];
+    return rows.map(toNote);
   }
 
   /** The last value an outside signal (a worker run, a PR's state) had for an item. */

@@ -11,9 +11,9 @@
   ],
   "files": {
     "apps/server/src/mcp/OrchestratorMcpService.ts": {
-      "lines": 14,
-      "feature": "crossProjectDelegate",
-      "why": "delegate_task replaces upstream's same-project refusal with placeDelegation (personal/crossProjectDelegate.ts), which hands the rest of delegateTask the caller placed in the target project, and passes that projectId on the command."
+      "lines": 17,
+      "feature": ["crossProjectDelegate", "agentDelivery"],
+      "why": "delegate_task replaces upstream's same-project refusal with placeDelegation (personal/crossProjectDelegate.ts), which hands the rest of delegateTask the caller placed in the target project, and passes that projectId on the command; sendToThread asks holdSend (personal/agentDelivery) whether a note is routine or FYI before it starts a turn, the one point that has the caller, its run and the stable message id."
     },
     "apps/server/src/mcp/OrchestratorMcpService.test.ts": {
       "lines": 97,
@@ -21,9 +21,9 @@
       "why": "The delegate_task wiring test needs this file's mocked service fixtures, which new fork test files may not use (the no-mock rule)."
     },
     "packages/contracts/src/orchestratorMcp.ts": {
-      "lines": 2,
-      "feature": "crossProjectDelegate",
-      "why": "delegate_task's target.projectId description tells agents it now names a local project too."
+      "lines": 8,
+      "feature": ["crossProjectDelegate", "agentDelivery"],
+      "why": "delegate_task's target.projectId description tells agents it now names a local project too; t3_thread_send's input and result schemas live here, so its optional `delivery` field and the `batched`/`filed` results can only be declared here."
     },
     "apps/server/src/storageCleanup.ts": {
       "lines": 1,

@@ -28,7 +28,13 @@ import {
   itemSignalOf,
   type WorkerState,
 } from "./eventRules.ts";
-import { formatTurnBlock, formatWakeDigest, formatWakeLine } from "./format.ts";
+import {
+  formatNoteDigest,
+  formatTurnBlock,
+  formatWakeDigest,
+  formatWakeLine,
+  type ItemWakeReason,
+} from "./format.ts";
 import type { OptionIntent } from "./needs.ts";
 import * as NextWake from "./nextWake.ts";
 import * as ItemMatch from "./itemMatch.ts";
@@ -45,6 +51,7 @@ import {
   WorkItemWakeReason,
 } from "./schemas.ts";
 import {
+  type AgentNote,
   type CardRaise,
   type DecisionCard,
   isOpenStatus,
@@ -129,6 +136,7 @@ const normalizeLinks = Effect.fn("WorkItems.normalizeLinks")(function* (
 });
 
 const decodeWakeReason = Schema.decodeUnknownOption(Schema.fromJsonString(WorkItemWakeReason));
+const encodeWakeReason = Schema.encodeSync(Schema.fromJsonString(WorkItemWakeReason));
 const WakeRefsJson = Schema.fromJsonString(Schema.Array(WorkItemWakeRef));
 const decodeWakeRefs = Schema.decodeUnknownOption(WakeRefsJson);
 const encodeWakeRefs = Schema.encodeSync(WakeRefsJson);
@@ -142,9 +150,10 @@ const wakeRefs = (rows: ReadonlyArray<QueuedWake>): WorkItemWakeRef[] =>
   });
 
 const currentItem = (store: WorkItemStore, threadId: string, ref: WorkItemWakeRef) => {
+  const { reason } = ref;
+  if (reason.kind === "note") return;
   const item = store.get(ref.itemId);
   if (item === undefined) return;
-  const { reason } = ref;
   if (reason.kind === "done") {
     return item.status === "done" &&
       item.requester === threadId &&
@@ -164,20 +173,44 @@ const renderWake = (
   items: ReadonlyArray<WorkItemWakeRef>,
 ) => {
   const live = new Map<string, { item: WorkItem; ref: WorkItemWakeRef }>();
+  const notes = new Map<string, { note: AgentNote; ref: WorkItemWakeRef }>();
   for (const ref of items) {
+    if (ref.reason.kind === "note") {
+      const note = store.note(ref.reason.eventId);
+      // One entry per event id, however many times a retry queued it.
+      if (note !== undefined && note.threadId === threadId) {
+        notes.set(note.eventId, { note, ref });
+      }
+      continue;
+    }
     const item = currentItem(store, threadId, ref);
     // Repeats of one event, such as two worker runs ending, collapse into one line.
     const source = ref.reason.kind === "assigned" ? ref.reason.from : "";
     if (item !== undefined) live.set(`${ref.itemId}:${ref.reason.kind}:${source}`, { item, ref });
   }
-  if (live.size === 0) return;
+  if (live.size === 0 && notes.size === 0) return;
   const entries = [...live.values()];
-  const wakes = entries.map(({ item, ref }) => ({ item, reason: ref.reason }));
+  const wakes = entries.map(({ item, ref }) => ({ item, reason: ref.reason as ItemWakeReason }));
+  const noteList = [...notes.values()];
   // The thread shows the summary as one quiet row: the item and what happened to it.
-  const summary = live.size === 1 ? formatWakeLine(wakes[0]!) : `${live.size} work item updates`;
+  const itemSummary =
+    live.size === 0
+      ? undefined
+      : live.size === 1
+        ? formatWakeLine(wakes[0]!)
+        : `${live.size} work item updates`;
+  const noteSummary =
+    notes.size === 0 ? undefined : notes.size === 1 ? "1 agent note" : `${notes.size} agent notes`;
+  const summary = [itemSummary, noteSummary].filter((part) => part !== undefined).join(" · ");
+  const text = [
+    ...(wakes.length === 0 ? [] : [formatWakeDigest(wakes)]),
+    ...(noteList.length === 0
+      ? []
+      : [formatNoteDigest(noteList.map(({ note }) => note).toSorted(byCreatedAt))]),
+  ].join("\n\n");
   return {
-    items: entries.map(({ ref }) => ref),
-    text: formatWakeDigest(wakes),
+    items: [...entries.map(({ ref }) => ref), ...noteList.map(({ ref }) => ref)],
+    text,
     notification: {
       source: { kind: "system" },
       outcome: "updated",
@@ -185,6 +218,9 @@ const renderWake = (
     } satisfies OrchestrationV2Notification,
   };
 };
+
+const byCreatedAt = (a: AgentNote, b: AgentNote) =>
+  a.createdAt - b.createdAt || a.eventId.localeCompare(b.eventId);
 
 /**
  * A queued work-item wake re-rendered from the items still current: `undefined` when the message
@@ -220,6 +256,8 @@ const sendWakeBatch = Effect.fn("WorkItems.sendWakeBatch")(function* (
   // Leave writes unclaimed while the destination is busy so subsequent updates join the burst.
   if (shell.activeRunId !== null || shell.archivedAt !== null) return;
   const frozenId = rows.find(({ batchId }) => batchId !== null)?.batchId;
+  // Routine notes alone wait for their window; any item wake takes them along.
+  if (frozenId == null && !(yield* routineWindowDue(rows))) return;
   const batch = frozenId == null ? rows : rows.filter(({ batchId }) => batchId === frozenId);
   const batchKeys = batch.map(({ key }) => key);
   const wake = renderWake(store, threadId, wakeRefs(batch));
@@ -261,6 +299,64 @@ const sendWakeBatch = Effect.fn("WorkItems.sendWakeBatch")(function* (
   }
   return yield* sent.failure;
 });
+
+/**
+ * Routine notes go out as one digest per window: when the oldest has waited `ROUTINE_WINDOW_MS`,
+ * or at once with any other wake to the same thread. No note starts a turn of its own sooner.
+ */
+export const ROUTINE_WINDOW_MS = 30 * 60 * 1000;
+
+const isNoteRow = (row: QueuedWake) => row.itemId.startsWith(NOTE_ITEM_PREFIX);
+
+const routineWindowDue = Effect.fn("WorkItems.routineWindowDue")(function* (
+  rows: ReadonlyArray<QueuedWake>,
+) {
+  if (rows.some((row) => !isNoteRow(row))) return true;
+  const oldest = Math.min(...rows.map((row) => row.createdAt));
+  return (yield* Clock.currentTimeMillis) >= oldest + ROUTINE_WINDOW_MS;
+});
+
+export const NOTE_ITEM_PREFIX = "note:";
+
+export interface NoteInput {
+  readonly eventId: string;
+  readonly threadId: string;
+  readonly senderThreadId: string | null;
+  readonly class: "routine" | "fyi";
+  readonly text: string;
+}
+
+/**
+ * Files an agent note under its event id. A routine note also joins the recipient's wake queue for
+ * the next digest; an FYI note stays only in the note store, outside every thread's history, so no
+ * provider resume or replay ever reads it. A retry with the same event id changes nothing.
+ * Returns false when there is no store (upstream tests), so the caller delivers as before.
+ */
+export const fileNote = Effect.fn("WorkItems.fileNote")(function* (input: NoteInput) {
+  const store = current;
+  if (store === undefined) return false;
+  const now = yield* Clock.currentTimeMillis;
+  const filed = store.putNote({ ...input, createdAt: now });
+  if (filed && input.class === "routine") {
+    const reason: WorkItemWakeReason = { kind: "note", eventId: input.eventId };
+    store.enqueueWake(
+      {
+        key: `${NOTE_ITEM_PREFIX}${input.eventId}`,
+        threadId: input.threadId,
+        itemId: `${NOTE_ITEM_PREFIX}${input.eventId}`,
+        reason: encodeWakeReason(reason),
+      },
+      now,
+    );
+  }
+  return true;
+});
+
+const NOTE_SEARCH_LIMIT = 20;
+
+/** Filed agent notes, routine and FYI, whose text has every word of `query`. */
+export const searchNotes = (query: string) =>
+  Effect.map(requireStore, (store) => store.searchNotes(query, NOTE_SEARCH_LIMIT));
 
 const sendQueuedWakes = Effect.fn("WorkItems.sendQueuedWakes")(function* (store: WorkItemStore) {
   for (const [threadId, rows] of Map.groupBy(store.queuedWakes(), (wake) => wake.threadId)) {

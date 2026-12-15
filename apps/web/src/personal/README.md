@@ -1008,6 +1008,41 @@ caller's. An unknown, deleted or archived project is refused with `invalid_reque
 
 Files: `apps/server/src/personal/crossProjectDelegate.ts`, `apps/server/src/mcp/OrchestratorMcpService.ts`, `apps/server/src/mcp/OrchestratorMcpService.test.ts`, `packages/contracts/src/orchestratorMcp.ts`, `packages/contracts/src/orchestrationV2.ts`, `apps/server/src/orchestration-v2/Orchestrator.ts`, `apps/server/src/orchestration-v2/ThreadManagementService.ts`, `apps/server/src/storageCleanup.ts`, `apps/server/src/storageCleanup.test.ts`
 
+### `agentDelivery`
+
+Agents can send each other informational notes without starting a turn for each one
+(W67; design and receipt in the vault's `outputs/t3-personal-agent-delivery/`). `t3_thread_send`
+takes an optional `delivery`:
+
+- `routine` files the note and queues it in the work-item wake outbox (`WorkItems.fileNote`). A
+  thread gets its routine notes as one digest when the oldest has waited 30 minutes
+  (`ROUTINE_WINDOW_MS`), or at once alongside any work-item wake it gets anyway. A busy thread gets
+  the digest once after its turn. The digest shows the first 20 notes in full and counts the rest;
+  it arrives as a quiet system row, like other wake digests.
+- `fyi` files the note and never delivers it: it is not a thread message, so no provider resume or
+  replay reads it. `item_list` with `query` searches every filed note, routine and FYI.
+- `now` delivers as upstream does.
+
+Without `delivery`, an ordinary agent note to David's thread (soul `david`, the pilot) is routine.
+The classifier (`personal/agentDelivery/classify.ts`) reads only trusted facts, never the text:
+the sender is an agent thread, not a linked peer or outside client; the run it sends from was
+started by an agent or the server, not William; it is not the target's parent or delegated child;
+it passed no `mode`, `freshContext` or `outputSchema`; and it is not a slash command. Anything
+else, unknown included, is delivered as before. Work-item assignments, done wakes and card
+answers keep their own path and still wake the owner.
+
+Each note's event id is the send's message id, which is stable when the sender passes
+`clientRequestId`: a retry with the same id is one entry, and two notes with the same words are
+both kept. A failure inside the hook delivers the note as before.
+
+- **Hooks:** `OrchestratorMcpService.ts` `sendToThread` calls `holdSend`
+  (`apps/server/src/personal/agentDelivery/AgentDelivery.ts`) once its scope checks pass; a held
+  note returns `delivery: "batched"` or `"filed"` with the recipient's latest run.
+- **Core edits:** `orchestratorMcp.ts` adds the optional `delivery` input and the two results. The
+  send's schema has no extension point, so the field can only be declared there.
+
+Files: `apps/server/src/personal/agentDelivery/`, `apps/server/src/personal/workItems/WorkItems.ts`, `apps/server/src/personal/workItems/WorkItemStore.ts`, `apps/server/src/personal/workItems/format.ts`, `apps/server/src/personal/agentRoles.ts`, `apps/server/src/mcp/OrchestratorMcpService.ts`, `packages/contracts/src/orchestratorMcp.ts`
+
 ### `personalSettings`
 
 Settings › Personal holds the fork's own settings: Default tools (each server's default, its

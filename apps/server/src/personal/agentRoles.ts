@@ -149,6 +149,16 @@ export class AgentRoles extends Context.Service<
   }
 >()("t3/personal/agentRoles") {}
 
+/** The running server's souls; `make` sets it. Empty until then and in upstream tests. */
+let currentSouls: () => Souls = () => ({});
+
+/** The SOUL.md slug of an agent thread, such as `david`, or undefined. */
+export const soulSlugOf = (threadId: string): string | undefined => currentSouls()[threadId];
+
+export const setSoulsForTests = (souls: Souls | undefined): void => {
+  currentSouls = () => souls ?? {};
+};
+
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const engine = yield* Orchestrator.OrchestratorV2;
@@ -156,6 +166,7 @@ const make = Effect.gen(function* () {
   const file = yield* makeAgentRolesFile(
     path.join(config.stateDir, "personal", "agent-roles.json"),
   );
+  currentSouls = file.souls;
   const soul = AgentSoul.register({ stateDir: config.stateDir, souls: file.souls });
   yield* Effect.addFinalizer(() => Effect.sync(soul.unregister));
   const start = forkParked(
