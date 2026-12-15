@@ -1390,6 +1390,12 @@ item that is that step, or `"title"` when the title already says it. The turn bl
 item with no live step (none, or a linked item that has closed), no wait the server follows, no
 future wake and no open card is what the owner's health review reports; vault links play no part.
 
+The owner's health review is `item_list` with `health: true` (`threadId: "*"` for every owner;
+`t3-items list --health [--thread <id>]` from a job). It lists only open items needing repair, each
+with its `flags`: blocked without `blockedOn`, dependencies done but still blocked, waiting on a
+person or event with no date, a request not taken up, a `wakeAt` that never fired, or, when none of
+those, no next step. It reads only: no writes, no wakes, no job, no alert; a rerun reports the same.
+
 Closing an item another thread assigned answers to that thread. Done wakes it with the result; a
 drop hands the item back (`Dropped <id> … · reason: … · handed back to replan, not done`), never as
 success or permission to go on. Agents must say why in `result` to drop an assignment. If the

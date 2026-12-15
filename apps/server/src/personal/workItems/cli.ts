@@ -23,16 +23,19 @@ Commands:
   add     --thread <ownerThreadId> --title <text> [--requester william|<name>|<threadId>]
           [--status <s>] [--note <text>] [--wake <iso>] [--link <url>]... [--pr <url>]
           [--worker <threadId>] [--blocked-on <kind>:<ref>]... [--deadline <date>]
-          [--event-id <id>] [--vault-ref project|area|goal:<path or gtd-id>]... [--next <step>] [--no-wake]
+          [--event-id <id>] [--vault-ref project|area|goal:<path or gtd-id>]... [--next <step>]
+          [--no-wake]
           --event-id: the requester's id for this request; adding again with it returns the
           same item and wakes no one.
           Adds an item and wakes the owner thread with it (unless --no-wake).
   update  <ref|id> --thread <id> [--status <s>] [--title <text>] [--note <text>] [--wake <iso>]
           [--link <url>]... [--pr <url>] [--worker <threadId>] [--blocked-on <kind>:<ref>]...
-          [--result <text>] [--deadline <date>] [--vault-ref <kind>:<ref>]... [--next <step|ref|title>] An empty --note or --wake clears it. Done wakes the requester
+          [--result <text>] [--deadline <date>] [--vault-ref <kind>:<ref>]... [--next <step|ref|title>]
+          An empty --note or --wake clears it. Done wakes the requester
           thread; dropping another thread's item hands it back to that thread with --result as why.
   get     <ref|id> [--thread <id>]   (--thread is needed for a ref like W2)
   list    [--thread <id>] [--all (include done and dropped)] [--wakes (only items with a wake)]
+          [--health (only open items needing repair, with flags; read-only)]
   withdraw <ref|id> --thread <id> [--reason <text>]
           Withdraws the item's open decision card; the running server takes it down within
           seconds. With no open card it prints {"withdrawn": false, ...} and exits 0.
@@ -141,6 +144,7 @@ const run = (argv: ReadonlyArray<string>) => {
           "no-wake": { type: "boolean" },
           all: { type: "boolean" },
           wakes: { type: "boolean" },
+          health: { type: "boolean" },
           source: { type: "string" },
           at: { type: "string" },
           label: { type: "string" },
@@ -289,6 +293,10 @@ const run = (argv: ReadonlyArray<string>) => {
         return;
       }
       case "list": {
+        if (values.health === true) {
+          out({ items: Rules.itemHealth(store, owner, now) });
+          return;
+        }
         const includeClosed = values.all === true;
         const items = owner
           ? store.list(owner, { includeClosed })

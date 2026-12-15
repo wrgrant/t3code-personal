@@ -25,6 +25,7 @@ import {
   type DependencyInput,
   earliestDate,
   isStaleBlocked,
+  isUndatedExternalWait,
   isUnexplainedBlock,
   parseDependencies,
   resolveDependents,
@@ -1138,6 +1139,34 @@ export const itemFlags = (item: WorkItem): string[] => [
   ...(isUnexplainedBlock(item) ? ["blocked without blockedOn"] : []),
   ...(isStaleBlocked(item) ? ["dependencies done, still blocked"] : []),
 ];
+
+/** A wake this long past its time didn't fire: the server was down or its loop is stuck. */
+const MISSED_WAKE_MS = 60_000;
+
+/**
+ * The owner's health review of one open item: each rule it breaks, or failing those, that nothing
+ * carries it on. Read-only, so a rerun reports the same and wakes no one.
+ */
+export const healthFlags = (store: WorkItemStore, item: WorkItem, now: number): string[] => {
+  if (!isOpenStatus(item.status)) return [];
+  const flags = [
+    ...itemFlags(item),
+    ...(isUndatedExternalWait(item) ? ["waiting on a person or event with no date to check"] : []),
+    ...(isAssignment(item) && item.takenUpAt === null ? ["request not taken up"] : []),
+    ...(item.wakeAt !== null && item.wakeAt < now - MISSED_WAKE_MS
+      ? ["wakeAt passed unfired"]
+      : []),
+  ];
+  if (flags.length > 0) return flags;
+  return lacksNextStep(store, item, now) ? ["no next step"] : [];
+};
+
+/** Open items with health flags, one owner's or every owner's, grouped by owner. */
+export const itemHealth = (store: WorkItemStore, ownerThreadId: string | undefined, now: number) =>
+  (ownerThreadId === undefined ? store.listAll() : store.list(ownerThreadId)).flatMap((item) => {
+    const flags = healthFlags(store, item, now);
+    return flags.length === 0 ? [] : [{ ...presentItem(item), flags }];
+  });
 
 /** What a tool, the strip or the CLI returns for an item: ISO times, no empty fields. */
 export const presentItem = (item: WorkItem) => ({

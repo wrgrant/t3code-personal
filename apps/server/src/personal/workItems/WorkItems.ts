@@ -503,6 +503,15 @@ export const listItems = (ownerThreadId: string, includeClosed: boolean) =>
 export const itemsWithVaultRef = (ref: string) =>
   Effect.map(requireStore, (store) => Rules.withVaultRef(store.listAll(), ref));
 
+/** The owner's health review (`item_list` `health`): `undefined` reviews every owner. */
+export const itemHealth = Effect.fn("WorkItems.itemHealth")(function* (
+  threadId: string | undefined,
+) {
+  const store = yield* requireStore;
+  const owner = threadId === undefined ? undefined : yield* normalizeThreadId(threadId);
+  return Rules.itemHealth(store, owner, yield* Clock.currentTimeMillis);
+});
+
 /** Every thread's open items that share words with `query`, best first (`item_list` `query`). */
 export const searchOpenItems = (query: string) =>
   Effect.map(requireStore, (store) => ItemMatch.searchItems(store.listAll(), query));

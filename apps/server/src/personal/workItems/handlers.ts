@@ -210,6 +210,11 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
   ),
   item_list: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
+      if (input.health === true) {
+        const owner =
+          input.threadId === "*" ? undefined : (input.threadId ?? (yield* callerThreadId));
+        return { items: yield* WorkItems.itemHealth(owner) };
+      }
       if (input.notes === true) {
         const named = input.threadId ?? (yield* callerThreadId);
         const resolved = yield* WorkItems.resolveThreadId(named);

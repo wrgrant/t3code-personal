@@ -209,11 +209,12 @@ const ItemListTool = thread(
   Tool.make("item_list", {
     ...shared,
     description:
-      "List this thread's open work items, or another thread's with `threadId`; `query` searches every thread's open items by title and note, and agent notes sent as routine or fyi; `vaultRef` lists every thread's open items linked to a vault project, area or goal (its path or gtd-id). `includeClosed` adds done and dropped ones. `notes` lists the agent notes this thread (or `threadId`) was sent, newest first, in full.",
+      "List this thread's open work items, or another thread's with `threadId`; `query` searches every thread's open items by title and note, and agent notes sent as routine or fyi; `vaultRef` lists every thread's open items linked to a vault project, area or goal (its path or gtd-id). `includeClosed` adds done and dropped ones. `health` is the owner's review: only the open items that need repair, each with `flags` (blocked without blockedOn, dependencies done but still blocked, waiting on a person or event with no date, a request not taken up, a wakeAt that never fired, or no next step); `threadId: \"*\"` reviews every owner. It changes nothing. `notes` lists the agent notes this thread (or `threadId`) was sent, newest first, in full.",
     parameters: Schema.Struct({
       threadId: Schema.optionalKey(Schema.String),
       query: Schema.optionalKey(Schema.String),
       vaultRef: Schema.optionalKey(Schema.String),
+      health: Schema.optionalKey(Schema.Boolean),
       includeClosed: Schema.optionalKey(Schema.Boolean),
       notes: Schema.optionalKey(Schema.Boolean),
     }),
