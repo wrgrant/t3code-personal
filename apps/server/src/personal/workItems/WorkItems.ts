@@ -427,6 +427,7 @@ export interface AddInput {
   readonly blockedOn?: ReadonlyArray<DependencyInput> | undefined;
   readonly deadline?: string | undefined;
   readonly noCheckDate?: boolean | undefined;
+  readonly eventId?: string | undefined;
   /** An agent's tool call, held to the strict rules (`Rules.AddRequest.strict`). */
   readonly strict?: boolean | undefined;
 }

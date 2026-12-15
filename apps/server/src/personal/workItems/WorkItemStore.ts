@@ -80,6 +80,10 @@ export interface WorkItem {
   readonly wakeAt: number | null;
   /** William's latest answer to a card on this item, in his words, and when (epoch ms). */
   readonly answer: WorkItemAnswer | null;
+  /** The requester's id for the request that made it: a retry with the same id finds this item. */
+  readonly eventId: string | null;
+  /** When the owner first acted on an assignment (a worker, a wait, a card, a close); epoch ms. */
+  readonly takenUpAt: number | null;
   /** What came of it, as its owner closed it: on a drop, why. */
   readonly result: WorkItemResult | null;
   readonly wakeVersion: number;
@@ -109,6 +113,7 @@ export interface WorkItemInput {
   readonly blockedOn?: ReadonlyArray<Dependency> | undefined;
   readonly deadline?: string | undefined;
   readonly wakeAt?: number | undefined;
+  readonly eventId?: string | undefined;
 }
 
 export interface WorkItemPatch {
@@ -332,6 +337,8 @@ interface Row {
   readonly answer: string | null;
   readonly answered_at: number | null;
   readonly result: string | null;
+  readonly source_event: string | null;
+  readonly taken_up_at: number | null;
   readonly wake_version: number;
   readonly revision: number;
   readonly created_at: number;
@@ -499,6 +506,8 @@ const toItem = (row: Row): WorkItem => ({
     row.answer === null || row.answer === undefined
       ? null
       : { text: row.answer, at: row.answered_at ?? row.updated_at },
+  eventId: row.source_event ?? null,
+  takenUpAt: row.taken_up_at ?? null,
   result: toResult(row.result),
   wakeVersion: row.wake_version,
   revision: row.revision,
@@ -572,6 +581,11 @@ export class WorkItemStore {
       this.#addColumn("work_items", "blocked_on", "TEXT");
       this.#addColumn("work_items", "result", "TEXT");
       this.#addColumn("work_items", "deadline", "TEXT");
+      this.#addColumn("work_items", "source_event", "TEXT");
+      this.#addColumn("work_items", "taken_up_at", "INTEGER");
+      this.#db.exec(
+        "CREATE UNIQUE INDEX IF NOT EXISTS work_items_source_event ON work_items (requester, source_event) WHERE source_event IS NOT NULL",
+      );
     });
   }
 
@@ -611,8 +625,8 @@ export class WorkItemStore {
     this.#db
       .prepare(
         `INSERT INTO work_items
-          (id, owner_thread_id, seq, requester, title, status, needs, due, links, note, blocked_on, deadline, wake_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, owner_thread_id, seq, requester, title, status, needs, due, links, note, blocked_on, deadline, wake_at, source_event, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -628,6 +642,7 @@ export class WorkItemStore {
         input.status === "blocked" ? dependenciesJson(input.blockedOn) : null,
         input.deadline ?? null,
         input.wakeAt ?? null,
+        input.eventId ?? null,
         now,
         now,
       );
@@ -701,6 +716,21 @@ export class WorkItemStore {
       }
     }
     return this.get(id);
+  }
+
+  /** The item a requester's earlier request with this event id made, if any. */
+  findByEvent(requester: string, eventId: string): WorkItem | undefined {
+    const row = this.#db
+      .prepare("SELECT * FROM work_items WHERE requester = ? AND source_event = ?")
+      .get(requester, eventId) as Row | undefined;
+    return row === undefined ? undefined : toItem(row);
+  }
+
+  /** The owner acted on the assignment; the first time counts. No new revision. */
+  markTakenUp(id: string, now: number): void {
+    this.#db
+      .prepare("UPDATE work_items SET taken_up_at = ? WHERE id = ? AND taken_up_at IS NULL")
+      .run(now, id);
   }
 
   /**

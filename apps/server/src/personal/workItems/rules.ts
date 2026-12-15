@@ -160,6 +160,8 @@ export interface AddRequest {
   readonly noCheckDate?: boolean | undefined;
   /** The item's own deadline, an ISO date. */
   readonly deadline?: string | undefined;
+  /** The requester's id for this request: a retry with it returns the item it made, unchanged. */
+  readonly eventId?: string | undefined;
 }
 
 /** A patch as writers send it: `blockedOn` as given, checked and resolved here. */
@@ -172,6 +174,8 @@ export interface WriteOptions {
   readonly strict?: boolean | undefined;
   /** See `blockedProblem`. */
   readonly noCheckDate?: boolean | undefined;
+  /** The thread writing, when known: the owner acting on an assignment takes it up. */
+  readonly actor?: string | undefined;
 }
 
 /** A wait the server can see: an open card, or a wake to come back. */
@@ -194,6 +198,13 @@ export const addItem = (
     const status = checkStatus(request.status);
     if (status !== undefined) return status;
     const ownerThreadId = request.ownerThreadId.trim();
+    const requester = request.requester.trim() || "william";
+    const eventId = request.eventId?.trim() || undefined;
+    if (eventId !== undefined) {
+      // A retried handoff: one item and one owner wake, however often it is sent.
+      const existing = store.findByEvent(requester, eventId);
+      if (existing !== undefined) return { ok: true, value: existing };
+    }
     const deps = parseDependencies(store, ownerThreadId, undefined, request.blockedOn ?? []);
     if (!deps.ok) return fail("invalid_request", deps.message);
     const wakeAt =
@@ -207,7 +218,7 @@ export const addItem = (
     const item = store.add(
       {
         ownerThreadId,
-        requester: request.requester.trim() || "william",
+        requester,
         title: title.value,
         status: request.status,
         links: request.links,
@@ -215,6 +226,7 @@ export const addItem = (
         blockedOn: deps.value,
         deadline: deadline.value ?? undefined,
         wakeAt,
+        eventId,
       },
       now,
     );
@@ -311,8 +323,21 @@ export const updateItem = (
         return fail("invalid_request", WAITING_UNSEEN);
       }
     }
+    if (options.actor === before.ownerThreadId && isAssignment(before) && takesUp(before, patch)) {
+      store.markTakenUp(before.id, now);
+    }
     return { ok: true, value: applyPatch(store, before, patch, now) };
   });
+
+/**
+ * What shows an owner took an assignment up: a worker on it, a wait it names, a close with its
+ * result. Receiving it, or editing its note, does not.
+ */
+const takesUp = (before: WorkItem, patch: WorkItemPatch) =>
+  patch.links?.workerThreadId !== undefined ||
+  (patch.blockedOn !== undefined && patch.blockedOn.length > 0) ||
+  patch.result != null ||
+  (patch.status !== undefined && patch.status !== before.status && patch.status !== "worker on it");
 
 /** An item another thread asked for: closing it answers to that thread. */
 export const isAssignment = (item: Pick<WorkItem, "requester" | "ownerThreadId">) =>
@@ -379,6 +404,8 @@ export const askOnItem = (
     if (item === undefined) {
       return fail("invalid_request", `No open work item ${idOrRef} in this thread.`);
     }
+    // Asking William about an assignment is acting on it.
+    if (isAssignment(item)) store.markTakenUp(item.id, now);
     const needs = ask.needs ?? item.needs ?? undefined;
     const due = ask.due?.trim() || null;
     if (item.status === WAITING && item.needs === (needs ?? null) && item.due === due) {
@@ -994,5 +1021,14 @@ export const presentItem = (item: WorkItem) => ({
     ? {}
     : { answer: { text: item.answer.text, at: new Date(item.answer.at).toISOString() } }),
   ...(item.result === null ? {} : { result: item.result }),
+  ...(item.eventId === null ? {} : { eventId: item.eventId }),
+  ...(isAssignment(item)
+    ? {
+        uptake:
+          item.takenUpAt === null
+            ? "not taken up"
+            : `taken up ${new Date(item.takenUpAt).toISOString()}`,
+      }
+    : {}),
   updatedAt: new Date(item.updatedAt).toISOString(),
 });

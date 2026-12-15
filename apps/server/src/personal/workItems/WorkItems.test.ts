@@ -874,3 +874,94 @@ describe("W81 external waits", () => {
     ),
   );
 });
+
+describe("W87 one item per request, and uptake", () => {
+  it.effect(
+    "50 retries of one assignment across a restart make one item and one owner wake",
+    () => {
+      const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "work-items-event-"));
+      const path = NodePath.join(dir, "items.sqlite");
+      return withStore((_memory, sent) =>
+        Effect.gen(function* () {
+          WorkItems.setStoreForTests(new WorkItemStore(path));
+          const ids = new Set<string>();
+          for (let attempt = 0; attempt < 50; attempt++) {
+            if (attempt === 25) WorkItems.setStoreForTests(new WorkItemStore(path));
+            const item = yield* WorkItems.addItem("david", {
+              title: "Draft the coach reminder",
+              ownerThreadId: "epsa",
+              eventId: "say:2026-12-15T07:30:coach-reminder",
+              strict: true,
+            });
+            ids.add(item.id);
+            if (attempt % 10 === 0) yield* WorkItems.runDueWakes;
+          }
+          yield* WorkItems.runDueWakes;
+          assert.strictEqual(ids.size, 1);
+          assert.deepStrictEqual(
+            sent.map((s) => s.threadId),
+            ["epsa"],
+          );
+          // The same words as a new request are a new item.
+          const second = yield* WorkItems.addItem("david", {
+            title: "Draft the coach reminder",
+            ownerThreadId: "epsa",
+            eventId: "say:2026-12-16T07:30:coach-reminder",
+          });
+          assert.notInclude([...ids], second.id);
+          assert.lengthOf(yield* WorkItems.listItems("epsa", false), 2);
+        }),
+      ).pipe(
+        Effect.ensuring(Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true }))),
+      );
+    },
+  );
+
+  it.effect("delivery alone is not uptake; the owner's worker, wait, card or close is", () =>
+    withStore((store, sent) =>
+      Effect.gen(function* () {
+        const uptake = (ref: string) => Rules.presentItem(store.find(ref, "epsa")!).uptake;
+        for (const title of ["Worker", "Wait", "Close", "Note only", "Card"]) {
+          yield* WorkItems.addItem("david", { title, ownerThreadId: "epsa" });
+        }
+        yield* WorkItems.runDueWakes;
+        assert.lengthOf(sent, 1, "delivered");
+        assert.strictEqual(uptake("W1"), "not taken up");
+
+        const owner = { strict: true, actor: "epsa" };
+        yield* WorkItems.updateItem("epsa", "W1", { links: { workerThreadId: "w" } }, owner);
+        yield* WorkItems.updateItem(
+          "epsa",
+          "W2",
+          {
+            status: "blocked",
+            blockedOn: [{ kind: "person", ref: "Rob", expect: "his roster" }],
+            wakeAt: 86_400_000,
+          },
+          owner,
+        );
+        yield* WorkItems.updateItem("epsa", "W3", { status: "done" }, owner);
+        yield* WorkItems.updateItem("epsa", "W4", { note: "read it" }, owner);
+        // The requester editing the item is not the owner taking it up.
+        yield* WorkItems.updateItem(
+          undefined,
+          store.find("W5", "epsa")!.id,
+          {
+            links: { workerThreadId: "x" },
+          },
+          { strict: true, actor: "david" },
+        );
+        assert.match(uptake("W1") ?? "", /^taken up /u);
+        assert.match(uptake("W2") ?? "", /^taken up /u);
+        assert.match(Rules.presentItem(store.find("W3", "epsa")!).uptake ?? "", /^taken up /u);
+        assert.strictEqual(uptake("W4"), "not taken up");
+        assert.strictEqual(uptake("W5"), "not taken up");
+        yield* WorkItems.askOnItem("epsa", "W5", { needs: "input" });
+        assert.match(uptake("W5") ?? "", /^taken up /u);
+        // William's own items have no uptake to track.
+        yield* WorkItems.addItem("epsa", { title: "Own" });
+        assert.isUndefined(uptake("W6"));
+      }),
+    ),
+  );
+});

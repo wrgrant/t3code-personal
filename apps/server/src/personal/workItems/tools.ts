@@ -76,6 +76,9 @@ const Item = Schema.Struct({
   flags: Schema.optionalKey(Schema.Array(Schema.String)),
   wakeAt: Schema.optionalKey(Schema.String),
   deadline: Schema.optionalKey(Schema.String),
+  eventId: Schema.optionalKey(Schema.String),
+  /** On an assignment: whether its owner has acted on it yet (delivery alone isn't). */
+  uptake: Schema.optionalKey(Schema.String),
   updatedAt: Schema.String,
   /** With `query`: a link to the thread that owns the item, labelled with its title. */
   ownerThreadLink: Schema.optionalKey(Schema.String),
@@ -115,6 +118,12 @@ const ItemAddTool = thread(
       noCheckDate: Schema.optionalKey(NoCheckDate),
       deadline: Schema.optionalKey(Deadline),
       wakeAt: Schema.optionalKey(WakeAt),
+      eventId: Schema.optionalKey(
+        Schema.String.annotate({
+          description:
+            "Your stable id for this request when assigning work (such as the message or job run it came from). Sending it again returns the same item and wakes no one twice; a different request with the same wording gets its own id. Use it for actions, never for FYIs.",
+        }),
+      ),
     }),
     success: Item,
   }),

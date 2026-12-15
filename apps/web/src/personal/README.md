@@ -1356,6 +1356,14 @@ William. A new `wakeAt` replaces the check, and leaving `blocked` (an early repl
 item cancels it. With honestly no date, an agent passes `noCheckDate: true`, and the wait shows in
 the owner's item health instead.
 
+An assignment can carry the requester's `eventId` for the request (a message or job run): adding
+again with the same requester and id returns the same item and wakes no one twice, across restarts
+(`work_items_source_event`, unique per requester); the same words under another id are a new item.
+An assignment shows `uptake`: `not taken up` until its owner acts on it (links a worker, blocks it
+on something, asks a card, or changes its status), then `taken up <time>`. Being delivered, or a
+note edit, is not uptake, and nobody is asked for a read receipt; untaken requests show in the
+owner's item health.
+
 Closing an item another thread assigned answers to that thread. Done wakes it with the result; a
 drop hands the item back (`Dropped <id> … · reason: … · handed back to replan, not done`), never as
 success or permission to go on. Agents must say why in `result` to drop an assignment. If the

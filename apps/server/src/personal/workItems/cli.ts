@@ -23,7 +23,9 @@ Commands:
   add     --thread <ownerThreadId> --title <text> [--requester william|<name>|<threadId>]
           [--status <s>] [--note <text>] [--wake <iso>] [--link <url>]... [--pr <url>]
           [--worker <threadId>] [--blocked-on <kind>:<ref>]... [--deadline <date>]
-          [--no-wake]
+          [--event-id <id>] [--no-wake]
+          --event-id: the requester's id for this request; adding again with it returns the
+          same item and wakes no one.
           Adds an item and wakes the owner thread with it (unless --no-wake).
   update  <ref|id> --thread <id> [--status <s>] [--title <text>] [--note <text>] [--wake <iso>]
           [--link <url>]... [--pr <url>] [--worker <threadId>] [--blocked-on <kind>:<ref>]...
@@ -150,6 +152,7 @@ const run = (argv: ReadonlyArray<string>) => {
           "blocked-on": { type: "string", multiple: true },
           result: { type: "string" },
           deadline: { type: "string" },
+          "event-id": { type: "string" },
           help: { type: "boolean", short: "h" },
         },
       });
@@ -232,6 +235,7 @@ const run = (argv: ReadonlyArray<string>) => {
               wakeAt: wakeAt ?? undefined,
               blockedOn,
               deadline: values.deadline,
+              eventId: values["event-id"],
               wakeOwner: values["no-wake"] !== true,
             },
             now,
