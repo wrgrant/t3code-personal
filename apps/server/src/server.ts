@@ -217,6 +217,7 @@ import * as CloudHttp from "./cloud/http.ts";
 import * as GuestHttp from "./guest/http.ts";
 import * as PersonalSettleWhenDone from "./personal/settleWhenDone.ts";
 import * as PersonalWatch from "./personal/watch.ts";
+import * as PersonalDeviceSweep from "./personal/deviceSweep.ts";
 import * as PersonalAgentRoles from "./personal/agentRoles.ts";
 import * as PersonalMemoryRecall from "./personal/memoryRecall/MemoryRecall.ts";
 import * as ThreadToolsHttp from "./personal/threadTools/http.ts";
@@ -1010,6 +1011,7 @@ const layerMakeRoutes = Layer.mergeAll(
     GuestHttp.layer,
     PersonalSettleWhenDone.layer,
     PersonalWatch.layer,
+    PersonalDeviceSweep.layer,
     PersonalAgentRoles.layer,
     PersonalMemoryRecall.layer,
     PersonalVoiceCall.layer,

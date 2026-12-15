@@ -1174,6 +1174,26 @@ front of him. Quiet is the default; `--show` opts out.
 
 Files: `apps/desktop/src/personal/quietCheck.ts`, `apps/desktop/scripts/personal/focus-guard.mjs`, `apps/desktop/src/main.ts`, `apps/desktop/src/window/DesktopWindow.ts`
 
+### `deviceSweep`
+
+The server shuts down simulators and emulators nobody is using. Every 5 minutes it lists this
+Mac's booted iOS simulators (`xcrun simctl list -j devices booted`) and Android emulators (`adb`),
+and shuts down each one with no device session for the idle threshold: 60 minutes, or
+`T3_PERSONAL_DEVICE_IDLE_MINUTES` in the server's environment (`0` or `off` turns it off). Idle
+counts from the latest of the boot time (simctl's `lastBootedAt`, the emulator's uptime, or when
+the sweep first saw it), the last pass that saw a session on it, and the server's start, so a
+restart never ends a QA run. It never touches a device with a session (by id or `openedAs`), one
+booting for a session, a physical phone, or any simulator while `xcodebuild` runs; it rechecks
+sessions just before each shutdown. Every shutdown, and every failed one, goes to the server log
+as `Device sweep: shut down ios "<name>" (<udid>): <reason>; threshold 60 min.`
+
+- **Hooks:** server: `apps/server/src/personal/deviceSweep.ts` adds one Layer in `server.ts`'s
+  routes and reads sessions from `DeviceService.state`.
+- **Why there:** `DeviceService` already publishes every live session, so the sweep needs no edit
+  to device code; it calls simctl and adb itself, so it never starts the device hub.
+
+Files: `apps/server/src/personal/deviceSweep.ts`, `apps/server/src/server.ts`
+
 ### `maintenance`
 
 The guard that keeps this doc and the footprint honest.
