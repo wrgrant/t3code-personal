@@ -21,6 +21,7 @@ const item = (overrides: Partial<WorkItem>): WorkItem => ({
   result: null,
   eventId: null,
   takenUpAt: null,
+  proofRequired: false,
   wakeVersion: 0,
   revision: 0,
   createdAt: 0,

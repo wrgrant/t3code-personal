@@ -93,7 +93,17 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
           note: input.note === undefined ? undefined : input.note.trim() === "" ? null : input.note,
           blockedOn: input.blockedOn,
           wakeAt,
-          ...(input.result === undefined ? {} : { result: { text: input.result } }),
+          ...(input.result === undefined &&
+          input.proven === undefined &&
+          input.evidence === undefined
+            ? {}
+            : {
+                result: {
+                  text: input.result ?? "",
+                  ...(input.proven === undefined ? {} : { proven: input.proven }),
+                  ...(input.evidence === undefined ? {} : { evidence: input.evidence }),
+                },
+              }),
           ...(input.deadline === undefined ? {} : { deadline: input.deadline }),
         },
         { strict: true, noCheckDate: input.noCheckDate, actor: caller },

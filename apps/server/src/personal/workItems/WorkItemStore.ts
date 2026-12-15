@@ -86,14 +86,26 @@ export interface WorkItem {
   readonly takenUpAt: number | null;
   /** What came of it, as its owner closed it: on a drop, why. */
   readonly result: WorkItemResult | null;
+  /** Made under the proof rule: an agent closing it as done says what it proved (W88). */
+  readonly proofRequired: boolean;
   readonly wakeVersion: number;
   readonly revision: number;
   readonly createdAt: number;
   readonly updatedAt: number;
 }
 
+/**
+ * How far a close is proven: `verified` (checked by a test or observation), `built`, `staged`,
+ * `live` (seen running in release), or `acknowledged` (nothing to prove, such as a reply sent).
+ */
+export const PROOF_SCOPES = ["verified", "built", "staged", "live", "acknowledged"] as const;
+export type ProofScope = (typeof PROOF_SCOPES)[number];
+
 export interface WorkItemResult {
   readonly text: string;
+  readonly proven?: ProofScope | undefined;
+  /** The checkable observation or existing artifact: a test run, a receipt, a path, a URL. */
+  readonly evidence?: string | undefined;
 }
 
 export interface WorkItemAnswer {
@@ -339,6 +351,7 @@ interface Row {
   readonly result: string | null;
   readonly source_event: string | null;
   readonly taken_up_at: number | null;
+  readonly proof_rule: number | null;
   readonly wake_version: number;
   readonly revision: number;
   readonly created_at: number;
@@ -472,8 +485,15 @@ const dependenciesJson = (deps: ReadonlyArray<Dependency> | undefined) =>
 const toResult = (raw: string | null | undefined): WorkItemResult | null => {
   if (raw === null || raw === undefined) return null;
   try {
-    const parsed = JSON.parse(raw) as { text?: unknown };
-    return typeof parsed?.text === "string" ? { ...parsed, text: parsed.text } : null;
+    const parsed = JSON.parse(raw) as { text?: unknown; proven?: unknown; evidence?: unknown };
+    if (typeof parsed?.text !== "string") return null;
+    return {
+      text: parsed.text,
+      ...((PROOF_SCOPES as ReadonlyArray<unknown>).includes(parsed.proven)
+        ? { proven: parsed.proven as ProofScope }
+        : {}),
+      ...(typeof parsed.evidence === "string" ? { evidence: parsed.evidence } : {}),
+    };
   } catch {
     return null;
   }
@@ -509,6 +529,7 @@ const toItem = (row: Row): WorkItem => ({
   eventId: row.source_event ?? null,
   takenUpAt: row.taken_up_at ?? null,
   result: toResult(row.result),
+  proofRequired: row.proof_rule === 1,
   wakeVersion: row.wake_version,
   revision: row.revision,
   createdAt: row.created_at,
@@ -583,6 +604,8 @@ export class WorkItemStore {
       this.#addColumn("work_items", "deadline", "TEXT");
       this.#addColumn("work_items", "source_event", "TEXT");
       this.#addColumn("work_items", "taken_up_at", "INTEGER");
+      // Rows from before the proof rule read 0 and close as they always did.
+      this.#addColumn("work_items", "proof_rule", "INTEGER NOT NULL DEFAULT 0");
       this.#db.exec(
         "CREATE UNIQUE INDEX IF NOT EXISTS work_items_source_event ON work_items (requester, source_event) WHERE source_event IS NOT NULL",
       );
@@ -625,8 +648,8 @@ export class WorkItemStore {
     this.#db
       .prepare(
         `INSERT INTO work_items
-          (id, owner_thread_id, seq, requester, title, status, needs, due, links, note, blocked_on, deadline, wake_at, source_event, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, owner_thread_id, seq, requester, title, status, needs, due, links, note, blocked_on, deadline, wake_at, source_event, proof_rule, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
       )
       .run(
         id,

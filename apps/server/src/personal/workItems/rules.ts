@@ -12,6 +12,7 @@ import {
   type WorkItemLinks,
   type WorkItemNeeds,
   type WorkItemPatch,
+  type WorkItemResult,
   type WorkItemStatus,
   type WorkItemStore,
 } from "./WorkItemStore.ts";
@@ -182,6 +183,9 @@ export interface WriteOptions {
 const DROP_NEEDS_REASON =
   "This item was assigned by another thread, so dropping it hands it back for replanning: say why in `result` (a sentence the requester can act on, such as where the idea now lives or what it needs instead).";
 
+const PROOF_NEEDED =
+  "Closing this deliverable as done needs its proof in the same call: `result` (what came of it, in a sentence), `proven` (verified, built, staged, live, or acknowledged when there is nothing to prove) and `evidence` (the test run, receipt, path, URL or observation that shows it, existing ones welcome). Claim only what you checked: a staged build is `staged`, not `live`. If more is owed, such as a release, keep the item open for it.";
+
 const WAITING_UNSEEN =
   'This item is "waiting on William" with no open card and no wakeAt, so nothing would bring it back. Re-ask with t3_request_decision, set a wakeAt to revisit it, or change its status.';
 
@@ -302,6 +306,15 @@ export const updateItem = (
       ) {
         return fail("invalid_request", DROP_NEEDS_REASON);
       }
+      if (
+        after === "done" &&
+        before.status !== "done" &&
+        before.proofRequired &&
+        before.answer === null &&
+        !isProven(resultAfter)
+      ) {
+        return fail("invalid_request", PROOF_NEEDED);
+      }
       const wakeAfter = patch.wakeAt === undefined ? before.wakeAt : patch.wakeAt;
       const reblocks =
         after === "blocked" &&
@@ -328,6 +341,13 @@ export const updateItem = (
     }
     return { ok: true, value: applyPatch(store, before, patch, now) };
   });
+
+/** A close's result says what it proved, with evidence unless there was nothing to prove. */
+const isProven = (result: WorkItemResult | null) =>
+  result !== null &&
+  result.text.trim() !== "" &&
+  result.proven !== undefined &&
+  (result.proven === "acknowledged" || (result.evidence?.trim() ?? "") !== "");
 
 /**
  * What shows an owner took an assignment up: a worker on it, a wait it names, a close with its
@@ -1020,7 +1040,15 @@ export const presentItem = (item: WorkItem) => ({
   ...(item.answer === null
     ? {}
     : { answer: { text: item.answer.text, at: new Date(item.answer.at).toISOString() } }),
-  ...(item.result === null ? {} : { result: item.result }),
+  ...(item.result === null
+    ? {}
+    : {
+        result: {
+          text: item.result.text,
+          ...(item.result.proven === undefined ? {} : { proven: item.result.proven }),
+          ...(item.result.evidence === undefined ? {} : { evidence: item.result.evidence }),
+        },
+      }),
   ...(item.eventId === null ? {} : { eventId: item.eventId }),
   ...(isAssignment(item)
     ? {

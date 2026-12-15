@@ -940,7 +940,12 @@ describe("W87 one item per request, and uptake", () => {
           },
           owner,
         );
-        yield* WorkItems.updateItem("epsa", "W3", { status: "done" }, owner);
+        yield* WorkItems.updateItem(
+          "epsa",
+          "W3",
+          { status: "done", result: { text: "Sent", proven: "acknowledged" } },
+          owner,
+        );
         yield* WorkItems.updateItem("epsa", "W4", { note: "read it" }, owner);
         // The requester editing the item is not the owner taking it up.
         yield* WorkItems.updateItem(
@@ -961,6 +966,101 @@ describe("W87 one item per request, and uptake", () => {
         // William's own items have no uptake to track.
         yield* WorkItems.addItem("epsa", { title: "Own" });
         assert.isUndefined(uptake("W6"));
+      }),
+    ),
+  );
+});
+
+describe("W88 a close carries proof of the outcome", () => {
+  it.effect(
+    "a bare close is refused; a proven one closes once and tells the requester its scope",
+    () => {
+      const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "work-items-proof-"));
+      const path = NodePath.join(dir, "items.sqlite");
+      return withStore((_memory, sent) =>
+        Effect.gen(function* () {
+          WorkItems.setStoreForTests(new WorkItemStore(path));
+          const item = yield* WorkItems.addItem("personal", {
+            title: "Stage the pause-control build",
+            ownerThreadId: "worker",
+          });
+          yield* WorkItems.runDueWakes;
+          const owner = { strict: true, actor: "worker" };
+          const bare = yield* Effect.flip(
+            WorkItems.updateItem("worker", "W1", { status: "done" }, owner),
+          );
+          assert.include(bare.message, "`proven`");
+          assert.include(bare.message, "a staged build is `staged`, not `live`");
+          const noEvidence = yield* Effect.flip(
+            WorkItems.updateItem(
+              "worker",
+              "W1",
+              { status: "done", result: { text: "Staged", proven: "staged" } },
+              owner,
+            ),
+          );
+          assert.include(noEvidence.message, "`evidence`");
+          assert.strictEqual(
+            (yield* WorkItems.listItems("worker", false))[0]?.status,
+            "worker on it",
+          );
+          yield* WorkItems.runDueWakes;
+          assert.lengthOf(sent, 1, "a refused close wakes no one");
+
+          yield* WorkItems.updateItem(
+            "worker",
+            "W1",
+            {
+              status: "done",
+              result: {
+                text: "Build staged in slot b",
+                proven: "staged",
+                evidence: "t3_personal_server.py build: slot b 56818d20e3 ready",
+              },
+            },
+            owner,
+          );
+          // Restart before delivery: the requester still gets one wake with the proven scope only.
+          WorkItems.setStoreForTests(new WorkItemStore(path));
+          yield* WorkItems.runDueWakes;
+          yield* WorkItems.runDueWakes;
+          const toRequester = sent.filter((s) => s.threadId === "personal");
+          assert.lengthOf(toRequester, 1);
+          assert.include(
+            toRequester[0]!.text,
+            `Done ${item.id} Stage the pause-control build · staged: Build staged in slot b (evidence: t3_personal_server.py build: slot b 56818d20e3 ready)`,
+          );
+          assert.notInclude(toRequester[0]!.text, "live");
+        }),
+      ).pipe(
+        Effect.ensuring(Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true }))),
+      );
+    },
+  );
+
+  it.effect("decisions, drops, acknowledgments, legacy items and outside jobs need no proof", () =>
+    withStore((store) =>
+      Effect.gen(function* () {
+        const owner = { strict: true, actor: "a" };
+        for (const title of ["Ack", "Drop", "Decided"]) yield* WorkItems.addItem("a", { title });
+        yield* WorkItems.updateItem(
+          "a",
+          "W1",
+          { status: "done", result: { text: "Replied to Rob", proven: "acknowledged" } },
+          owner,
+        );
+        yield* WorkItems.updateItem("a", "W2", { status: "dropped" }, owner);
+        // A decision William answered closes on his answer, by the card's path.
+        yield* WorkItems.askOnItem("a", "W3", { needs: "input" });
+        const asked = store.find("W3", "a")!;
+        yield* WorkItems.closeDecision("a", { itemId: asked.id, revision: asked.revision }, "Yes");
+        assert.strictEqual(store.find("W3", "a")?.status, "done");
+
+        // Outside jobs (the CLI, not strict) close as before; items from before the rule are
+        // covered in WorkItemStore.test.ts.
+        const job = store.add({ ownerThreadId: "a", requester: "ea-jobs", title: "Job" }, 1);
+        yield* WorkItems.updateItem("a", "W4", { status: "done" });
+        assert.strictEqual(store.get(job.id)?.status, "done");
       }),
     ),
   );

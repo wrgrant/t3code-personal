@@ -6,6 +6,7 @@ import * as NodeSqlite from "node:sqlite";
 
 import { assert, describe, it } from "@effect/vitest";
 
+import * as Rules from "./rules.ts";
 import { WorkItemStore } from "./WorkItemStore.ts";
 
 const open = () => new WorkItemStore(":memory:");
@@ -188,6 +189,13 @@ describe("WorkItemStore", () => {
           ["wi_working", "worker on it", []],
           ["wi_waiting", "waiting on William", []],
         ],
+      );
+      // Items from before the proof rule close as they always did, even from an agent (W88).
+      assert.isFalse(store.get("wi_working")?.proofRequired);
+      const closed = Rules.updateItem(store, "a", "W2", { status: "done" }, 2, { strict: true });
+      assert.isTrue(closed.ok);
+      assert.isTrue(
+        store.add({ ownerThreadId: "a", requester: "william", title: "New" }, 3).proofRequired,
       );
       store.close();
       // Opening again is a no-op.

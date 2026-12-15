@@ -9,7 +9,7 @@ import * as ServerConfig from "../../config.ts";
 import * as HtmlRender from "../../htmlRender/HtmlRender.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { WorkItemDecisionToolInput } from "./schemas.ts";
-import { DEPENDENCY_KINDS, WORK_ITEM_STATUSES } from "./WorkItemStore.ts";
+import { DEPENDENCY_KINDS, PROOF_SCOPES, WORK_ITEM_STATUSES } from "./WorkItemStore.ts";
 
 const Status = Schema.Literals(WORK_ITEM_STATUSES).annotate({
   description:
@@ -71,7 +71,13 @@ const Item = Schema.Struct({
   links: Links,
   note: Schema.optionalKey(Schema.String),
   blockedOn: Schema.optionalKey(Schema.Array(PresentedDependency)),
-  result: Schema.optionalKey(Schema.Struct({ text: Schema.String })),
+  result: Schema.optionalKey(
+    Schema.Struct({
+      text: Schema.String,
+      proven: Schema.optionalKey(Schema.String),
+      evidence: Schema.optionalKey(Schema.String),
+    }),
+  ),
   /** Rules an item from before them breaks, such as `blocked without blockedOn`. */
   flags: Schema.optionalKey(Schema.Array(Schema.String)),
   wakeAt: Schema.optionalKey(Schema.String),
@@ -133,7 +139,7 @@ const ItemUpdateTool = thread(
   Tool.make("item_update", {
     ...shared,
     description:
-      "Update a work item by ref (W2, in this thread) or id: status, title, links (merged), note, blockedOn (replaces the list) or wakeAt. Blocking an item needs `blockedOn`. Mark it `done` or `dropped` to close it. Pass an empty `note` or `wakeAt` to clear it. To ask William for something, raise a t3_request_decision card on the item.",
+      "Update a work item by ref (W2, in this thread) or id: status, title, links (merged), note, blockedOn (replaces the list) or wakeAt. Blocking an item needs `blockedOn`; closing a deliverable as done needs `result`, `proven` and `evidence`. Mark it `done` or `dropped` to close it. Pass an empty `note` or `wakeAt` to clear it. To ask William for something, raise a t3_request_decision card on the item.",
     parameters: Schema.Struct({
       item: Schema.String.annotate({ description: "Ref such as W2, or the item id." }),
       status: Schema.optionalKey(Status),
@@ -147,7 +153,19 @@ const ItemUpdateTool = thread(
       result: Schema.optionalKey(
         Schema.String.annotate({
           description:
-            "What came of it, in a sentence, sent with the close to the thread that asked. Required to drop an item another thread assigned you: why, so it can replan (a drop is never reported as done).",
+            "What came of it, in a sentence, sent with the close to the thread that asked. Closing a deliverable as done needs it with `proven` and `evidence`. Dropping an item another thread assigned needs it too: why, so that thread can replan (a drop is never reported as done).",
+        }),
+      ),
+      proven: Schema.optionalKey(
+        Schema.Literals(PROOF_SCOPES).annotate({
+          description:
+            "On a done close, how far it is proven: `verified` (a test or observation checked it), `built`, `staged`, `live` (seen in release), or `acknowledged` (nothing to prove, such as a simple reply). Claim only what you checked.",
+        }),
+      ),
+      evidence: Schema.optionalKey(
+        Schema.String.annotate({
+          description:
+            "On a done close: the checkable observation or existing artifact (test command and outcome, build receipt, path, commit, URL). Not needed for `acknowledged`.",
         }),
       ),
     }),

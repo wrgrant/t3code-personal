@@ -100,6 +100,7 @@ const handbackSuffix = (
   reason: WorkItemWakeReason,
   dependents: ReadonlyArray<string> | undefined,
 ) => {
+  if (reason.kind === "done") return provenSuffix(item);
   if (reason.kind !== "dropped") return "";
   const why = item.result === null ? "no reason given" : clip(item.result.text);
   const waiting =
@@ -107,6 +108,15 @@ const handbackSuffix = (
       ? ""
       : ` · your ${dependents.join(", ")} stays blocked on it`;
   return ` · reason: ${why}${waiting} · handed back to replan, not done`;
+};
+
+/** What the close proved, as the owner recorded it: only that scope, never more. */
+const provenSuffix = (item: WorkItem) => {
+  const result = item.result;
+  if (result === null || item.answer !== null) return "";
+  const scope = result.proven === undefined ? "" : `${result.proven}: `;
+  const evidence = result.evidence === undefined ? "" : ` (evidence: ${clip(result.evidence)})`;
+  return ` · ${scope}${clip(result.text)}${evidence}`;
 };
 
 /** A blocked item's check: what it waits on, so the owner knows what to look at. */

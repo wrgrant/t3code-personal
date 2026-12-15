@@ -104,7 +104,18 @@ it.effect("item_add, item_update and item_list act on the calling thread by defa
       expect(yield* call("item_list", { threadId: "thread:worker" })).toMatchObject({
         items: [{ ref: "W1", title: "Pricing" }],
       });
-      yield* call("item_update", { item: "W1", status: "done" });
+      // A new deliverable closes with what it proved (W88).
+      expect(yield* call("item_update", { item: "W1", status: "done" })).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("`proven`"),
+      });
+      yield* call("item_update", {
+        item: "W1",
+        status: "done",
+        result: "Login PR merged",
+        proven: "verified",
+        evidence: "PR #1 merged; CI green",
+      });
       expect(yield* call("item_list", {})).toEqual({ items: [] });
       expect(yield* call("item_list", { includeClosed: true })).toMatchObject({
         items: [{ ref: "W1", status: "done" }],

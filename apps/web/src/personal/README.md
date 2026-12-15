@@ -1364,6 +1364,14 @@ on something, asks a card, or changes its status), then `taken up <time>`. Being
 note edit, is not uptake, and nobody is asked for a read receipt; untaken requests show in the
 owner's item health.
 
+An agent closing an item as `done` gives its proof in the same `item_update`: `result` (what came
+of it), `proven` (`verified`, `built`, `staged`, `live`, or `acknowledged` when there is nothing to
+prove) and `evidence` (a test run, receipt, path, commit or URL; not for `acknowledged`). A bare
+close is refused with a message saying what to add, and nothing wakes. The requester's done wake
+carries exactly that scope (`Done <id> … · staged: … (evidence: …)`). The rule covers items made
+after it (`proof_rule` 1); older items, closes through a decision card, drops, and the CLI's writes
+close as before.
+
 Closing an item another thread assigned answers to that thread. Done wakes it with the result; a
 drop hands the item back (`Dropped <id> … · reason: … · handed back to replan, not done`), never as
 success or permission to go on. Agents must say why in `result` to drop an assignment. If the
