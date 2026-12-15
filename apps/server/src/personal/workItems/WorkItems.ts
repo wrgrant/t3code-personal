@@ -428,6 +428,7 @@ export interface AddInput {
   readonly deadline?: string | undefined;
   readonly noCheckDate?: boolean | undefined;
   readonly eventId?: string | undefined;
+  readonly vaultRefs?: ReadonlyArray<Rules.VaultRefInput> | undefined;
   /** An agent's tool call, held to the strict rules (`Rules.AddRequest.strict`). */
   readonly strict?: boolean | undefined;
 }
@@ -496,6 +497,10 @@ export const updateItem = Effect.fn("WorkItems.updateItem")(function* (
 
 export const listItems = (ownerThreadId: string, includeClosed: boolean) =>
   Effect.map(requireStore, (store) => store.list(ownerThreadId, { includeClosed }));
+
+/** Every thread's open items linked to a vault path or gtd-id (`item_list` `vaultRef`). */
+export const itemsWithVaultRef = (ref: string) =>
+  Effect.map(requireStore, (store) => Rules.withVaultRef(store.listAll(), ref));
 
 /** Every thread's open items that share words with `query`, best first (`item_list` `query`). */
 export const searchOpenItems = (query: string) =>

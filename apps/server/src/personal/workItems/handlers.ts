@@ -40,9 +40,15 @@ const toToolNote = (note: AgentNote) => ({
 });
 
 /** Open items in every thread that match `query`, each with a link to the thread that owns it. */
-const searchAcrossThreads = Effect.fn("WorkItems.searchAcrossThreads")(function* (query: string) {
+const searchAcrossThreads = Effect.fn("WorkItems.searchAcrossThreads")(function* (
+  search: { readonly query: string } | { readonly vaultRef: string },
+) {
   const { scope, threads } = yield* loadCaller();
-  const items = (yield* WorkItems.searchOpenItems(query)).slice(0, SEARCH_LIMIT);
+  const items = (
+    "query" in search
+      ? yield* WorkItems.searchOpenItems(search.query)
+      : yield* WorkItems.itemsWithVaultRef(search.vaultRef)
+  ).slice(0, SEARCH_LIMIT);
   return yield* Effect.forEach(items, (item) =>
     threads.getThreadShell(ThreadId.make(item.ownerThreadId)).pipe(
       Effect.orElseSucceed(() => null),
@@ -74,6 +80,7 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
         deadline: input.deadline,
         noCheckDate: input.noCheckDate,
         eventId: input.eventId,
+        vaultRefs: input.vaultRefs,
         strict: true,
       });
       return toToolItem(item);
@@ -105,6 +112,7 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
                 },
               }),
           ...(input.deadline === undefined ? {} : { deadline: input.deadline }),
+          ...(input.vaultRefs === undefined ? {} : { vaultRefs: input.vaultRefs }),
         },
         { strict: true, noCheckDate: input.noCheckDate, actor: caller },
       );
@@ -209,13 +217,16 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
       if (input.query !== undefined) {
         const notes = yield* WorkItems.searchNotes(input.query);
         return {
-          items: yield* searchAcrossThreads(input.query),
+          items: yield* searchAcrossThreads({ query: input.query }),
           ...(notes.length === 0
             ? {}
             : {
                 notes: notes.map(toToolNote),
               }),
         };
+      }
+      if (input.vaultRef !== undefined) {
+        return { items: yield* searchAcrossThreads({ vaultRef: input.vaultRef }) };
       }
       const caller = yield* callerThreadId;
       const items = yield* WorkItems.listItemsFor(

@@ -1372,6 +1372,13 @@ carries exactly that scope (`Done <id> … · staged: … (evidence: …)`). The
 after it (`proof_rule` 1); older items, closes through a decision card, drops, and the CLI's writes
 close as before.
 
+The vault holds projects, areas of focus, goals and Someday/Maybe; work items are the agents' jobs.
+An item can point at the vault with `vaultRefs`, each `{kind: project | area | goal, ref}` where
+`ref` is a vault path or gtd-id (`p-jrcdnk`). They are references only: nothing is copied from the
+vault, nothing is inherited, and no registry is kept; an unlinked item is fine. On update the list
+is replaced (`[]` unlinks). `item_list` with `vaultRef` lists every thread's open items linked to a
+path, note name or gtd-id, so the vault's weekly review can find the agents' work on a project.
+
 Closing an item another thread assigned answers to that thread. Done wakes it with the result; a
 drop hands the item back (`Dropped <id> … · reason: … · handed back to replan, not done`), never as
 success or permission to go on. Agents must say why in `result` to drop an assignment. If the

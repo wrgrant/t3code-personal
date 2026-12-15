@@ -12,6 +12,9 @@ import {
   type WorkItemLinks,
   type WorkItemNeeds,
   type WorkItemPatch,
+  type VaultRef,
+  type VaultRefKind,
+  VAULT_REF_KINDS,
   type WorkItemResult,
   type WorkItemStatus,
   type WorkItemStore,
@@ -163,11 +166,54 @@ export interface AddRequest {
   readonly deadline?: string | undefined;
   /** The requester's id for this request: a retry with it returns the item it made, unchanged. */
   readonly eventId?: string | undefined;
+  readonly vaultRefs?: ReadonlyArray<VaultRefInput> | undefined;
 }
 
-/** A patch as writers send it: `blockedOn` as given, checked and resolved here. */
-export type PatchRequest = Omit<WorkItemPatch, "blockedOn"> & {
+export interface VaultRefInput {
+  readonly kind: string;
+  readonly ref: string;
+}
+
+/** A vault ref as compared: no `[[ ]]`, no `.md`, no folders, case folded. */
+const vaultKey = (ref: string) =>
+  ref
+    .trim()
+    .replace(/^\[\[(.*)\]\]$/u, "$1")
+    .replace(/\.md$/iu, "")
+    .split("/")
+    .at(-1)!
+    .toLowerCase();
+
+/** Items linked to `ref`, by path, note name or gtd-id. */
+export const withVaultRef = (items: ReadonlyArray<WorkItem>, ref: string) =>
+  items.filter((item) => item.vaultRefs.some((linked) => vaultKey(linked.ref) === vaultKey(ref)));
+
+/** Checks vault references: a known kind and a non-empty path or gtd-id, each once. */
+export const parseVaultRefs = (
+  input: ReadonlyArray<VaultRefInput> | undefined,
+): RuleResult<ReadonlyArray<VaultRef> | undefined> => {
+  if (input === undefined) return { ok: true, value: undefined };
+  const refs: VaultRef[] = [];
+  for (const entry of input) {
+    const kind = entry.kind.trim();
+    const ref = entry.ref.trim().replace(/^\[\[(.*)\]\]$/u, "$1");
+    if (!(VAULT_REF_KINDS as ReadonlyArray<string>).includes(kind) || ref === "") {
+      return fail(
+        "invalid_request",
+        `Each vaultRefs entry needs a kind (project, area or goal) and a ref (a vault path or gtd-id such as p-jrcdnk). Got ${JSON.stringify(entry)}.`,
+      );
+    }
+    if (!refs.some((seen) => seen.kind === kind && seen.ref === ref)) {
+      refs.push({ kind: kind as VaultRefKind, ref });
+    }
+  }
+  return { ok: true, value: refs };
+};
+
+/** A patch as writers send it: `blockedOn` and `vaultRefs` as given, checked here. */
+export type PatchRequest = Omit<WorkItemPatch, "blockedOn" | "vaultRefs"> & {
   readonly blockedOn?: ReadonlyArray<DependencyInput> | undefined;
+  readonly vaultRefs?: ReadonlyArray<VaultRefInput> | undefined;
 };
 
 export interface WriteOptions {
@@ -219,6 +265,8 @@ export const addItem = (
     }
     const deadline = parseDue(request.deadline);
     if (!deadline.ok) return fail("invalid_request", deadline.message.replace(/^due/u, "deadline"));
+    const vaultRefs = parseVaultRefs(request.vaultRefs);
+    if (!vaultRefs.ok) return vaultRefs;
     const item = store.add(
       {
         ownerThreadId,
@@ -231,6 +279,7 @@ export const addItem = (
         deadline: deadline.value ?? undefined,
         wakeAt,
         eventId,
+        vaultRefs: vaultRefs.value,
       },
       now,
     );
@@ -273,7 +322,9 @@ export const updateItem = (
     }
     const status = checkStatus(request.status, before.status);
     if (status !== undefined) return status;
-    const { blockedOn: depInput, ...rest } = request;
+    const { blockedOn: depInput, vaultRefs: refInput, ...rest } = request;
+    const vaultRefs = parseVaultRefs(refInput);
+    if (!vaultRefs.ok) return vaultRefs;
     const deps =
       depInput === undefined
         ? undefined
@@ -295,6 +346,7 @@ export const updateItem = (
       ...(dateWake === undefined ? {} : { wakeAt: dateWake }),
       ...(endsWait && before.wakeAt !== null ? { wakeAt: null } : {}),
       ...(deadline?.ok === true ? { deadline: deadline.value ?? null } : {}),
+      ...(vaultRefs.value === undefined ? {} : { vaultRefs: vaultRefs.value }),
     };
     if (options.strict === true) {
       const resultAfter = patch.result === undefined ? before.result : patch.result;
@@ -1050,6 +1102,9 @@ export const presentItem = (item: WorkItem) => ({
         },
       }),
   ...(item.eventId === null ? {} : { eventId: item.eventId }),
+  ...(item.vaultRefs.length === 0
+    ? {}
+    : { vaultRefs: item.vaultRefs.map((ref) => ({ kind: ref.kind, ref: ref.ref })) }),
   ...(isAssignment(item)
     ? {
         uptake:

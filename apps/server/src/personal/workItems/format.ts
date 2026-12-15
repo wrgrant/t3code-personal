@@ -12,6 +12,11 @@ const linkParts = (item: WorkItem): string[] => [
   ...(item.links.urls ?? []),
 ];
 
+const vaultPart = (item: WorkItem): string[] =>
+  item.vaultRefs.length === 0
+    ? []
+    : [`vault: ${item.vaultRefs.map((ref) => `${ref.kind} ${ref.ref}`).join(", ")}`];
+
 const deadlinePart = (item: WorkItem): string[] =>
   item.deadline === null ? [] : [`deadline ${item.deadline}`];
 
@@ -34,6 +39,7 @@ const formatItemLine = (item: WorkItem): string =>
     `${item.ref} [${item.status}] ${item.title}`,
     ...blockedPart(item),
     ...deadlinePart(item),
+    ...vaultPart(item),
     ...linkParts(item),
   ].join(" · ");
 

@@ -9,7 +9,12 @@ import * as ServerConfig from "../../config.ts";
 import * as HtmlRender from "../../htmlRender/HtmlRender.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { WorkItemDecisionToolInput } from "./schemas.ts";
-import { DEPENDENCY_KINDS, PROOF_SCOPES, WORK_ITEM_STATUSES } from "./WorkItemStore.ts";
+import {
+  DEPENDENCY_KINDS,
+  PROOF_SCOPES,
+  VAULT_REF_KINDS,
+  WORK_ITEM_STATUSES,
+} from "./WorkItemStore.ts";
 
 const Status = Schema.Literals(WORK_ITEM_STATUSES).annotate({
   description:
@@ -39,6 +44,13 @@ const Deadline = Schema.String.annotate({
 const NoCheckDate = Schema.Boolean.annotate({
   description:
     "Block on a person or event with no follow-up date, because there is honestly none to give.",
+});
+
+const VaultRefs = Schema.Array(
+  Schema.Struct({ kind: Schema.Literals(VAULT_REF_KINDS), ref: Schema.String }),
+).annotate({
+  description:
+    "The vault project, area of focus or goal this item serves, as references only: a vault path or gtd-id (p-jrcdnk). Optional; on update it replaces the list, and [] unlinks it.",
 });
 
 const PresentedDependency = Schema.Struct({
@@ -83,6 +95,9 @@ const Item = Schema.Struct({
   wakeAt: Schema.optionalKey(Schema.String),
   deadline: Schema.optionalKey(Schema.String),
   eventId: Schema.optionalKey(Schema.String),
+  vaultRefs: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ kind: Schema.String, ref: Schema.String })),
+  ),
   /** On an assignment: whether its owner has acted on it yet (delivery alone isn't). */
   uptake: Schema.optionalKey(Schema.String),
   updatedAt: Schema.String,
@@ -124,6 +139,7 @@ const ItemAddTool = thread(
       noCheckDate: Schema.optionalKey(NoCheckDate),
       deadline: Schema.optionalKey(Deadline),
       wakeAt: Schema.optionalKey(WakeAt),
+      vaultRefs: Schema.optionalKey(VaultRefs),
       eventId: Schema.optionalKey(
         Schema.String.annotate({
           description:
@@ -149,6 +165,7 @@ const ItemUpdateTool = thread(
       blockedOn: Schema.optionalKey(BlockedOn),
       noCheckDate: Schema.optionalKey(NoCheckDate),
       deadline: Schema.optionalKey(Deadline),
+      vaultRefs: Schema.optionalKey(VaultRefs),
       wakeAt: Schema.optionalKey(WakeAt),
       result: Schema.optionalKey(
         Schema.String.annotate({
@@ -177,10 +194,11 @@ const ItemListTool = thread(
   Tool.make("item_list", {
     ...shared,
     description:
-      "List this thread's open work items, or another thread's with `threadId`; `query` searches every thread's open items by title and note, and agent notes sent as routine or fyi. `includeClosed` adds done and dropped ones. `notes` lists the agent notes this thread (or `threadId`) was sent, newest first, in full.",
+      "List this thread's open work items, or another thread's with `threadId`; `query` searches every thread's open items by title and note, and agent notes sent as routine or fyi; `vaultRef` lists every thread's open items linked to a vault project, area or goal (its path or gtd-id). `includeClosed` adds done and dropped ones. `notes` lists the agent notes this thread (or `threadId`) was sent, newest first, in full.",
     parameters: Schema.Struct({
       threadId: Schema.optionalKey(Schema.String),
       query: Schema.optionalKey(Schema.String),
+      vaultRef: Schema.optionalKey(Schema.String),
       includeClosed: Schema.optionalKey(Schema.Boolean),
       notes: Schema.optionalKey(Schema.Boolean),
     }),
