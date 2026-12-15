@@ -32,6 +32,8 @@ export interface LocalVoiceError {
 export interface LocalEngineDeps {
   readonly transcribe: (pcm: Uint8Array) => Effect.Effect<string, LocalVoiceError>;
   readonly synthesize: (text: string) => Effect.Effect<Uint8Array, LocalVoiceError>;
+  /** Why nothing can be synthesized (no voice installed), checked at call start; null when fine. */
+  readonly synthesisProblem?: Effect.Effect<string | null>;
 }
 
 /** Spoken items kept for the renderer to fetch; older ones are long played or skipped. */
@@ -63,72 +65,86 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
     name: LOCAL_VOICE_NAME,
     needsApiKey: false,
     endpointsItself: true,
-    start: () =>
-      Effect.map(Clock.currentTimeMillis, (now) => {
-        const id = `local-${now}-${++started}`;
-        let onEvent: ((event: VoiceEngineEvent, eventId: string | undefined) => void) | null = null;
-        let items: Array<LocalSpeechItem> = [];
-        let nextItem = 0;
-        let utterances = 0;
-        const audio = new Map<number, Uint8Array>();
-        const say = (text: string) => {
-          const trimmed = text.trim();
-          if (trimmed === "") return;
-          const item = { id: ++nextItem, text: trimmed };
-          items = [...items, item].slice(-KEEP_ITEMS);
-          onEvent?.({ type: "output-transcript", delta: ` ${trimmed}` }, undefined);
-        };
-        const session: LocalVoiceSession = {
-          id,
-          sdpAnswer: "",
-          attach: (handler) =>
-            Effect.sync(() => {
-              onEvent = handler;
+    start: Effect.fn("LocalVoice.start")(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const id = `local-${now}-${++started}`;
+      /** Why the voice can't speak, shown on the call bar; logged once per call. */
+      let problem = deps.synthesisProblem === undefined ? null : yield* deps.synthesisProblem;
+      let logged = false;
+      const logProblem = (message: string) =>
+        Effect.suspend(() => {
+          problem = message;
+          if (logged) return Effect.void;
+          logged = true;
+          return Effect.logWarning("Local voice can't speak", { callId: id, message });
+        });
+      if (problem !== null) yield* logProblem(problem);
+      let onEvent: ((event: VoiceEngineEvent, eventId: string | undefined) => void) | null = null;
+      let items: Array<LocalSpeechItem> = [];
+      let nextItem = 0;
+      let utterances = 0;
+      const audio = new Map<number, Uint8Array>();
+      const say = (text: string) => {
+        const trimmed = text.trim();
+        if (trimmed === "") return;
+        const item = { id: ++nextItem, text: trimmed };
+        items = [...items, item].slice(-KEEP_ITEMS);
+        onEvent?.({ type: "output-transcript", delta: ` ${trimmed}` }, undefined);
+      };
+      const session: LocalVoiceSession = {
+        id,
+        sdpAnswer: "",
+        attach: (handler) =>
+          Effect.sync(() => {
+            onEvent = handler;
+          }),
+        say,
+        // The local voice says only what it is given, so it needs no steering.
+        instruct: () => undefined,
+        problem: () => problem,
+        close: () => {
+          onEvent = null;
+          sessions.delete(id);
+        },
+        hear: (pcm) =>
+          deps.transcribe(pcm).pipe(
+            Effect.map((text) => {
+              const heard = text.trim();
+              if (heard === "") return "";
+              const recent = items.slice(-ECHO_WINDOW_ITEMS).map((item) => item.text);
+              if (isEcho(heard, recent)) return null;
+              onEvent?.(
+                { type: "input-transcript", delta: ` ${heard}`, startMs: 0, endMs: 0 },
+                undefined,
+              );
+              onEvent?.(
+                { type: "delegation", id: `utt-${++utterances}`, offsetMs: 0, text: heard },
+                undefined,
+              );
+              return heard;
             }),
-          say,
-          // The local voice says only what it is given, so it needs no steering.
-          instruct: () => undefined,
-          close: () => {
-            onEvent = null;
-            sessions.delete(id);
-          },
-          hear: (pcm) =>
-            deps.transcribe(pcm).pipe(
-              Effect.map((text) => {
-                const heard = text.trim();
-                if (heard === "") return "";
-                const recent = items.slice(-ECHO_WINDOW_ITEMS).map((item) => item.text);
-                if (isEcho(heard, recent)) return null;
-                onEvent?.(
-                  { type: "input-transcript", delta: ` ${heard}`, startMs: 0, endMs: 0 },
-                  undefined,
-                );
-                onEvent?.(
-                  { type: "delegation", id: `utt-${++utterances}`, offsetMs: 0, text: heard },
-                  undefined,
-                );
-                return heard;
+          ),
+        speech: (after) => items.filter((item) => item.id > after),
+        audio: (itemId) => {
+          const item = items.find((entry) => entry.id === itemId);
+          if (item === undefined) return Effect.succeed(null);
+          const cached = audio.get(itemId);
+          if (cached !== undefined) return Effect.succeed(cached);
+          return deps.synthesize(item.text).pipe(
+            Effect.tap((mp3) =>
+              Effect.sync(() => {
+                problem = null;
+                audio.set(itemId, mp3);
+                for (const key of audio.keys()) if (key <= itemId - KEEP_ITEMS) audio.delete(key);
               }),
             ),
-          speech: (after) => items.filter((item) => item.id > after),
-          audio: (itemId) => {
-            const item = items.find((entry) => entry.id === itemId);
-            if (item === undefined) return Effect.succeed(null);
-            const cached = audio.get(itemId);
-            if (cached !== undefined) return Effect.succeed(cached);
-            return deps.synthesize(item.text).pipe(
-              Effect.tap((mp3) =>
-                Effect.sync(() => {
-                  audio.set(itemId, mp3);
-                  for (const key of audio.keys()) if (key <= itemId - KEEP_ITEMS) audio.delete(key);
-                }),
-              ),
-            );
-          },
-        };
-        sessions.set(id, session);
-        return session;
-      }),
+            Effect.tapError((error) => logProblem(error.message)),
+          );
+        },
+      };
+      sessions.set(id, session);
+      return session;
+    }),
   };
   return { engine, session: (callId: string) => sessions.get(callId) };
 }

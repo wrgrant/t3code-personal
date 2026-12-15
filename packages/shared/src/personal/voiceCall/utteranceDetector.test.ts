@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { createUtteranceDetector } from "./utteranceDetector.ts";
+import { createSpeechActivity, createUtteranceDetector } from "./utteranceDetector.ts";
 
 const chunk = (amplitude: number) =>
   Float32Array.from({ length: 1_600 }, (_, index) => amplitude * Math.sin(index / 3));
@@ -90,5 +90,64 @@ describe("utterance detector", () => {
     expect(events).toEqual([]);
     feed(0.2, 3);
     expect(events).toEqual(["start"]);
+  });
+});
+
+describe("a steady sound in the room (a TV, a fan)", () => {
+  it("doesn't hold William's utterance open until the 30 s cap", () => {
+    const { events, feed } = detector();
+    feed(0.002, 10);
+    feed(0.2, 20);
+    // The TV comes on as he finishes, louder than the quiet room the floor learned.
+    feed(0.05, 120);
+    expect(events).toEqual(["start", "utterance"]);
+    // And the TV alone doesn't start another one.
+    feed(0.05, 100);
+    expect(events).toEqual(["start", "utterance"]);
+    // He is still heard over it.
+    feed(0.4, 10);
+    expect(events).toEqual(["start", "utterance", "start"]);
+  });
+
+  it("keeps a long, continuous sentence with breaths as one utterance", () => {
+    const { events, feed } = detector();
+    feed(0.002, 10);
+    for (let phrase = 0; phrase < 15; phrase++) {
+      feed(0.2, 9);
+      feed(0.002, 1);
+    }
+    expect(events).toEqual(["start"]);
+  });
+});
+
+describe("speech activity (Codex and OpenAI calls)", () => {
+  it("says he stopped when a steady sound outlasts his speech", () => {
+    const changes: Array<boolean> = [];
+    const activity = createSpeechActivity({ onChange: (speaking) => changes.push(speaking) });
+    for (let index = 0; index < 10; index++) activity.push(chunk(0.002));
+    for (let index = 0; index < 10; index++) activity.push(chunk(0.2));
+    for (let index = 0; index < 120; index++) activity.push(chunk(0.05));
+    expect(changes.at(-1)).toBe(false);
+  });
+
+  it("says when William starts, repeats while he talks, and says when he stops", () => {
+    const changes: Array<boolean> = [];
+    const activity = createSpeechActivity({ onChange: (speaking) => changes.push(speaking) });
+    const feed = (amplitude: number, count: number) => {
+      for (let index = 0; index < count; index++) activity.push(chunk(amplitude));
+    };
+    feed(0.002, 10);
+    expect(changes).toEqual([]);
+    // 2.5 s of talk with a 0.2 s breath in it: one turn, "speaking" repeated each second.
+    feed(0.2, 12);
+    feed(0.002, 2);
+    feed(0.2, 11);
+    expect(changes).toEqual([true, true, true]);
+    feed(0.002, 3);
+    expect(changes).toEqual([true, true, true, false]);
+    // A cough-length blip doesn't count as speech.
+    feed(0.2, 1);
+    feed(0.002, 5);
+    expect(changes).toHaveLength(4);
   });
 });

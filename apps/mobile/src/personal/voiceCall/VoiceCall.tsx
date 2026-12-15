@@ -19,6 +19,7 @@ import {
   continueOnLocal,
   dismissCall,
   hangUp,
+  reconnect,
   type PhoneCallState,
   setVoiceCallEngine,
   setVoiceCallPause,
@@ -280,6 +281,53 @@ export function VoiceCallBar(props: {
     );
   }
 
+  if (state.phase === "live" && state.link !== "up") {
+    // The voice connection dropped under a live call; the server holds his words meanwhile.
+    const dropped = state.link === "dropped";
+    return (
+      <View
+        className="mb-2 items-center gap-2 self-center rounded-2xl bg-subtle-strong px-4 py-2"
+        testID="voice-call-bar-dropped"
+      >
+        <Text
+          accessibilityRole={dropped ? "alert" : undefined}
+          className="text-center text-sm text-foreground"
+        >
+          {dropped ? gt`Voice connection dropped` : gt`Reconnecting voice…`}
+        </Text>
+        <View className="flex-row items-center gap-4">
+          {dropped ? (
+            <>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={gt`Reconnect the voice`}
+                onPress={() => void reconnect()}
+                testID="voice-call-reconnect"
+              >
+                <Text className="text-sm font-semibold text-primary">{gt`Reconnect`}</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={gt`Switch to the Mac's voice`}
+                onPress={() => void continueOnLocal()}
+                testID="voice-call-switch-local"
+              >
+                <Text className="text-sm font-semibold text-primary">{gt`Switch to local voice`}</Text>
+              </Pressable>
+            </>
+          ) : null}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt`Hang up`}
+            onPress={() => void hangUp()}
+          >
+            <Text className="text-sm font-semibold text-danger">{gt`Hang up`}</Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
+
   if (state.phase === "ended") {
     const message =
       state.error === null
@@ -319,7 +367,7 @@ export function VoiceCallBar(props: {
   const status = callStatus(state, now);
   const elapsed = state.startedAt === null ? 0 : now - state.startedAt;
   const route = routeLabel(state);
-  return (
+  const bar = (
     <View
       className="mb-2 flex-row items-center gap-1 self-center rounded-full bg-subtle-strong py-1 pl-4 pr-1"
       testID={`voice-call-bar-${status}`}
@@ -443,6 +491,16 @@ export function VoiceCallBar(props: {
           </ScrollView>
         </View>
       </Modal>
+    </View>
+  );
+  if (state.voiceProblem === null) return bar;
+  // The voice can't speak on this call (no local voice installed on the Mac): say so up front.
+  return (
+    <View className="items-center gap-1 self-center" testID="voice-call-voice-problem">
+      <Text accessibilityRole="alert" className="px-4 text-center text-sm text-danger">
+        {state.voiceProblem}
+      </Text>
+      {bar}
     </View>
   );
 }

@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Logger from "effect/Logger";
 
 import type { VoiceEngineEvent } from "./engine.ts";
 import { isEcho, makeLocalEngine } from "./localEngine.ts";
@@ -46,6 +47,51 @@ describe("local engine", () => {
 
       session.close();
       assert.isUndefined(local.session(session.id));
+    }),
+  );
+
+  it.effect(
+    "says at call start when it has no voice to speak with, and logs a failure once",
+    () => {
+      const logs: Array<string> = [];
+      const install = "Install Kokoro under Settings › Voice › Read aloud.";
+      return Effect.gen(function* () {
+        const local = makeLocalEngine({
+          transcribe: () => Effect.succeed(""),
+          synthesize: () => Effect.fail({ message: install }),
+          synthesisProblem: Effect.succeed(install),
+        });
+        const session = yield* local.engine.start({ apiKey: null, sdpOffer: "", instructions: "" });
+        // Before William says a word, the call can warn him.
+        assert.strictEqual(session.problem?.(), install);
+        session.say("Sent to the agent.", null);
+        session.say("The tests pass.", null);
+        const first = yield* local.session(session.id)!.audio(1).pipe(Effect.flip);
+        assert.strictEqual(first.message, install);
+        yield* local.session(session.id)!.audio(2).pipe(Effect.flip);
+        const failures = logs.filter((line) => line.includes("Local voice can't speak"));
+        assert.strictEqual(failures.length, 1, "one line per call, not one per reply");
+        assert.include(failures[0], session.id);
+        assert.include(failures[0], "Install Kokoro");
+      }).pipe(
+        Effect.provide(
+          Logger.layer([Logger.make((entry) => logs.push(Logger.formatLogFmt.log(entry)))], {
+            mergeWithExisting: false,
+          }),
+        ),
+      );
+    },
+  );
+
+  it.effect("clears the warning once synthesis works", () =>
+    Effect.gen(function* () {
+      const local = makeLocalEngine({
+        transcribe: () => Effect.succeed(""),
+        synthesize: (text) => Effect.succeed(encoder.encode(text)),
+        synthesisProblem: Effect.succeed(null),
+      });
+      const session = yield* local.engine.start({ apiKey: null, sdpOffer: "", instructions: "" });
+      assert.isNull(session.problem?.() ?? null);
     }),
   );
 });

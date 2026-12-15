@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Logger from "effect/Logger";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -16,15 +17,18 @@ import type { VoiceEngine, VoiceEngineEvent } from "./engine.ts";
 import { initialRelayState, type RelayState } from "./relay.ts";
 
 /** A voice engine that records what the broker tells it and lets the test speak for OpenAI. */
-function fakeEngine() {
+function fakeEngine(finalTranscripts = false) {
   const said: Array<{ text: string; delegationId: string | null }> = [];
   const instructions: string[] = [];
   const starts: Array<{ apiKey: string; sdpOffer: string }> = [];
   let closed = 0;
-  let emit: (event: VoiceEngineEvent, eventId?: string) => void = () => undefined;
+  /** Each session's control channel, in start order; `emit` speaks on the newest. */
+  const channels: Array<(event: VoiceEngineEvent, eventId?: string) => void> = [];
   const engine: VoiceEngine = {
     name: "fake-live",
     needsApiKey: true,
+    // Codex's way: every finished utterance is sent, so unsent words are a request in progress.
+    finalTranscripts,
     start: ({ apiKey, sdpOffer }) =>
       Effect.sync(() => {
         starts.push({ apiKey: apiKey ?? "", sdpOffer });
@@ -33,7 +37,7 @@ function fakeEngine() {
           sdpAnswer: "v=0 answer",
           attach: (onEvent) =>
             Effect.sync(() => {
-              emit = (event, eventId) => onEvent(event, eventId);
+              channels.push((event, eventId) => onEvent(event, eventId));
             }),
           say: (text, delegationId) => said.push({ text, delegationId }),
           instruct: (text) => instructions.push(text),
@@ -49,16 +53,20 @@ function fakeEngine() {
     instructions,
     starts,
     closed: () => closed,
-    emit: (event: VoiceEngineEvent, eventId?: string) => emit(event, eventId),
+    emit: (event: VoiceEngineEvent, eventId?: string) => channels.at(-1)?.(event, eventId),
+    /** Speaks on one session's channel, the first being 0. */
+    emitOn: (session: number, event: VoiceEngineEvent) => channels[session]?.(event),
   };
 }
 
 const threadEvent = (type: string, payload: Record<string, unknown>, threadId = "thread-1") =>
   ({ type, threadId, payload }) as unknown as OrchestrationV2DomainEvent;
 
-const setup = (options: { relay?: RelayState | null; apiKey?: string | null } = {}) =>
+const setup = (
+  options: { relay?: RelayState | null; apiKey?: string | null; finalTranscripts?: boolean } = {},
+) =>
   Effect.gen(function* () {
-    const fake = fakeEngine();
+    const fake = fakeEngine(options.finalTranscripts === true);
     const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
     const dispatched: VoiceDispatch[] = [];
     const records: CallSnapshot[] = [];
@@ -323,6 +331,111 @@ describe("voice call broker", () => {
       assert.isFalse(yield* broker.hangup("live_missing"));
       // A new call can start once the last one ended.
       assert.strictEqual((yield* broker.start("thread-1", "offer", "openai")).callId, "live_2");
+    }),
+  );
+
+  it.effect(
+    "a dropped connection keeps the call, logs why, and reconnects it with his words held",
+    () => {
+      const logs: Array<Logger.Options<unknown>> = [];
+      return Effect.gen(function* () {
+        const { broker, fake, dispatched, settle, records } = yield* setup({
+          finalTranscripts: true,
+        });
+        yield* broker.start("thread-1", "offer", "openai");
+        fake.emit({ type: "input-transcript", delta: "so are you", startMs: 0, endMs: 900 });
+        fake.emit({ type: "error", message: "Connection reset without closing handshake" });
+        fake.emit({ type: "closed", reason: "transport_closed" });
+        yield* settle;
+        yield* TestClock.adjust(DEFAULT_END_OF_TURN_MS * 4);
+        yield* settle;
+        const dropped = yield* broker.get("live_1");
+        assert.isTrue(dropped?.live);
+        assert.strictEqual(dropped?.dropped, "transport_closed");
+        assert.strictEqual(dropped?.lastError, "Connection reset without closing handshake");
+        assert.strictEqual(dropped?.heldWords, "so are you");
+        assert.strictEqual(dispatched.length, 0, "the half sentence isn't sent");
+        assert.strictEqual(fake.closed(), 1, "the dead session is closed");
+        const warning = logs
+          .map((entry) => Logger.formatLogFmt.log(entry))
+          .find((line) => line.includes("Voice connection dropped"));
+        assert.match(warning ?? "", /live_1/);
+        assert.match(warning ?? "", /transport_closed/);
+        assert.match(warning ?? "", /Connection reset without closing handshake/);
+
+        // The client's new offer reconnects the same call.
+        assert.strictEqual(yield* broker.reconnect("live_1", "offer-2"), "v=0 answer");
+        yield* settle;
+        assert.deepStrictEqual(
+          fake.starts.map((start) => start.sdpOffer),
+          ["offer", "offer-2"],
+        );
+        const back = yield* broker.get("live_1");
+        assert.strictEqual(back?.dropped, null);
+        assert.strictEqual(back?.lastError, null);
+        // The old session's late close isn't this call's.
+        fake.emitOn(0, { type: "closed", reason: "socket" });
+        fake.emit({ type: "input-transcript", delta: " going to copy it", startMs: 0, endMs: 1 });
+        fake.emit({ type: "delegation", id: "del_2", offsetMs: 1 });
+        yield* settle;
+        yield* TestClock.adjust(DEFAULT_END_OF_TURN_MS + 300);
+        yield* settle;
+        assert.strictEqual((yield* broker.get("live_1"))?.dropped, null);
+        assert.strictEqual(
+          (dispatched[0] as { text?: string }).text,
+          "so are you going to copy it",
+        );
+        yield* broker.hangup("live_1");
+        assert.strictEqual(records[0]?.endReason, "hung-up");
+      }).pipe(
+        Effect.provide(
+          Logger.layer([Logger.make((entry) => logs.push(entry))], { mergeWithExisting: false }),
+        ),
+      );
+    },
+  );
+
+  it.effect("a call continuing a dropped one starts with the words it held", () =>
+    Effect.gen(function* () {
+      const { broker, fake, dispatched, settle } = yield* setup({ finalTranscripts: true });
+      yield* broker.start("thread-1", "offer", "openai");
+      fake.emit({ type: "input-transcript", delta: "so are you", startMs: 0, endMs: 900 });
+      fake.emit({ type: "closed", reason: "transport_closed" });
+      yield* settle;
+      yield* broker.hangup("live_1");
+      // Not reconnectable once ended.
+      const refused = yield* broker.reconnect("live_1", "offer-2").pipe(Effect.flip);
+      assert.strictEqual(refused.reason, "no-call");
+      yield* broker.start("thread-1", "offer-3", "openai", undefined, "codex", "live_1");
+      fake.emit({ type: "input-transcript", delta: "done yet", startMs: 0, endMs: 900 });
+      fake.emit({ type: "delegation", id: "del_1", offsetMs: 900 });
+      yield* settle;
+      yield* TestClock.adjust(DEFAULT_END_OF_TURN_MS + 300);
+      yield* settle;
+      assert.strictEqual((dispatched[0] as { text?: string }).text, "so are you done yet");
+    }),
+  );
+
+  it.effect("holds William's turn while the client's mic hears him", () =>
+    Effect.gen(function* () {
+      const { broker, fake, dispatched, settle } = yield* setup();
+      yield* broker.start("thread-1", "offer", "openai");
+      assert.isTrue(yield* broker.micActivity("live_1", true));
+      fake.emit({ type: "input-transcript", delta: "I want you to", startMs: 0, endMs: 900 });
+      fake.emit({ type: "delegation", id: "del_1", offsetMs: 900 });
+      yield* settle;
+      for (let second = 0; second < 4; second++) {
+        yield* TestClock.adjust(1_000);
+        yield* broker.micActivity("live_1", true);
+        yield* settle;
+      }
+      assert.strictEqual(dispatched.length, 0);
+      yield* broker.micActivity("live_1", false);
+      yield* settle;
+      yield* TestClock.adjust(DEFAULT_END_OF_TURN_MS + 300);
+      yield* settle;
+      assert.strictEqual(dispatched.length, 1);
+      assert.isFalse(yield* broker.micActivity("no-such-call", true));
     }),
   );
 });

@@ -227,7 +227,7 @@ export function startCall(threadRef: ScopedThreadRef, title: string): Promise<vo
   return controller.startCall(threadRef);
 }
 
-export const { hangUp, dismissCall, continueOnLocal } = controller;
+export const { hangUp, dismissCall, continueOnLocal, reconnect } = controller;
 
 /** Mute from the app; CallKit is told so the car and lock screen agree. */
 export function toggleMute() {

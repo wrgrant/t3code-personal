@@ -44,6 +44,13 @@ const STALE_SPEECH_MS = 20_000;
 export const UNFINISHED_SPEECH_MS = 2_000;
 /** While the agent works with nothing said, the call says it's still working this often. */
 export const PROGRESS_EVERY_MS = 90_000;
+/**
+ * The client's mic says when William is speaking (`onMicActivity`); it repeats "speaking" about
+ * every second while he talks. A report not repeated within this long has lapsed (a lost client).
+ */
+export const MIC_SPEAKING_TTL_MS = 2_500;
+/** A dropped voice connection nobody reconnects or switches ends the call after this long. */
+export const DROPPED_HANGUP_MS = 3 * 60_000;
 
 export type TranscriptSpeaker = "you" | "voice" | "call";
 
@@ -57,7 +64,9 @@ export type CallOutput =
   | { readonly type: "act"; readonly action: VoiceAction; readonly delegationId: string }
   | { readonly type: "say"; readonly text: string; readonly delegationId: string | null }
   | { readonly type: "instruct"; readonly text: string }
-  | { readonly type: "hangup"; readonly reason: "idle" | "max-duration" | "engine-closed" };
+  | { readonly type: "hangup"; readonly reason: "idle" | "max-duration" | "engine-closed" }
+  /** The voice connection closed under the call; the call waits for a reconnect or a switch. */
+  | { readonly type: "dropped"; readonly reason: string };
 
 interface Fragment {
   readonly text: string;
@@ -89,6 +98,14 @@ export interface CallState {
   readonly lastHeardAt: number;
   /** The words last sent from `unsent`, so a final transcript arriving late isn't sent twice. */
   readonly lastUnsentSent: string;
+  /** The mic hears William until this time; 0 when it never reported or reported quiet. */
+  readonly micSpeakingUntil: number;
+  /** When the mic last reported him quiet; silence counts from here or the last words heard. */
+  readonly micQuietAt: number;
+  /** The voice connection dropped under the call: why and when; null while it is up. */
+  readonly dropped: { readonly reason: string; readonly at: number } | null;
+  /** His words a dropped connection left unsent; they open his next turn. */
+  readonly carry: string;
   /** End-of-turn wait; 0 when the engine already waited (local finds pauses itself). */
   readonly endOfTurnMs: number;
   /** Finished words waiting out the end-of-turn window; later words join them. */
@@ -113,6 +130,8 @@ export interface CallState {
 export interface CallOptions {
   readonly endOfTurnMs?: number;
   readonly maxCallMs?: number | null;
+  /** Words a cut-off call held, when this call continues it. */
+  readonly carry?: string;
 }
 
 export function initialCallState(
@@ -125,6 +144,10 @@ export function initialCallState(
     endOfTurnMs: options.endOfTurnMs ?? 0,
     maxCallMs: options.maxCallMs === undefined ? MAX_CALL_MS : options.maxCallMs,
     settling: null,
+    micSpeakingUntil: 0,
+    micQuietAt: 0,
+    dropped: null,
+    carry: options.carry?.trim() ?? "",
     ownRunIds: new Set(),
     liveOwnRunIds: new Set(),
     exchange: null,
@@ -199,22 +222,77 @@ function finishDelegation(state: CallState, now: number): CallStep {
   return heardUtterance(next, waiting.id, words, now);
 }
 
+/** Whether the client's mic hears William right now. */
+const micHears = (state: CallState, now: number) => now < state.micSpeakingUntil;
+
+/**
+ * How long William has been quiet. Transcript words arrive per segment and late, so their timing
+ * alone can't tell a pause from a long phrase still being transcribed: while the mic hears him he
+ * isn't quiet at all, and after it, silence counts from the later of his last sound and the last
+ * words heard. With no mic signal (the phone, an older client) it is the transcript's timing.
+ */
+function quietFor(state: CallState, now: number): number {
+  if (micHears(state, now)) return 0;
+  return now - Math.max(state.lastHeardAt, state.micQuietAt);
+}
+
 /** Whether William is mid-turn: words heard that haven't gone to the thread yet. */
 export function isSpeaking(state: CallState, now: number): boolean {
   return (
     state.settling !== null ||
     state.waiting !== null ||
+    micHears(state, now) ||
     // Codex and local finalize every utterance; GPT-Live leaves small talk unsent for good.
     (state.finalTranscripts && state.unsent.trim() !== "") ||
     (state.lastHeardAt > state.startedAt && now - state.lastHeardAt < state.endOfTurnMs)
   );
 }
 
+/** The client's mic: William started or kept speaking (repeated while he talks), or went quiet. */
+export function onMicActivity(state: CallState, speaking: boolean, now: number): CallStep {
+  if (state.ended) return { state, outputs: [] };
+  if (speaking)
+    return {
+      state: { ...state, micSpeakingUntil: now + MIC_SPEAKING_TTL_MS, lastActivityAt: now },
+      outputs: [],
+    };
+  return { state: { ...state, micSpeakingUntil: 0, micQuietAt: now }, outputs: [] };
+}
+
+/** Words a dropped connection left: the unsent ones and any waiting out the end-of-turn window. */
+export function heldWords(state: CallState): string {
+  const settling = state.settling?.text ?? "";
+  // A final transcript already covers the deltas it finished; the rest are still unsent. GPT-Live
+  // never finalizes small talk, so its unsent words aren't a request.
+  const unsent = state.finalTranscripts ? state.unsent : "";
+  return [state.carry, settling, unsent]
+    .map((part) => part.replace(/\s+/g, " ").trim())
+    .filter((part) => part !== "")
+    .join(" ");
+}
+
+/** The voice connection is back (a new session on the same call): say what waited for it. */
+export function onReconnected(state: CallState, now: number): CallStep {
+  if (state.ended || state.dropped === null) return { state, outputs: [] };
+  return {
+    state: line(
+      { ...state, dropped: null, deferred: [], lastActivityAt: now, lastSpokenAt: now },
+      now,
+      "call",
+      "Voice reconnected",
+    ),
+    outputs: state.deferred,
+  };
+}
+
 /**
  * A finished utterance. With an end-of-turn window it waits for more words (they join it);
  * otherwise it goes to the thread now.
  */
-function heardUtterance(state: CallState, id: string, text: string, now: number): CallStep {
+function heardUtterance(state: CallState, id: string, rawText: string, now: number): CallStep {
+  // Words a dropped connection held open his next turn.
+  const text = state.carry === "" ? rawText : `${state.carry} ${rawText}`;
+  if (state.carry !== "") state = { ...state, carry: "" };
   if (state.endOfTurnMs <= 0) return actOn(state, id, text, now);
   const joined = state.settling === null ? text : `${state.settling.text} ${text}`;
   return {
@@ -344,11 +422,24 @@ export function onEngineEvent(
     }
     case "usage":
       return { state: { ...state, billedSeconds: event.seconds }, outputs: [] };
-    case "closed":
-      return {
-        state: line({ ...state, ended: true }, now, "call", `Call ended (${event.reason})`),
-        outputs: [{ type: "hangup", reason: "engine-closed" }],
+    case "closed": {
+      // Not William's hang-up: the call stays, and his unsent words wait for the reconnect.
+      if (state.dropped !== null) return { state, outputs: [] };
+      const next: CallState = {
+        ...state,
+        dropped: { reason: event.reason, at: now },
+        carry: heldWords(state),
+        unsent: "",
+        settling: null,
+        waiting: null,
+        fragments: [],
+        micSpeakingUntil: 0,
       };
+      return {
+        state: line(next, now, "call", `Voice connection dropped (${event.reason})`),
+        outputs: [{ type: "dropped", reason: event.reason }],
+      };
+    }
     case "error":
       return { state: line(state, now, "call", `Voice error: ${event.message}`), outputs: [] };
   }
@@ -430,8 +521,8 @@ export function onThreadEvent(
         "The agent is waiting on the request you just read out. Delegate the user's next answer " +
         "to it to the client. An approval needs a clear yes or no.",
     });
-  // Nothing is spoken over William: his answer waits until he stops talking.
-  if (isSpeaking(next, now))
+  // Nothing is spoken over William, or into a dropped link: it waits until he can hear it.
+  if (isSpeaking(next, now) || next.dropped !== null)
     return { state: { ...next, deferred: [...next.deferred, ...outputs] }, outputs: [] };
   return { state: next, outputs };
 }
@@ -440,6 +531,13 @@ export function onThreadEvent(
  * held answers once he stops, offers other agents' updates, says progress, guards cost. */
 export function onTick(state: CallState, now: number): CallStep {
   if (state.ended) return { state, outputs: [] };
+  if (state.dropped !== null) {
+    if (now - state.dropped.at < DROPPED_HANGUP_MS) return { state, outputs: [] };
+    return {
+      state: line({ ...state, ended: true }, now, "call", "Call ended: voice never reconnected"),
+      outputs: [{ type: "hangup", reason: "engine-closed" }],
+    };
+  }
   if (state.maxCallMs !== null) {
     if (now - state.startedAt >= state.maxCallMs)
       return {
@@ -463,7 +561,7 @@ export function onTick(state: CallState, now: number): CallStep {
   if (
     state.finalTranscripts &&
     state.unsent.trim() !== "" &&
-    now - state.lastHeardAt >= UNFINISHED_SPEECH_MS
+    quietFor(state, now) >= UNFINISHED_SPEECH_MS
   ) {
     const text = state.unsent.replace(/\s+/g, " ").trim();
     const step = onEngineEvent(
@@ -478,7 +576,7 @@ export function onTick(state: CallState, now: number): CallStep {
   if (
     state.settling !== null &&
     !(state.finalTranscripts && state.unsent.trim() !== "") &&
-    now - state.lastHeardAt >= state.endOfTurnMs
+    quietFor(state, now) >= state.endOfTurnMs
   ) {
     const { id, text } = state.settling;
     return actOn({ ...state, settling: null, lastActivityAt: now }, id, text, now);

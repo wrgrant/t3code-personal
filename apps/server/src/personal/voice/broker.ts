@@ -18,15 +18,23 @@ import {
   type CallOutput,
   type CallState,
   DEFAULT_END_OF_TURN_MS,
+  heldWords,
   initialCallState,
   MAX_CALL_MS,
   onEngineEvent,
+  onMicActivity,
+  onReconnected,
   onThreadEvent,
   onTick,
   type TranscriptLine,
   VOICE_COMMAND_PREFIX,
 } from "./callSession.ts";
-import { RELAY_INSTRUCTIONS, type VoiceEngine, type VoiceEngineEvent } from "./engine.ts";
+import {
+  RELAY_INSTRUCTIONS,
+  type VoiceEngine,
+  type VoiceEngineEvent,
+  type VoiceEngineSession,
+} from "./engine.ts";
 import type { RelayState, VoiceAction } from "./relay.ts";
 
 /**
@@ -42,6 +50,7 @@ export type VoiceCallError =
   | { readonly reason: "no-key" }
   | { readonly reason: "busy" }
   | { readonly reason: "no-engine" }
+  | { readonly reason: "no-call" }
   | { readonly reason: "engine"; readonly message: string };
 
 /** The voice layers a call can use, in the order Settings offers them. */
@@ -75,6 +84,14 @@ export interface CallSnapshot {
   readonly held: number;
   /** The pause before sending William chose for this call. */
   readonly endOfTurnMs: number;
+  /** Why the voice connection dropped, while the call waits for a reconnect; null while it is up. */
+  readonly dropped: string | null;
+  /** The engine's last error, so a drop explains itself. */
+  readonly lastError: string | null;
+  /** His words a dropped connection left unsent; a continuing call starts with them. */
+  readonly heldWords: string;
+  /** Why the voice can't speak on this call (no local voice installed); null when it can. */
+  readonly voiceProblem: string | null;
   readonly transcript: ReadonlyArray<TranscriptLine>;
 }
 
@@ -97,7 +114,15 @@ export interface BrokerDeps {
 }
 
 type Input =
-  | { readonly type: "engine"; readonly event: VoiceEngineEvent; readonly eventId?: string }
+  | {
+      readonly type: "engine";
+      readonly event: VoiceEngineEvent;
+      readonly eventId?: string;
+      /** Which session sent it; a replaced session's late events are dropped. */
+      readonly generation: number;
+    }
+  | { readonly type: "mic"; readonly speaking: boolean }
+  | { readonly type: "reconnected" }
   | { readonly type: "thread"; readonly event: OrchestrationV2DomainEvent }
   | { readonly type: "tick" }
   | { readonly type: "pause"; readonly ms: number }
@@ -168,7 +193,13 @@ interface LiveCall {
   readonly callId: string;
   readonly threadId: string;
   readonly engine: string;
+  readonly engineName: VoiceEngineName;
   readonly inputs: Queue.Queue<Input>;
+  /** The voice session; a reconnect replaces it on the same call. */
+  session: VoiceEngineSession;
+  generation: number;
+  reconnecting: boolean;
+  lastError: string | null;
   state: CallState;
   /** The pause William chose; the server waits it out only when the engine doesn't. */
   pauseMs: number;
@@ -192,8 +223,23 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     pending: call.state.relay.pending?.kind ?? null,
     held: call.state.held.length,
     endOfTurnMs: call.pauseMs,
+    dropped: call.state.dropped?.reason ?? null,
+    lastError: call.lastError,
+    heldWords: heldWords(call.state),
+    voiceProblem: call.session.problem?.() ?? null,
     transcript: call.state.transcript,
   });
+
+  /** Attaches a session's control channel to the call, tagging its events with a generation. */
+  const attach = (call: LiveCall, session: VoiceEngineSession, generation: number) =>
+    session.attach((event, eventId) => {
+      Queue.offerUnsafe(call.inputs, {
+        type: "engine",
+        event,
+        generation,
+        ...(eventId === undefined ? {} : { eventId }),
+      });
+    });
 
   const start = Effect.fnUntraced(function* (
     threadId: string,
@@ -202,6 +248,8 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     endOfTurnMs: number = DEFAULT_END_OF_TURN_MS,
     /** The engine whose call was cut off, when this call continues it on another engine. */
     continuesFrom?: VoiceEngineName,
+    /** The cut-off call's id: the words it held open this call's first turn. */
+    continuesCallId?: string,
   ) {
     // One call at a time keeps the cost and the audio obvious.
     for (const call of calls.values())
@@ -220,11 +268,18 @@ export function makeVoiceBroker(deps: BrokerDeps) {
       );
     const callId = session.id;
     const inputs = yield* Queue.unbounded<Input>();
+    const previous = continuesCallId === undefined ? undefined : calls.get(continuesCallId);
+    const carry = previous === undefined ? "" : heldWords(previous.state);
     const call: LiveCall = {
       callId,
       threadId,
       engine: engine.name,
+      engineName,
       inputs,
+      session,
+      generation: 0,
+      reconnecting: false,
+      lastError: null,
       state: initialCallState(
         yield* Clock.currentTimeMillis,
         relay,
@@ -234,6 +289,7 @@ export function makeVoiceBroker(deps: BrokerDeps) {
           endOfTurnMs: engine.endpointsItself === true ? 0 : endOfTurnMs,
           // Only a billed engine has a ceiling; the idle guard ends a forgotten call.
           maxCallMs: engine.needsApiKey ? MAX_CALL_MS : null,
+          carry,
         },
       ),
       pauseMs: endOfTurnMs,
@@ -247,10 +303,21 @@ export function makeVoiceBroker(deps: BrokerDeps) {
       switch (output.type) {
         case "say":
           yield* Effect.logInfo("Voice call says", { callId, text: output.text });
-          session.say(output.text, output.delegationId);
+          call.session.say(output.text, output.delegationId);
           return;
         case "instruct":
-          session.instruct(output.text);
+          call.session.instruct(output.text);
+          return;
+        case "dropped":
+          // The next drop explains itself: the engine's reason and its last error, by call.
+          yield* Effect.logWarning("Voice connection dropped; waiting for a reconnect", {
+            callId,
+            engine: engine.name,
+            reason: output.reason,
+            lastError: call.lastError,
+            heldWords: heldWords(call.state),
+          });
+          call.session.close();
           return;
         case "act": {
           const action = output.action;
@@ -261,11 +328,11 @@ export function makeVoiceBroker(deps: BrokerDeps) {
               commandFor(callId, threadId, output.delegationId, action),
             );
             if (!sent) {
-              session.say("That didn't reach the agent.", output.delegationId);
+              call.session.say("That didn't reach the agent.", output.delegationId);
               return;
             }
           }
-          session.say(confirmation(action), output.delegationId);
+          call.session.say(confirmation(action), output.delegationId);
           return;
         }
         case "hangup":
@@ -290,12 +357,27 @@ export function makeVoiceBroker(deps: BrokerDeps) {
             call.state = { ...call.state, endOfTurnMs: input.ms };
           continue;
         }
+        if (input.type === "engine") {
+          // A replaced session's late events (its own close among them) aren't this call's.
+          if (input.generation !== call.generation) continue;
+          if (input.event.type === "error") {
+            call.lastError = input.event.message;
+            yield* Effect.logWarning("Voice engine error", {
+              callId,
+              message: input.event.message,
+            });
+          }
+        }
         const step =
           input.type === "engine"
             ? onEngineEvent(call.state, input.event, input.eventId, now)
             : input.type === "thread"
               ? onThreadEvent(call.state, input.event, now)
-              : onTick(call.state, now);
+              : input.type === "mic"
+                ? onMicActivity(call.state, input.speaking, now)
+                : input.type === "reconnected"
+                  ? onReconnected(call.state, now)
+                  : onTick(call.state, now);
         call.state = step.state;
         for (const output of step.outputs) yield* perform(output);
       }
@@ -313,25 +395,19 @@ export function makeVoiceBroker(deps: BrokerDeps) {
       const feeders = yield* Effect.forkChild(Effect.all([feedThread, ticks], { concurrency: 2 }));
       yield* loop;
       yield* Fiber.interrupt(feeders);
-      session.close();
+      call.session.close();
       const ended = snapshot(call, yield* Clock.currentTimeMillis);
       yield* Effect.logInfo("Voice call ended", {
         callId,
         reason: call.endReason,
         seconds: Math.round(ended.elapsedMs / 1000),
+        dropped: ended.dropped,
+        lastError: call.lastError,
       });
       yield* deps.saveRecord(ended);
     }).pipe(Effect.forkDetach);
 
-    const attached = yield* session
-      .attach((event, eventId) => {
-        Queue.offerUnsafe(inputs, {
-          type: "engine",
-          event,
-          ...(eventId === undefined ? {} : { eventId }),
-        });
-      })
-      .pipe(Effect.result);
+    const attached = yield* attach(call, session, call.generation).pipe(Effect.result);
     if (attached._tag === "Failure") {
       // The renderer would still have audio, but nothing it says could reach the thread.
       yield* Effect.logWarning("Voice call could not attach; hanging up", { callId });
@@ -356,6 +432,60 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     return true;
   });
 
+  /**
+   * Gives a live call a new voice session from a fresh offer: after the connection dropped, or
+   * when the client's link failed. The call, its transcript and William's held words carry on.
+   */
+  const reconnect = Effect.fnUntraced(function* (callId: string, sdpOffer: string) {
+    const call = calls.get(callId);
+    if (call === undefined || call.endReason !== null)
+      return yield* Effect.fail<VoiceCallError>({ reason: "no-call" });
+    if (call.reconnecting) return yield* Effect.fail<VoiceCallError>({ reason: "busy" });
+    const engine = deps.engines[call.engineName];
+    if (engine === undefined) return yield* Effect.fail<VoiceCallError>({ reason: "no-engine" });
+    call.reconnecting = true;
+    const result = yield* Effect.gen(function* () {
+      const apiKey = engine.needsApiKey ? yield* deps.apiKey : null;
+      if (engine.needsApiKey && apiKey === null)
+        return yield* Effect.fail<VoiceCallError>({ reason: "no-key" });
+      const session = yield* engine
+        .start({ apiKey, sdpOffer, instructions: RELAY_INSTRUCTIONS })
+        .pipe(
+          Effect.mapError((error): VoiceCallError => ({
+            reason: "engine",
+            message: error.message,
+          })),
+        );
+      const old = call.session;
+      const generation = call.generation + 1;
+      yield* attach(call, session, generation).pipe(
+        Effect.mapError((): VoiceCallError => ({ reason: "engine", message: "attach failed" })),
+        Effect.tapError(() => Effect.sync(() => session.close())),
+      );
+      call.session = session;
+      call.generation = generation;
+      call.lastError = null;
+      old.close();
+      yield* Queue.offer(call.inputs, { type: "reconnected" });
+      yield* Effect.logInfo("Voice call reconnected", { callId, session: session.id });
+      return session.sdpAnswer;
+    }).pipe(
+      Effect.tapError((error) =>
+        Effect.logWarning("Voice call reconnect failed", { callId, error }),
+      ),
+      Effect.ensuring(Effect.sync(() => (call.reconnecting = false))),
+    );
+    return result;
+  });
+
+  /** The client's mic: William speaking (repeated while he talks) or quiet. */
+  const micActivity = Effect.fnUntraced(function* (callId: string, speaking: boolean) {
+    const call = calls.get(callId);
+    if (call === undefined || call.endReason !== null) return false;
+    yield* Queue.offer(call.inputs, { type: "mic", speaking });
+    return true;
+  });
+
   /** Changes a live call's pause before sending; false when there's no such live call. */
   const setPause = Effect.fnUntraced(function* (callId: string, ms: number) {
     const call = calls.get(callId);
@@ -371,7 +501,7 @@ export function makeVoiceBroker(deps: BrokerDeps) {
 
   const hangupAll = Effect.forEach([...calls.keys()], hangup, { discard: true });
 
-  return { start, hangup, setPause, get, hangupAll };
+  return { start, hangup, reconnect, micActivity, setPause, get, hangupAll };
 }
 
 export type VoiceBroker = ReturnType<typeof makeVoiceBroker>;

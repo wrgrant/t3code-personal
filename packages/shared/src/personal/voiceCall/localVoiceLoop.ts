@@ -23,6 +23,11 @@ export interface LocalVoiceLoop {
 }
 
 const POLL_MS = 400;
+/**
+ * The voice's replies are a sentence or two. A playback still "playing" after this long is stuck
+ * (an audio element that never reports its end), and stops raising the echo bar over his voice.
+ */
+export const PLAYBACK_GUARD_MS = 30_000;
 
 export function createLocalVoiceLoop(input: {
   readonly routes: LocalVoiceRoutes;
@@ -86,7 +91,15 @@ export function createLocalVoiceLoop(input: {
     }
     detector.setPlaying(true);
     input.onSpeaking();
+    const guard = timers.setTimeout(() => {
+      if (playingItem !== item.id) return;
+      playingItem = null;
+      detector.setPlaying(false);
+      player.stop();
+      void playNext();
+    }, PLAYBACK_GUARD_MS);
     await player.play(mp3).catch(() => undefined);
+    timers.clearTimeout(guard as never);
     if (playingItem !== item.id) return;
     playingItem = null;
     detector.setPlaying(false);

@@ -38,6 +38,15 @@ export const CODEX_BACKING_INSTRUCTIONS = [
 ].join(" ");
 
 const START_TIMEOUT_MS = 20_000;
+/** How much of the app-server's stderr a call keeps, so an exit can say why. */
+const STDERR_TAIL = 600;
+
+/** Why the app-server exited, in the close reason the server log records. */
+export function exitReason(code: number | null, signal: string | null, stderr: string): string {
+  const how = signal === null ? `code ${code ?? "unknown"}` : `signal ${signal}`;
+  const said = stderr.trim().split("\n").at(-1)?.trim() ?? "";
+  return said === "" ? `codex-exited (${how})` : `codex-exited (${how}): ${said}`;
+}
 
 interface RpcMessage {
   readonly id?: number;
@@ -83,7 +92,7 @@ export const makeCodexEngine = (
     const executable = yield* resolveExecutable;
     const failed = (message: string) => new VoiceEngineError({ message });
     const child = NodeChildProcess.spawn(executable, ["app-server"], {
-      stdio: ["pipe", "pipe", "ignore"],
+      stdio: ["pipe", "pipe", "pipe"],
       env: process.env,
     });
     let nextId = 0;
@@ -146,11 +155,16 @@ export const makeCodexEngine = (
         if (event !== null) onEvent?.(event, undefined);
       }
     });
-    child.on("exit", () => {
+    let stderr = "";
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => {
+      stderr = `${stderr}${chunk}`.slice(-STDERR_TAIL);
+    });
+    child.on("exit", (code, signal) => {
       for (const waiter of pending.values()) waiter.reject(new Error("Codex app-server exited"));
       pending.clear();
       failWaiter?.("Codex app-server exited");
-      onEvent?.({ type: "closed", reason: "codex-exited" }, undefined);
+      onEvent?.({ type: "closed", reason: exitReason(code, signal, stderr) }, undefined);
     });
 
     const begin = async () => {

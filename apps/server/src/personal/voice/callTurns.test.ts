@@ -1,0 +1,191 @@
+import { assert, describe, it } from "@effect/vitest";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
+
+import {
+  type CallOutput,
+  type CallState,
+  DROPPED_HANGUP_MS,
+  initialCallState,
+  MIC_SPEAKING_TTL_MS,
+  onEngineEvent,
+  onMicActivity,
+  onReconnected,
+  onThreadEvent,
+  onTick,
+  UNFINISHED_SPEECH_MS,
+} from "./callSession.ts";
+
+/**
+ * Turn-taking against the sequences Codex realtime really sends: user transcript deltas come per
+ * segment and late, so a gap between them is no proof William stopped talking. The client's mic
+ * says when he is speaking; these tests replay event sequences with fake times, never audio.
+ */
+
+const codexCall = () => initialCallState(0, undefined, true, { endOfTurnMs: 1_500 });
+
+const heard = (state: CallState, delta: string, now: number) =>
+  onEngineEvent(state, { type: "input-transcript", delta, startMs: 0, endMs: 0 }, undefined, now)
+    .state;
+
+const finished = (state: CallState, text: string, now: number, id = `utt-${now}`) =>
+  onEngineEvent(state, { type: "delegation", id, offsetMs: 0, text }, undefined, now).state;
+
+/** The client's mic: speaking, re-reported every second while he talks, then quiet. */
+const mic = (state: CallState, speaking: boolean, now: number) =>
+  onMicActivity(state, speaking, now).state;
+
+const acts = (outputs: ReadonlyArray<CallOutput>) =>
+  outputs.flatMap((output) =>
+    output.type === "act" && output.action.type === "message" ? [output.action.text] : [],
+  );
+
+/** Ticks every 250 ms like the broker, collecting the messages sent. */
+function run(state: CallState, from: number, to: number) {
+  const sent: Array<{ at: number; text: string }> = [];
+  for (let now = from; now <= to; now += 250) {
+    const step = onTick(state, now);
+    state = step.state;
+    for (const text of acts(step.outputs)) sent.push({ at: now, text });
+  }
+  return { state, sent };
+}
+
+describe("call turns: the mic, not transcript timing, says when William stopped", () => {
+  it("holds a finished segment while he is still talking, then sends the whole turn", () => {
+    // Codex closes a segment on its own short pause and its words arrive; he keeps talking.
+    let state = mic(codexCall(), true, 900);
+    state = heard(state, "I want you to", 1_000);
+    state = finished(state, "I want you to", 1_300);
+    // The next segment's words don't arrive for 2.5 s, though the mic hears him throughout.
+    for (const at of [1_900, 2_900, 3_900]) state = mic(state, true, at);
+    let ran = run(state, 1_250, 4_000);
+    assert.deepStrictEqual(ran.sent, [], "nothing goes while the mic hears him");
+    state = mic(ran.state, false, 4_200);
+    state = heard(state, " check the build", 4_400);
+    state = finished(state, "check the build", 4_600);
+    ran = run(state, 4_250, 7_000);
+    // Silence counts from the later of his last sound and the last words heard.
+    assert.deepStrictEqual(ran.sent, [{ at: 6_000, text: "I want you to check the build" }]);
+  });
+
+  it("doesn't send unfinished words as a message while the mic hears him", () => {
+    // Today's 11:25 drop: words arrived, then nothing for over two seconds mid-sentence.
+    let state = mic(codexCall(), true, 900);
+    state = heard(state, "Yep, got it. Okay, makes sense. Um, so are you", 1_000);
+    for (const at of [1_900, 2_900, 3_900]) state = mic(state, true, at);
+    assert.deepStrictEqual(run(state, 1_250, 1_000 + UNFINISHED_SPEECH_MS + 2_000).sent, []);
+  });
+
+  it("falls back to transcript timing when the mic's reports stop (a lost client)", () => {
+    let state = mic(codexCall(), true, 900);
+    state = heard(state, "run the tests", 1_000);
+    state = finished(state, "run the tests", 1_200);
+    // No quiet report and no heartbeat: the speaking report lapses.
+    const ran = run(state, 1_250, 900 + MIC_SPEAKING_TTL_MS + 2_000);
+    assert.strictEqual(ran.sent.length, 1);
+    assert.isAtLeast(ran.sent[0]?.at ?? 0, 900 + MIC_SPEAKING_TTL_MS);
+  });
+
+  it("keeps today's timing on a client with no mic signal", () => {
+    let state = heard(codexCall(), "run the tests", 1_000);
+    state = finished(state, "run the tests", 1_200);
+    assert.deepStrictEqual(run(state, 1_250, 3_000).sent, [{ at: 2_500, text: "run the tests" }]);
+  });
+
+  it("counts silence from a quiet report, not the stale speaking one", () => {
+    let state = mic(codexCall(), true, 900);
+    state = mic(state, false, 1_000);
+    state = heard(state, "run the tests", 1_100);
+    state = finished(state, "run the tests", 1_200);
+    assert.deepStrictEqual(run(state, 1_250, 3_000).sent, [{ at: 2_750, text: "run the tests" }]);
+  });
+});
+
+const thread = (type: string, payload: Record<string, unknown>) =>
+  ({ type, threadId: "thread-1", payload }) as unknown as OrchestrationV2DomainEvent;
+
+describe("call turns: a dropped voice connection", () => {
+  const closed = (state: CallState, now: number) =>
+    onEngineEvent(state, { type: "closed", reason: "transport_closed" }, undefined, now);
+
+  it("keeps the call, and holds his unsent words for after the reconnect", () => {
+    let state = heard(codexCall(), "Yep, got it. Um, so are you", 1_000);
+    const drop = closed(state, 1_500);
+    assert.isFalse(drop.state.ended);
+    assert.deepStrictEqual(drop.outputs, [{ type: "dropped", reason: "transport_closed" }]);
+    state = drop.state;
+    // The unfinished-words fallback doesn't send them as a message.
+    assert.deepStrictEqual(run(state, 1_750, 20_000).sent, []);
+    state = onReconnected(state, 20_000).state;
+    state = heard(state, "going to copy the extras too", 21_000);
+    state = finished(state, "going to copy the extras too", 21_400);
+    assert.deepStrictEqual(run(state, 21_250, 23_000).sent, [
+      { at: 22_500, text: "Yep, got it. Um, so are you going to copy the extras too" },
+    ]);
+  });
+
+  it("holds words waiting out the end-of-turn window too", () => {
+    let state = heard(codexCall(), "check the", 1_000);
+    state = finished(state, "check the", 1_200);
+    state = closed(state, 1_300).state;
+    assert.deepStrictEqual(run(state, 1_500, 10_000).sent, []);
+    state = onReconnected(state, 10_000).state;
+    state = finished(heard(state, "build", 10_500), "build", 10_600);
+    assert.deepStrictEqual(
+      run(state, 10_750, 13_000).sent.map((sent) => sent.text),
+      ["check the build"],
+    );
+  });
+
+  it("says nothing into the dead link: his reply waits for the reconnect", () => {
+    let state = closed(codexCall(), 1_000).state;
+    const reply = onThreadEvent(
+      state,
+      thread("turn-item.updated", {
+        type: "approval_request",
+        requestId: "req-1",
+        prompt: "Run the migration",
+      }),
+      2_000,
+    );
+    state = reply.state;
+    const spoken = (outputs: ReadonlyArray<CallOutput>) =>
+      outputs.filter((output) => output.type === "say" || output.type === "instruct");
+    assert.deepStrictEqual(spoken(reply.outputs), []);
+    assert.isAbove(state.deferred.length, 0);
+    const ticked = run(state, 2_250, 5_000).state;
+    assert.deepStrictEqual(ticked.deferred, state.deferred, "still held while dropped");
+    const back = onReconnected(ticked, 6_000);
+    assert.deepStrictEqual(back.outputs, state.deferred);
+    assert.deepStrictEqual(back.state.deferred, []);
+  });
+
+  it("doesn't carry GPT-Live's small talk, which it never meant to send", () => {
+    let state = initialCallState(0, undefined, false, { endOfTurnMs: 1_500 });
+    state = heard(state, "thanks, okay", 1_000);
+    state = closed(state, 1_500).state;
+    assert.strictEqual(state.carry, "");
+  });
+
+  it("ends a dropped call nobody reconnects, as cut off", () => {
+    const state = closed(codexCall(), 1_000).state;
+    assert.deepStrictEqual(onTick(state, 1_000 + DROPPED_HANGUP_MS - 1).outputs, []);
+    const step = onTick(state, 1_000 + DROPPED_HANGUP_MS);
+    assert.deepStrictEqual(step.outputs, [{ type: "hangup", reason: "engine-closed" }]);
+    assert.isTrue(step.state.ended);
+  });
+
+  it("starts a continuing call with the words the cut-off one held", () => {
+    const state = initialCallState(0, undefined, true, {
+      endOfTurnMs: 0,
+      carry: "so are you",
+    });
+    const step = onEngineEvent(
+      state,
+      { type: "delegation", id: "utt-1", offsetMs: 0, text: "going to finish the copy" },
+      undefined,
+      1_000,
+    );
+    assert.deepStrictEqual(acts(step.outputs), ["so are you going to finish the copy"]);
+  });
+});

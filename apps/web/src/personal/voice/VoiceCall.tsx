@@ -16,6 +16,8 @@ import {
   PhoneIcon,
   PhoneOffIcon,
   PlusIcon,
+  RefreshCwIcon,
+  Settings2Icon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -38,6 +40,7 @@ import {
   dismissCall,
   formatCallTime,
   hangUp,
+  reconnect,
   refreshCall,
   setCallPause,
   startCall,
@@ -245,6 +248,55 @@ export function CallBar({
     );
   }
 
+  if (state.phase === "live" && state.link !== "up") {
+    // The voice connection dropped under a live call; the server holds his words meanwhile.
+    const dropped = state.link === "dropped";
+    return (
+      <div
+        role={dropped ? "alert" : "status"}
+        className={cn(
+          "flex items-center gap-1 text-sm text-foreground",
+          floating && "rounded-full border bg-popover px-1.5 py-1 shadow-lg",
+        )}
+        data-voice-call-bar={state.link}
+      >
+        <span className="min-w-0 truncate px-1">
+          {dropped ? gt`Voice dropped` : gt`Reconnecting voice…`}
+        </span>
+        {dropped ? (
+          <>
+            <ComposerControl
+              size={size}
+              className="shrink-0"
+              aria-label={gt`Reconnect the voice`}
+              onClick={() => void reconnect()}
+            >
+              <ComposerControlIcon icon={RefreshCwIcon} size={size} />
+              <span data-composer-control-label>{gt`Reconnect`}</span>
+            </ComposerControl>
+            <ComposerControl
+              size={size}
+              className="shrink-0"
+              aria-label={gt`Switch to local voice`}
+              onClick={() => void continueOnLocal()}
+            >
+              <ComposerControlIcon icon={PhoneIcon} size={size} />
+              <span data-composer-control-label>{gt`Local voice`}</span>
+            </ComposerControl>
+          </>
+        ) : null}
+        <ComposerControl
+          size={size}
+          aria-label={gt`Hang up`}
+          className="text-destructive hover:bg-destructive/10 hover:text-destructive [&_svg:not([class*='text-'])]:text-destructive"
+          onClick={() => void hangUp()}
+        >
+          <ComposerControlIcon icon={PhoneOffIcon} size={size} />
+        </ComposerControl>
+      </div>
+    );
+  }
+
   if (state.phase === "ended") {
     const message =
       state.error === null
@@ -318,6 +370,9 @@ export function CallBar({
           </span>
         </ComposerControl>
       )}
+      {state.phase === "live" && state.voiceProblem !== null ? (
+        <VoiceProblem message={state.voiceProblem} size={size} />
+      ) : null}
       {state.phase === "live" ? <PauseControl size={size} side={side} /> : null}
       <ComposerControl
         size={size}
@@ -337,6 +392,32 @@ export function CallBar({
         <ComposerControlIcon icon={PhoneOffIcon} size={size} />
       </ComposerControl>
     </div>
+  );
+}
+
+/**
+ * The voice can't speak (no local voice installed): one control that says so and opens Read
+ * aloud settings, so the bar stays short. The full message is announced and is its tooltip.
+ */
+function VoiceProblem({ message, size }: { message: string; size: ComposerControlSize }) {
+  const gt = useGT();
+  const navigate = useNavigate();
+  return (
+    <>
+      <span role="alert" className="sr-only">
+        {message}
+      </span>
+      <ComposerControl
+        size={size}
+        className="shrink-0 text-destructive hover:text-destructive [&_svg:not([class*='text-'])]:text-destructive"
+        title={message}
+        aria-label={gt`No voice installed. Open Read aloud settings`}
+        onClick={() => void navigate({ to: "/settings/voice", hash: "read-aloud-section" })}
+      >
+        <ComposerControlIcon icon={Settings2Icon} size={size} />
+        <span data-composer-control-label>{gt`Install voice`}</span>
+      </ComposerControl>
+    </>
   );
 }
 
