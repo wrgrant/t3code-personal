@@ -1058,16 +1058,19 @@ child.on("exit", (code) => process.exit(code ?? 0));
       delivery: "routine",
       clientRequestId: "note-wake",
     });
+    const foldsBefore = await page.getByText(/^Background · /u).count();
     await callTool("item_add", { title: "Check the export", ownerThreadId: davidThread });
     const wakeLine = page.getByTestId("agent-notes-line").nth(1);
     await wakeLine.waitFor({ timeout: 60_000 });
     wakeSummary = (await wakeLine.innerText()).trim();
     if (wakeSummary !== "1 agent note") throw new Error(`Wake notes line: "${wakeSummary}"`);
     await waitFor(
-      async () => (await page.getByText(/^Background · /u).count()) >= 2,
+      async () => (await page.getByText(/^Background · /u).count()) > foldsBefore,
       "the wake's turn to fold",
+      120_000,
     );
     wakeFolds = await page.getByText(/^Background · /u).count();
+    if (await page.getByText(/^Working for /u).count()) throw new Error("A turn is still working");
     await wakeLine.click();
     await page.getByTestId("agent-notes-list").getByText("Export job finished").first().waitFor();
     await deliveryShot("5-wake-notes");
@@ -1112,7 +1115,7 @@ child.on("exit", (code) => process.exit(code ?? 0));
   console.log(
     before
       ? "Agent delivery: before screenshots only"
-      : `Agent delivery: "${notesSummary}" under William's message; "${foldLabel}" for the agent-started turn; "${wakeSummary}" under the work-item wake, whose turn folds too (${wakeFolds} Background folds); the notes list shows the FYI note`,
+      : `Agent delivery: "${notesSummary}" under William's message; "${foldLabel}" for the agent-started turn; "${wakeSummary}" under the work-item wake, whose turn folds too (Background folds: ${wakeFolds}, one more than before the wake); the notes list shows the FYI note`,
   );
   const focus = await focusGuard.stop();
   console.log(describeFocusReport(focus));
