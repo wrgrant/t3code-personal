@@ -1065,3 +1065,70 @@ describe("W88 a close carries proof of the outcome", () => {
     ),
   );
 });
+
+describe("W82 pausing is a drop with a vault pointer", () => {
+  it.effect("W14 and W15 pause quietly, resume by reopening or by a linked new item", () =>
+    withStore((store, sent) =>
+      Effect.gen(function* () {
+        const DAY = 86_400_000;
+        const owner = { strict: true, actor: "david" };
+        const someday = {
+          text: "Paused by William Dec 8; the idea lives in ! GTD/5 - Someday-Maybe.md (soccer phone prototypes).",
+        };
+        const refs = [
+          { kind: "project", ref: "soccer - coach sub app reliability and small roster workflow" },
+        ];
+        for (const title of [
+          "One-handed substitution flow",
+          "Phone board inspector",
+          "Coach handbook",
+        ]) {
+          yield* WorkItems.addItem("david", { title, wakeAt: DAY, vaultRefs: refs });
+        }
+        for (const ref of ["W1", "W2"]) {
+          yield* WorkItems.updateItem("david", ref, { status: "dropped", result: someday }, owner);
+        }
+        // No daily nag, no auto-resume: a week of wake checks sends nothing for the paused two.
+        for (let day = 1; day <= 7; day++) {
+          yield* TestClock.setTime(day * DAY + 1);
+          yield* WorkItems.runDueWakes;
+        }
+        assert.deepStrictEqual(
+          sent.map((s) => s.text.includes("Coach handbook")),
+          [true],
+          "only the unrelated open item in the same project woke",
+        );
+        assert.deepStrictEqual(
+          (yield* WorkItems.listItems("david", true)).map((item) => [item.ref, item.status]),
+          [
+            ["W1", "dropped"],
+            ["W2", "dropped"],
+            ["W3", "worker on it"],
+          ],
+        );
+
+        // Resume W1 by reopening: same id, history kept, the next revision.
+        const paused = store.find("W1", "david")!;
+        const reopened = yield* WorkItems.updateItem(
+          "david",
+          "W1",
+          { status: "worker on it" },
+          owner,
+        );
+        assert.strictEqual(reopened.id, paused.id);
+        assert.strictEqual(reopened.revision, paused.revision + 1);
+        assert.strictEqual(reopened.result?.text, someday.text);
+        // Resume W2 as a new item that links it.
+        const fresh = yield* WorkItems.addItem("david", {
+          title: "Phone board inspector, round two",
+          links: { resumes: "W2" },
+        });
+        assert.strictEqual(fresh.links.resumes, store.find("W2", "david")!.id);
+        const notPaused = yield* Effect.flip(
+          WorkItems.addItem("david", { title: "x", links: { resumes: "W3" } }),
+        );
+        assert.include(notPaused.message, "no dropped item (it is worker on it)");
+      }),
+    ),
+  );
+});

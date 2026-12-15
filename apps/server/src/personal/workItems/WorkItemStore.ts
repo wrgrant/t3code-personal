@@ -65,6 +65,8 @@ export interface WorkItemLinks {
   readonly prUrl?: string | undefined;
   readonly workerThreadId?: string | undefined;
   readonly urls?: ReadonlyArray<string> | undefined;
+  /** The dropped (paused) item this one picks back up. */
+  readonly resumes?: string | undefined;
 }
 
 export interface WorkItem {
@@ -469,6 +471,7 @@ const compactLinks = (links: WorkItemLinks): WorkItemLinks => ({
   ...(links.prUrl ? { prUrl: links.prUrl } : {}),
   ...(links.workerThreadId ? { workerThreadId: links.workerThreadId } : {}),
   ...(links.urls && links.urls.length > 0 ? { urls: [...new Set(links.urls)] } : {}),
+  ...(links.resumes ? { resumes: links.resumes } : {}),
 });
 
 const toDependencies = (raw: string | null): ReadonlyArray<Dependency> => {

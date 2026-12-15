@@ -66,6 +66,12 @@ const Links = Schema.Struct({
     Schema.String.annotate({ description: "The thread doing the work." }),
   ),
   urls: Schema.optionalKey(Schema.Array(Schema.String)),
+  resumes: Schema.optionalKey(
+    Schema.String.annotate({
+      description:
+        "On item_add: the id of a dropped (paused) item this one picks back up, so its history stays linked.",
+    }),
+  ),
 });
 
 const WakeAt = Schema.String.annotate({
@@ -155,7 +161,7 @@ const ItemUpdateTool = thread(
   Tool.make("item_update", {
     ...shared,
     description:
-      "Update a work item by ref (W2, in this thread) or id: status, title, links (merged), note, blockedOn (replaces the list) or wakeAt. Blocking an item needs `blockedOn`; closing a deliverable as done needs `result`, `proven` and `evidence`. Mark it `done` or `dropped` to close it. Pass an empty `note` or `wakeAt` to clear it. To ask William for something, raise a t3_request_decision card on the item.",
+      "Update a work item by ref (W2, in this thread) or id: status, title, links (merged), note, blockedOn (replaces the list) or wakeAt. Blocking an item needs `blockedOn`; closing a deliverable as done needs `result`, `proven` and `evidence`. Mark it `done` or `dropped` to close it. T3 has no Someday status: to pause a job, drop it with `result` saying where the idea now lives in the vault (the Someday/Maybe list or the project note, also as `vaultRefs`); pick it up later by reopening it (same id and history) or with a new item whose `links.resumes` names it. Pass an empty `note` or `wakeAt` to clear it. To ask William for something, raise a t3_request_decision card on the item.",
     parameters: Schema.Struct({
       item: Schema.String.annotate({ description: "Ref such as W2, or the item id." }),
       status: Schema.optionalKey(Status),

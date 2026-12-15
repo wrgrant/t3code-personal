@@ -267,13 +267,26 @@ export const addItem = (
     if (!deadline.ok) return fail("invalid_request", deadline.message.replace(/^due/u, "deadline"));
     const vaultRefs = parseVaultRefs(request.vaultRefs);
     if (!vaultRefs.ok) return vaultRefs;
+    const resumes = request.links?.resumes?.trim();
+    if (resumes !== undefined && resumes !== "") {
+      const paused = store.find(resumes, ownerThreadId);
+      if (paused === undefined || paused.status !== "dropped") {
+        return fail(
+          "invalid_request",
+          `links.resumes names ${resumes}, which is no dropped item${paused === undefined ? "" : ` (it is ${paused.status})`}. To pick up an open item, update it instead.`,
+        );
+      }
+    }
     const item = store.add(
       {
         ownerThreadId,
         requester,
         title: title.value,
         status: request.status,
-        links: request.links,
+        links:
+          resumes === undefined || resumes === ""
+            ? request.links
+            : { ...request.links, resumes: store.find(resumes, ownerThreadId)!.id },
         note: request.note,
         blockedOn: deps.value,
         deadline: deadline.value ?? undefined,
@@ -1072,6 +1085,7 @@ export const presentItem = (item: WorkItem) => ({
     ...(item.links.prUrl ? { prUrl: item.links.prUrl } : {}),
     ...(item.links.workerThreadId ? { workerThreadId: item.links.workerThreadId } : {}),
     ...(item.links.urls ? { urls: [...item.links.urls] } : {}),
+    ...(item.links.resumes ? { resumes: item.links.resumes } : {}),
   },
   ...(item.note ? { note: item.note } : {}),
   ...(item.blockedOn.length === 0

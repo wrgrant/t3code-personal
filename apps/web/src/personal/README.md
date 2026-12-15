@@ -1379,6 +1379,11 @@ vault, nothing is inherited, and no registry is kept; an unlinked item is fine. 
 is replaced (`[]` unlinks). `item_list` with `vaultRef` lists every thread's open items linked to a
 path, note name or gtd-id, so the vault's weekly review can find the agents' work on a project.
 
+T3 has no Someday or Parked status; Someday/Maybe lives in the vault. To pause a job, an agent drops
+it with `result` saying where the idea now lives (the vault's Someday/Maybe list or the project
+note). A dropped item never wakes or nags. To pick it up, reopen it (same id, the next revision, its
+history kept) or add a new item whose `links.resumes` names it; `resumes` must name a dropped item.
+
 Closing an item another thread assigned answers to that thread. Done wakes it with the result; a
 drop hands the item back (`Dropped <id> … · reason: … · handed back to replan, not done`), never as
 success or permission to go on. Agents must say why in `result` to drop an assignment. If the
