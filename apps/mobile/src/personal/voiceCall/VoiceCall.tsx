@@ -154,6 +154,12 @@ function useSheetWords(): SheetWords {
   };
 }
 
+/**
+ * Whether the composer shows upstream's dictation (mic) button. William dictates with Wispr Flow
+ * or calls the thread, so fork builds hide it; the call button stays (README: mobileVoiceCall).
+ */
+export const SHOW_DICTATION = false;
+
 /** The composer's call button: starts a call on this thread (the bar hangs up). */
 export function VoiceCallButton(props: {
   readonly environmentId: EnvironmentId;

@@ -345,8 +345,10 @@ voice and the idle timeout are the desktop's; the server is unchanged.
   phone). On a call the bar above the composer shows who has the floor (the desktop's words),
   the time, where the audio goes (CarPlay, a Bluetooth device, Speaker), mute and hang up; its
   status opens the transcript.
+- **No dictation button:** William dictates with Wispr Flow or calls, so `SHOW_DICTATION = false`
+  in `VoiceCall.tsx` hides the composer's microphone; the call button stays.
 - **Hooks:** `ThreadComposer.tsx` imports and renders `VoiceCallButton` beside the dictation
-  button and `VoiceCallBar` above the composer (three lines); `apps/mobile/package.json` adds
+  button and `VoiceCallBar` above the composer, and gates the dictation button on `SHOW_DICTATION`; `apps/mobile/package.json` adds
   `react-native-webrtc` (and `pnpm-lock.yaml` with it); `packages/shared/package.json` exports
   the shared module. The native module lives in `apps/mobile/modules/t3-personal-call/`, which
   the budget lists as fork-only (Expo autolinks only `modules/<name>`).
@@ -418,6 +420,22 @@ passkeys are bound to T3's own app.
 - **Tests:** `emailCodeSignIn.logic.test.ts`.
 
 Files: `apps/mobile/src/personal/signIn/`, `apps/mobile/src/features/cloud/AccountView.tsx`
+
+### `phoneThreadBar`
+
+The phone thread view's top-right bar shows the thread's running subagents instead of upstream's
+files, terminal and git pill, which William never uses on the phone.
+
+- **The button:** a numbered circle counting the thread's subagents (through `lineage`) and the
+  tasks it delegated (through `delegatedFrom`, any environment), at any depth, that are at work by
+  the desktop sidebar's test (an active runtime not blocked on a thread wait). Its menu lists each
+  with title, provider, model, running time and state; a row opens that child thread. With none
+  running the bar shows nothing but upstream's More menu (side chats, background work), if any.
+- **Hook:** `ThreadHeader.tsx` passes the thread and its activity menu to `usePersonalThreadBar`
+  and renders its actions and menus (four lines). `PERSONAL_THREAD_BAR = false` restores the pill.
+- **Tests:** `apps/mobile/src/personal/threadBar/runningChildren.test.ts`.
+
+Files: `apps/mobile/src/personal/threadBar/`, `apps/mobile/src/features/threads/ThreadHeader.tsx`
 
 ### `agentSoul`
 

@@ -32,16 +32,12 @@ export function EmailCodeSignIn(props: { readonly onClose: () => void }) {
   const step = async (action: (client: EmailCodeSignInClient) => Promise<EmailCodeOutcome>) => {
     if (client === null || busy) return;
     setBusy(true);
-    try {
-      setOutcome(await action(client));
-    } catch (error) {
-      setOutcome((current) => ({
-        step: current.step,
-        error: error instanceof Error ? error.message : gt`Something went wrong.`,
-      }));
-    } finally {
-      setBusy(false);
-    }
+    const next = await action(client).catch((error: unknown) => (current: EmailCodeOutcome) => ({
+      step: current.step,
+      error: error instanceof Error ? error.message : gt`Something went wrong.`,
+    }));
+    setOutcome(next);
+    setBusy(false);
   };
 
   return (

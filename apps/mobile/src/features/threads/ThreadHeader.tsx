@@ -33,6 +33,7 @@ import {
   useWorkspacePaneState,
 } from "../layout/AdaptiveWorkspaceLayout";
 import type { ThreadInspectorMode } from "./thread-inspector-navigation";
+import { usePersonalThreadBar } from "../../personal/threadBar/usePersonalThreadBar";
 import { useWorkspaceBackNavigation } from "../layout/workspace/useAndroidWorkspaceNavigation";
 import {
   threadTerminalMenu,
@@ -154,6 +155,7 @@ export function ThreadHeader(props: {
       ? { ...gitMenu, items: [...props.activityMenu.items, ...gitMenu.items] }
       : (gitMenu ?? props.activityMenu);
   const menus = [threadMenu, terminalMenu].filter((menu): menu is AppBarMenu => menu != null);
+  const personalBar = usePersonalThreadBar(props.thread, props.activityMenu) ?? { actions, menus };
 
   const bar = (
     <AppBar
@@ -171,8 +173,8 @@ export function ThreadHeader(props: {
             }
           : undefined
       }
-      actions={actions}
-      menus={menus}
+      actions={personalBar.actions}
+      menus={personalBar.menus}
       hideBottomBorder
     />
   );

@@ -528,6 +528,11 @@
       "feature": "phoneBuild",
       "why": "app.config.ts builds the Expo config inline and exports it; one wrapper on the export is the only place a fork build can set its update server, code signing and CallKit's voip mode."
     },
+    "apps/mobile/src/features/threads/ThreadHeader.tsx": {
+      "lines": 6,
+      "feature": "phoneThreadBar",
+      "why": "ThreadHeader builds the app bar's actions and menus inline; the phone's subagents button replaces them where they are passed to AppBar."
+    },
     "apps/mobile/src/features/cloud/AccountView.tsx": {
       "lines": 3,
       "feature": "phoneSignIn",
