@@ -476,6 +476,7 @@ const make = Effect.gen(function* () {
       // A steer joins a run that is already some task's, or no one's.
       if (scope.thread === undefined || (sent.delivery !== "started" && sent.delivery !== "queued"))
         return sent;
+      if (sent.runId === undefined) return sent;
       const parentThreadId = scope.thread.threadId;
       const parent = yield* threads
         .getThreadRecords(parentThreadId, ["runs", "subagents"])

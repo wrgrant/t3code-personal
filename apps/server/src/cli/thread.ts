@@ -1201,7 +1201,7 @@ const threadSendCommand = Command.make("send", {
             { threadId, message, mode: "queue", ...output },
             OrchestratorMcpThreadSendResult,
           );
-          if (flags.wait) {
+          if (flags.wait && sent.runId !== undefined) {
             return yield* finishRun(tools, {
               threadId,
               runId: sent.runId,

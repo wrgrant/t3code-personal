@@ -1,7 +1,10 @@
 import type { WorkItemWakeReason } from "./schemas.ts";
 
 import { EVENT_HINT, EVENT_LABEL, itemEventOf } from "./eventRules.ts";
-import type { WorkItem } from "./WorkItemStore.ts";
+import type { AgentNote, WorkItem } from "./WorkItemStore.ts";
+
+/** A wake about an item; routine notes render apart (`formatNoteDigest`). */
+export type ItemWakeReason = Exclude<WorkItemWakeReason, { readonly kind: "note" }>;
 
 const linkParts = (item: WorkItem): string[] => [
   ...(item.links.prUrl ? [`PR ${item.links.prUrl}`] : []),
@@ -44,7 +47,7 @@ export const formatTurnBlock = (input: {
   return `<state-of-play>\n${lines.join("\n")}\n</state-of-play>`;
 };
 
-type Wake = { readonly item: WorkItem; readonly reason: WorkItemWakeReason };
+type Wake = { readonly item: WorkItem; readonly reason: ItemWakeReason };
 
 /** `Assigned W2 Ship the login fix`, `Worker finished W3 …`: the event, the item, its title. */
 export const formatWakeLine = ({ item, reason }: Wake): string => {
@@ -69,7 +72,7 @@ const ANSWER_LENGTH = 200;
  * William's answer on a done or due wake, so the first wake after a card answer carries his words:
  * the requester's done wake, and the owner's revisit of an ask still waiting (after Later).
  */
-const answerSuffix = (item: WorkItem, reason: WorkItemWakeReason) => {
+const answerSuffix = (item: WorkItem, reason: ItemWakeReason) => {
   const current =
     reason.kind === "done" || (reason.kind === "due" && item.status === "waiting on William");
   if (item.answer === null || !current) return "";
@@ -91,5 +94,35 @@ export const formatWakeDigest = (wakes: ReadonlyArray<Wake>): string => {
   return [
     "Work item updates. Use item_list for details.",
     ...wakes.map((wake) => `- ${formatWakeLine(wake)}`),
+  ].join("\n");
+};
+
+/** Notes a digest shows in full; the rest get one short line each. */
+export const NOTE_DIGEST_SHOWN = 20;
+const NOTE_CHARS = 600;
+const OVERFLOW_CHARS = 80;
+
+const cut = (text: string, chars: number) =>
+  text.length > chars ? { text: `${text.slice(0, chars - 1)}…`, cut: true } : { text, cut: false };
+
+const noteLine = (note: AgentNote, chars: number): string => {
+  const shown = cut(note.text.replace(/\s+/gu, " ").trim(), chars);
+  const from = note.senderThreadId === null ? "" : ` from ${note.senderThreadId}`;
+  return `- ${shown.text} [${note.eventId}${from}${shown.cut ? ", cut" : ""}]`;
+};
+
+/**
+ * Routine agent notes in one message: the first few in full, the rest one short line each. Every
+ * line names its note's event id, so `item_list` (`notes`, `threadId`) finds the full text.
+ */
+export const formatNoteDigest = (notes: ReadonlyArray<AgentNote>): string => {
+  const shown = notes.slice(0, NOTE_DIGEST_SHOWN);
+  const more = notes.slice(NOTE_DIGEST_SHOWN);
+  return [
+    `Agent notes, batched (${notes.length}). Full text: item_list with \`notes: true\`.`,
+    ...shown.map((note) => noteLine(note, NOTE_CHARS)),
+    ...(more.length > 0
+      ? [`+${more.length} more:`, ...more.map((note) => noteLine(note, OVERFLOW_CHARS))]
+      : []),
   ].join("\n");
 };

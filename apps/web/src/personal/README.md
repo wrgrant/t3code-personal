@@ -1092,6 +1092,54 @@ caller's. An unknown, deleted or archived project is refused with `invalid_reque
 
 Files: `apps/server/src/personal/crossProjectDelegate.ts`, `apps/server/src/mcp/OrchestratorMcpService.ts`, `apps/server/src/mcp/OrchestratorMcpService.test.ts`, `packages/contracts/src/orchestratorMcp.ts`, `packages/contracts/src/orchestrationV2.ts`, `apps/server/src/orchestration-v2/Orchestrator.ts`, `apps/server/src/orchestration-v2/ThreadManagementService.ts`, `apps/server/src/storageCleanup.ts`, `apps/server/src/storageCleanup.test.ts`
 
+### `agentDelivery`
+
+Agents can send each other informational notes without starting a turn for each one
+(W67; design, reviews and receipt in the vault's `outputs/t3-personal-agent-delivery/`).
+`t3_thread_send` takes an optional `delivery`:
+
+- `routine` files the note and queues it in the work-item wake outbox (`WorkItems.fileNote`). A
+  note never starts a turn: it rides the recipient's next one, appended to the turn's text by the
+  turn-context hook (`takeNoteDigest`, for every provider), or goes along with a live work-item wake.
+  The digest shows the first 20 notes in full (600 characters, marked when cut), then one short
+  line for each of the rest; every line names the note's event id.
+- `fyi` files the note and never delivers it: it is not a thread message, so no provider resume or
+  replay reads it.
+- `now` delivers as upstream does.
+
+A held note returns `batched` or `filed` with no `runId`: no run answers it. `item_list` with
+`notes: true` lists a thread's notes (routine and FYI) in full, newest first; `query` searches
+them all. Notes are kept 90 days, and a note still waiting is never pruned.
+
+Without `delivery`, an ordinary agent note to David's thread (soul `david`, the pilot) is routine.
+The classifier (`personal/agentDelivery/classify.ts`) reads only trusted facts, never the text.
+A note is delivered now when:
+
+- the sender is not an agent thread here (a linked peer or outside client), or is David itself;
+- any message in the sender's run is William's (web, phone, voice, or a work-item wake carrying
+  his card answer), or the run started from a server message other than a work-item wake (a
+  restart notice resuming someone's work counts as unknown);
+- David launched the sender's thread or asked for its current run (`senderThreadId`), or they are
+  parent and child;
+- it passes `mode`, `freshContext` or `outputSchema`, or is a slash command.
+
+An explicit `routine` or `fyi` holds from any caller. Work-item assignments, done wakes and card
+answers keep their own path and still wake the owner.
+
+Each note's event id is the send's message id, stable when the sender passes `clientRequestId`: a
+retry with the same id returns the first answer, and two notes with the same words are both kept.
+Filing and queueing are one transaction. A failure inside the hook delivers the note as before.
+
+- **Hooks:** `OrchestratorMcpService.ts` `sendToThread` calls `holdSend`
+  (`apps/server/src/personal/agentDelivery/AgentDelivery.ts`) once its scope checks pass. The
+  three callers that read a send's `runId` (`cli/thread.ts`, `WorkflowAgentLinks.ts`,
+  `RemoteDelegation.ts`) skip a send that names none; all three send with `mode: "queue"`, which
+  is never held.
+- **Core edits:** `orchestratorMcp.ts` adds the optional `delivery` input, the two results, and
+  makes `runId` and `status` optional. The send's schema has no extension point.
+
+Files: `apps/server/src/personal/agentDelivery/`, `apps/server/src/personal/workItems/WorkItems.ts`, `apps/server/src/personal/workItems/WorkItemStore.ts`, `apps/server/src/personal/workItems/format.ts`, `apps/server/src/personal/agentRoles.ts`, `apps/server/src/mcp/OrchestratorMcpService.ts`, `packages/contracts/src/orchestratorMcp.ts`, `apps/server/src/cli/thread.ts`, `apps/server/src/workflows/WorkflowAgentLinks.ts`, `apps/server/src/peer/RemoteDelegation.ts`
+
 ### `personalSettings`
 
 Settings › Personal holds the fork's own settings: Default tools (each server's default, its

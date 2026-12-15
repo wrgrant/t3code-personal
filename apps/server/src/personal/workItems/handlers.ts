@@ -1,5 +1,6 @@
 import { OrchestratorMcpFailure, ThreadId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
@@ -8,6 +9,7 @@ import { threadLinkFor } from "../../mcp/McpInvocationContext.ts";
 import { dispatchFailure, loadCaller, newCommandId, readThread } from "../../mcp/threadAccess.ts";
 import { resolveCardAttachment } from "./resolveCardAttachment.ts";
 import * as Rules from "./rules.ts";
+import type { AgentNote } from "./WorkItemStore.ts";
 import { decisionOpenPayload, fitDecisionInput } from "./schemas.ts";
 import { WorkItemsToolkit } from "./tools.ts";
 import * as WorkItems from "./WorkItems.ts";
@@ -27,6 +29,15 @@ const callerThreadId = McpInvocationContext.McpInvocationContext.pipe(
 );
 
 const SEARCH_LIMIT = 20;
+
+const toToolNote = (note: AgentNote) => ({
+  eventId: note.eventId,
+  threadId: note.threadId,
+  from: note.senderThreadId,
+  class: note.class,
+  text: note.text,
+  at: DateTime.formatIso(DateTime.makeUnsafe(note.createdAt)),
+});
 
 /** Open items in every thread that match `query`, each with a link to the thread that owns it. */
 const searchAcrossThreads = Effect.fn("WorkItems.searchAcrossThreads")(function* (query: string) {
@@ -166,7 +177,23 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
   ),
   item_list: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
-      if (input.query !== undefined) return { items: yield* searchAcrossThreads(input.query) };
+      if (input.notes === true) {
+        const named = input.threadId ?? (yield* callerThreadId);
+        const resolved = yield* WorkItems.resolveThreadId(named);
+        const notes = yield* WorkItems.listNotes(resolved.ok ? resolved.threadId : named);
+        return { items: [], notes: notes.map(toToolNote) };
+      }
+      if (input.query !== undefined) {
+        const notes = yield* WorkItems.searchNotes(input.query);
+        return {
+          items: yield* searchAcrossThreads(input.query),
+          ...(notes.length === 0
+            ? {}
+            : {
+                notes: notes.map(toToolNote),
+              }),
+        };
+      }
       const caller = yield* callerThreadId;
       const items = yield* WorkItems.listItemsFor(
         input.threadId ?? caller,
