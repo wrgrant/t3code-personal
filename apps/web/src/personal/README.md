@@ -1409,6 +1409,16 @@ awaits the owner's repair: its turn block says William can't see it until it re-
 answer, and `waiting` lists waiting items with no card up. When a deferred item's wake comes, its
 owner is woken once to recheck; a settled card never comes back, and asking again raises a new one.
 
+An owner refreshes its open card by asking again with `expectedRevision` (the item's `revision`
+as it read it); a refresh of an item that changed since is refused. The same options and kind of
+ask amend the card in place: no new card, no notification, and the unsent answer William was typing
+stays. A change to what a click approves (options, intents, kind of ask) is refused unless the ask
+says what `changed`; then the item moves to a new revision, the old card is superseded (its history
+kept, reason `replaced: …`), and the new card opens with "What changed: …" above its question. Consent
+never carries over: William's answer to the replaced card, from a stale window or the phone, reaches
+the owner once as a `Late answer` wake for what that card asked, and he is told it approved nothing
+on the new card. Cards never push, so a refresh never notifies twice.
+
 Closing an item another thread assigned answers to that thread. Done wakes it with the result; a
 drop hands the item back (`Dropped <id> … · reason: … · handed back to replan, not done`), never as
 success or permission to go on. Agents must say why in `result` to drop an assignment. If the

@@ -245,10 +245,16 @@ const openCard = Effect.fn("WorkItems.openCard")(function* <E>(
   if (thread.archivedAt !== null || thread.deletedAt !== null) {
     return yield* Effect.fail("Open decisions in an active thread.");
   }
+  // A refresh: same options amend in place; a material change needs `changed` and a new revision.
+  yield* WorkItems.prepareAsk(threadId, input).pipe(Effect.mapError((failure) => failure.message));
   const item = yield* WorkItems.askOnItem(threadId, input.item, {
     needs: input.needs,
     due: input.due,
   }).pipe(Effect.mapError((failure) => failure.message));
+  const question =
+    input.changed === undefined
+      ? input.question
+      : `What changed: ${input.changed}\n\n${input.question}`;
   const expiresAt = Rules.parseWakeAt(input.expiresAt);
   if (!expiresAt.ok) return yield* Effect.fail(expiresAt.message.replace("wakeAt", "expiresAt"));
   const requestId = RuntimeRequestId.make(
@@ -264,7 +270,7 @@ const openCard = Effect.fn("WorkItems.openCard")(function* <E>(
       threadId,
       RuntimeRequestId.make(olderId),
     );
-    yield* WorkItems.supersedeCard(olderId);
+    yield* WorkItems.supersedeCard(olderId, input.changed);
     const row = Rules.withdrawnRow({ state: "superseded", reason: null });
     if (older.request?.status !== "pending") continue;
     runId ??= yield* rowRun(projectionStore, threadId);
@@ -284,7 +290,7 @@ const openCard = Effect.fn("WorkItems.openCard")(function* <E>(
     itemId: item.id,
     threadId,
     revision: item.revision,
-    question: input.question,
+    question,
     expiresAt: expiresAt.value ?? undefined,
     attachment: input.attachment,
     options: input.options?.map(({ label, intent }) =>
@@ -359,7 +365,7 @@ const openCard = Effect.fn("WorkItems.openCard")(function* <E>(
         {
           id: "decision",
           header: item.title,
-          question: `${input.question}\n\n${input.recommendation}${attachmentFallback(input.attachment)}`,
+          question: `${question}\n\n${input.recommendation}${attachmentFallback(input.attachment)}`,
           // The thread shows labels and descriptions; intents stay in the card record.
           options: (input.options ?? []).map(({ label, description }) => ({ label, description })),
           allowCustomAnswer: true,
@@ -378,6 +384,10 @@ const openCard = Effect.fn("WorkItems.openCard")(function* <E>(
 export const respond = Effect.fn("WorkItems.respond")(function* (command: RuntimeRequestRespond) {
   if (!isDecisionRequestId(command.requestId)) return;
   const card = yield* WorkItems.decisionCard(command.requestId);
+  const late = typeof command.answers?.decision === "string" ? command.answers.decision.trim() : "";
+  if (card?.state === "superseded" && late !== "") {
+    return yield* Effect.fail(yield* WorkItems.lateAnswer(card, late));
+  }
   if (card !== undefined && WITHDRAWN_STATES.has(card.state)) {
     return yield* Effect.fail(Rules.withdrawnAnswer(card));
   }

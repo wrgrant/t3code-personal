@@ -62,6 +62,7 @@ import {
   type WorkItemLinks,
   type WorkItemNeeds,
   type WorkItemStatus,
+  LATE_ANSWER,
   WorkItemStore,
 } from "./WorkItemStore.ts";
 
@@ -163,6 +164,10 @@ const currentItem = (store: WorkItemStore, threadId: string, ref: WorkItemWakeRe
       ? item
       : undefined;
   }
+  if (reason.kind === "late_answer") {
+    const card = store.card(reason.requestId);
+    return card?.state === "superseded" && item.ownerThreadId === threadId ? item : undefined;
+  }
   if (reason.kind === "done") {
     return item.status === "done" &&
       item.requester === threadId &&
@@ -174,6 +179,15 @@ const currentItem = (store: WorkItemStore, threadId: string, ref: WorkItemWakeRe
   if (itemEventOf(reason) !== undefined) return item;
   if (reason.kind === "assigned") return item.requester === reason.from ? item : undefined;
   return item.wakeAt === null && item.wakeVersion === (reason.wakeVersion ?? 0) ? item : undefined;
+};
+
+/** The replaced card and William's answer to it, for a late-answer wake. */
+const lateOf = (store: WorkItemStore, requestId: string) => {
+  const card = store.card(requestId);
+  const answer = card?.history.find((event) => event.event === LATE_ANSWER)?.reason;
+  return card === undefined || answer === undefined
+    ? {}
+    : { late: { revision: card.revision, question: card.question, answer } };
 };
 
 /** This thread's blocked items that wait on `item`: a handback names them, so one wake covers both. */
@@ -214,6 +228,7 @@ const renderWake = (
     item,
     reason: ref.reason as ItemWakeReason,
     ...(ref.reason.kind === "dropped" ? { dependents: dependentsIn(store, threadId, item) } : {}),
+    ...(ref.reason.kind === "late_answer" ? lateOf(store, ref.reason.requestId) : {}),
   }));
   const noteList = [...notes.values()];
   // The thread shows the summary as one quiet row: the item and what happened to it.
@@ -668,6 +683,20 @@ export const askOnItem = Effect.fn("WorkItems.askOnItem")(function* (
   return yield* orFail(Rules.askOnItem(store, threadId, item, ask, yield* Clock.currentTimeMillis));
 });
 
+/**
+ * How a refresh of an item's open card lands (`Rules.refreshPlan`); a material change moves the
+ * item to a new revision first, so the open-card path supersedes the old card.
+ */
+export const prepareAsk = Effect.fn("WorkItems.prepareAsk")(function* (
+  threadId: string,
+  ask: Parameters<typeof Rules.refreshPlan>[2],
+) {
+  const store = yield* requireStore;
+  const plan = yield* orFail(Rules.refreshPlan(store, threadId, ask));
+  if (plan === "revise") Rules.reviseAsk(store, threadId, ask.item, yield* Clock.currentTimeMillis);
+  return plan;
+});
+
 /** The item a decision names in this thread, open or closed; undefined when there is none. */
 export const findDecisionItem = Effect.fn("WorkItems.findDecisionItem")(function* (
   threadId: string,
@@ -734,9 +763,22 @@ export const raiseCard = Effect.fn("WorkItems.raiseCard")(function* (input: Card
   return store?.transaction(() => store.raiseCard(input, now));
 });
 
-export const supersedeCard = Effect.fn("WorkItems.supersedeCard")(function* (requestId: string) {
+/** An answer to a superseded card: to its owner once, for that ask only (`Rules.lateAnswer`). */
+export const lateAnswer = Effect.fn("WorkItems.lateAnswer")(function* (
+  card: DecisionCard,
+  answer: string,
+) {
+  const store = yield* requireStore;
+  return Rules.lateAnswer(store, card, answer, yield* Clock.currentTimeMillis);
+});
+
+export const supersedeCard = Effect.fn("WorkItems.supersedeCard")(function* (
+  requestId: string,
+  changed?: string,
+) {
   const now = yield* Clock.currentTimeMillis;
-  return current?.closeCard(requestId, "superseded", "replaced by a newer card", now, {
+  const reason = changed === undefined ? "replaced by a newer card" : `replaced: ${changed}`;
+  return current?.closeCard(requestId, "superseded", reason, now, {
     pendingClose: false,
   });
 });

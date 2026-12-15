@@ -1355,7 +1355,7 @@ it.effect("records each card's lifecycle: amended, superseded, answered", () => 
       );
       assert.include(
         String((late as { cause?: unknown }).cause),
-        "This card was withdrawn: replaced by a newer card",
+        "This card was withdrawn: a newer card replaced it",
       );
 
       // A normal answer closes the card and its item as before, with no quiet row.
@@ -1366,7 +1366,7 @@ it.effect("records each card's lifecycle: amended, superseded, answered", () => 
       assert.deepEqual(yield* quietRows(threadId), ["Replaced by a newer card"]);
       assert.deepEqual(
         store.card(first)!.history.map((event) => event.event),
-        ["raised", "amended", "superseded"],
+        ["raised", "amended", "superseded", "late answer"],
       );
       assert.deepEqual(
         store.card(second)!.history.map((event) => event.event),
@@ -1376,6 +1376,135 @@ it.effect("records each card's lifecycle: amended, superseded, answered", () => 
         (message) => message.id === `async-answer:${second}`,
       );
       assert.equal(reply?.text, "Matte");
+    }),
+  );
+});
+
+// W80: EPSA W25 went from "look only" to "look plus a shortcut button" while its card was up.
+it.effect("refreshes a card quietly, and a material change needs a new answer", () => {
+  const threadId = ThreadId.make("epsa-w25-refresh");
+  return withThread(threadId, (store) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const item = store.add(
+        { ownerThreadId: threadId, requester: "william", status: WAITING, title: "Coach rankings" },
+        1,
+      );
+      const lookOnly = [
+        { label: "Look only", description: "Read-only rankings page", intent: "approve" as const },
+        { label: "Keep current", description: "No change", intent: "decline" as const },
+      ];
+      const ask = (key: string, extra: Partial<WorkItemDecisionInput>, options = lookOnly) =>
+        ({
+          type: "extension.dispatch",
+          commandId: CommandId.make(`w25-${key}`),
+          threadId,
+          payload: decisionOpenPayload({
+            item: item.ref,
+            needs: "go",
+            question: "Ship the coach rankings page?",
+            recommendation: "Ship it.",
+            options,
+            ...extra,
+          }),
+        }) as const;
+      yield* orchestrator.dispatch(ask("1", {}));
+      // Asking filed its kind of ask on the item, a new revision.
+      const asked = store.get(item.id)!;
+      const first = `decision:${item.id}:${asked.revision}`;
+      const raised = (yield* pendingCards(threadId))[0]!;
+
+      // A quiet refresh, same options: amended in place, the same request, nothing notifies.
+      yield* orchestrator.dispatch(
+        ask("2", {
+          question: "Ship the coach rankings page today?",
+          expectedRevision: asked.revision,
+        }),
+      );
+      assert.deepEqual((yield* pendingCards(threadId))[0], raised);
+
+      // New options with no `changed` are refused: a click must never approve what it didn't show.
+      const withShortcut = [
+        lookOnly[0]!,
+        { label: "Look + shortcut", description: "Page and button", intent: "approve" as const },
+        lookOnly[1]!,
+      ];
+      const silent = yield* Effect.flip(orchestrator.dispatch(ask("3", {}, withShortcut)));
+      assert.include(String((silent as { cause?: unknown }).cause), "Pass `changed`");
+      // A refresh of an item someone changed since it was read is refused.
+      const stale = yield* Effect.flip(
+        orchestrator.dispatch(
+          ask(
+            "4",
+            { changed: "adds the shortcut", expectedRevision: asked.revision + 1 },
+            withShortcut,
+          ),
+        ),
+      );
+      assert.include(String((stale as { cause?: unknown }).cause), "changed since you read it");
+      assert.equal(store.get(item.id)?.revision, asked.revision);
+
+      yield* orchestrator.dispatch(
+        ask(
+          "5",
+          { changed: "adds the shortcut button", expectedRevision: asked.revision },
+          withShortcut,
+        ),
+      );
+      const revised = store.get(item.id)!;
+      const second = `decision:${item.id}:${revised.revision}`;
+      // Exactly one current card, its question saying what changed, history kept on the old one.
+      assert.deepEqual(
+        store.openCards({ itemId: item.id }).map((card) => card.requestId),
+        [second],
+      );
+      assert.match(store.card(second)!.question, /^What changed: adds the shortcut button/u);
+      assert.equal(store.card(first)?.state, "superseded");
+      assert.equal(store.card(first)?.reason, "replaced: adds the shortcut button");
+      const pending = yield* pendingCards(threadId);
+      assert.deepEqual(
+        pending.map((request) => request.id),
+        [second],
+      );
+      // Still no push: cards stay out of the shell that drives notifications.
+      assert.isNull((yield* orchestrator.getThreadShell(threadId))?.pendingRuntimeRequest ?? null);
+
+      // William clicks "Look only" on the old card from a stale window: it reaches the agent once,
+      // for that ask only, and approves nothing.
+      const late = yield* Effect.flip(
+        orchestrator.dispatch(answerCard(threadId, first, "w25-late", "Look only", 0)),
+      );
+      assert.include(
+        String((late as { cause?: unknown }).cause),
+        "approves nothing on the new card",
+      );
+      const again = yield* Effect.flip(
+        orchestrator.dispatch(answerCard(threadId, first, "w25-late-2", "Look only", 0)),
+      );
+      assert.include(String((again as { cause?: unknown }).cause), "already sent");
+      const lateWakes = store
+        .queuedWakes()
+        .filter((wake) => JSON.parse(wake.reason).kind === "late_answer");
+      assert.lengthOf(lateWakes, 1);
+      assert.equal(store.get(item.id)?.status, WAITING);
+      assert.equal(store.card(second)?.state, "open");
+      yield* WorkItems.runDueWakes;
+      const told = (yield* orchestrator.getThreadProjection(threadId)).messages;
+      const lateRow = told.find((message) => message.text.includes("Late answer W1"));
+      assert.isDefined(lateRow);
+      assert.include(lateRow!.text, `revision ${asked.revision}`);
+      assert.include(lateRow!.text, '"Look only"');
+      assert.include(lateRow!.text, "approves nothing on the current card");
+      // Only an answer to the new card settles it: it goes back as his approval of the new
+      // scope, unflagged, and the card closes as answered (the close runs once the wake's run ends).
+      yield* orchestrator.dispatch(
+        answerCard(threadId, second, "w25-answer", "Look + shortcut", 1),
+      );
+      assert.equal(store.card(second)?.state, "answered");
+      const answered = (yield* orchestrator.getThreadProjection(threadId)).messages.map(
+        (message) => message.text,
+      );
+      assert.include(answered, "Look + shortcut");
     }),
   );
 });

@@ -311,6 +311,9 @@ const toCard = (row: CardRow): DecisionCard => ({
   })(),
 });
 
+/** A card history event: William answered the card after a newer one replaced it. */
+export const LATE_ANSWER = "late answer";
+
 const APPEND_HISTORY = `history = json_insert(history, '$[#]', json_object('at', CAST(? AS INTEGER), 'event', ?, 'reason', ?))`;
 
 /** An outside scheduler's word that it will wake a thread at `at` (`bin/t3-items next-wake`). */
@@ -971,6 +974,20 @@ export class WorkItemStore {
       )
       .run(state, now, now, pendingClose, pendingClose, reason, now, state, reason, requestId);
     return undefined;
+  }
+
+  /**
+   * Notes an answer to a superseded card on its history, the first time only; returns whether this
+   * was the first. The card stays superseded: the answer approves nothing on it.
+   */
+  noteLateAnswer(requestId: string, answer: string, now: number): boolean {
+    const card = this.card(requestId);
+    if (card?.state !== "superseded") return false;
+    if (card.history.some((event) => event.event === LATE_ANSWER)) return false;
+    this.#db
+      .prepare(`UPDATE decision_cards SET updated_at = ?, ${APPEND_HISTORY} WHERE request_id = ?`)
+      .run(now, now, LATE_ANSWER, answer, requestId);
+    return true;
   }
 
   /** Open cards whose expiry has passed, closed as expired for the server to take down. */

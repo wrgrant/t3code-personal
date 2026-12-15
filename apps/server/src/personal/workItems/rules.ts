@@ -504,6 +504,59 @@ export const decisionItem = (store: WorkItemStore, threadId: string, idOrRef: st
   return item?.ownerThreadId === threadId && isOpenStatus(item.status) ? item : undefined;
 };
 
+/** Labels and intents in order: what a click on the card can approve. */
+const optionsKey = (options: ReadonlyArray<{ label: string; intent?: string | undefined }>) =>
+  JSON.stringify(options.map((option) => [option.label, option.intent ?? null]));
+
+export type RefreshPlan = "raise" | "amend" | "revise";
+
+/**
+ * How an ask on an item with an open card lands. The same options and kind of ask amend the card in
+ * place, quietly. A change to what a click approves needs `changed`, and moves the item to a new
+ * revision: the old card is superseded and the new one needs a new answer. `expectedRevision`
+ * refuses a refresh of an item something changed since the asker read it.
+ */
+export const refreshPlan = (
+  store: WorkItemStore,
+  threadId: string,
+  ask: {
+    readonly item: string;
+    readonly needs?: WorkItemNeeds | undefined;
+    readonly options?: ReadonlyArray<{ label: string; intent?: string | undefined }> | undefined;
+    readonly expectedRevision?: number | undefined;
+    readonly changed?: string | undefined;
+  },
+): RuleResult<RefreshPlan> => {
+  const item = decisionItem(store, threadId, ask.item);
+  if (item === undefined) return { ok: true, value: "raise" };
+  if (ask.expectedRevision !== undefined && ask.expectedRevision !== item.revision) {
+    return fail(
+      "invalid_request",
+      `${item.ref} is at revision ${item.revision}, not ${ask.expectedRevision}: it changed since you read it. Read it again (item_list), then refresh with its current revision.`,
+    );
+  }
+  const card = store.openCards({ itemId: item.id }).find((open) => open.revision === item.revision);
+  if (card === undefined)
+    return { ok: true, value: ask.changed === undefined ? "raise" : "revise" };
+  if (ask.changed !== undefined) return { ok: true, value: "revise" };
+  const material =
+    (ask.needs !== undefined && item.needs !== null && ask.needs !== item.needs) ||
+    (card.options.length > 0 && optionsKey(card.options) !== optionsKey(ask.options ?? []));
+  return material
+    ? fail(
+        "invalid_request",
+        `This changes what William would approve on ${item.ref}'s open card (its options or kind of ask). Pass \`changed\` saying what changed: the card moves to a new revision that shows it and needs a new answer, and his answer to the old card approves nothing on it.`,
+      )
+    : { ok: true, value: "amend" };
+};
+
+/** A material change to the ask: a new revision, so no answer to an older card carries over. */
+export const reviseAsk = (store: WorkItemStore, threadId: string, idOrRef: string, now: number) =>
+  store.transaction(() => {
+    const item = decisionItem(store, threadId, idOrRef);
+    return item === undefined ? undefined : store.update(item.id, {}, now);
+  });
+
 export interface Ask {
   /** Undefined only for a card raised before cards said what they need. */
   readonly needs?: WorkItemNeeds | undefined;
@@ -944,6 +997,30 @@ export const withdrawnRow = (card: Pick<DecisionCard, "state" | "reason">) =>
         : "Card withdrawn";
 
 /** What a late answer to a card taken down unanswered gets back. */
+/**
+ * William answered a card a material change had replaced. His answer goes to the owner once, for
+ * what that card asked, and approves nothing on the new card; he is told so. Returns the refusal.
+ */
+export const lateAnswer = (store: WorkItemStore, card: DecisionCard, answer: string, now: number) =>
+  store.transaction(() => {
+    const first = store.noteLateAnswer(card.requestId, answer, now);
+    if (first) {
+      store.enqueueWake(
+        {
+          key: `${card.requestId}:late`,
+          threadId: card.threadId,
+          itemId: card.itemId,
+          reason: JSON.stringify({ kind: "late_answer", requestId: card.requestId }),
+        },
+        now,
+      );
+    }
+    const changed = card.reason?.startsWith("replaced: ") ? ` (${card.reason.slice(10)})` : "";
+    return first
+      ? `This card was withdrawn: a newer card replaced it${changed}. Your answer went to the agent for this earlier ask only and approves nothing on the new card, so answer the new card.`
+      : `This card was withdrawn: a newer card replaced it${changed}, and your answer to it was already sent. Answer the new card.`;
+  });
+
 export const withdrawnAnswer = (card: Pick<DecisionCard, "state" | "reason">) =>
   `This card was withdrawn${card.reason ? `: ${card.reason}` : "."}`;
 
@@ -1209,6 +1286,7 @@ export const itemHealth = (store: WorkItemStore, ownerThreadId: string | undefin
 export const presentItem = (item: WorkItem) => ({
   id: item.id,
   ref: item.ref,
+  revision: item.revision,
   ownerThreadId: item.ownerThreadId,
   requester: item.requester,
   title: item.title,

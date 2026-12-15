@@ -91,10 +91,12 @@ type Wake = {
   readonly reason: ItemWakeReason;
   /** On a handback: the receiving thread's items still blocked on it. */
   readonly dependents?: ReadonlyArray<string>;
+  /** On a late answer: the replaced card's revision and question, and William's answer to it. */
+  readonly late?: { readonly revision: number; readonly question: string; readonly answer: string };
 };
 
 /** `Assigned W2 Ship the login fix`, `Worker finished W3 …`: the event, the item, its title. */
-export const formatWakeLine = ({ item, reason, dependents }: Wake): string => {
+export const formatWakeLine = ({ item, reason, dependents, late }: Wake): string => {
   const title = item.title.replace(/\s+/gu, " ");
   const shortTitle = title.length > 60 ? `${title.slice(0, 59)}…` : title;
   const event = itemEventOf(reason);
@@ -103,14 +105,22 @@ export const formatWakeLine = ({ item, reason, dependents }: Wake): string => {
       ? EVENT_LABEL[event]
       : reason.kind === "dropped"
         ? "Dropped"
-        : reason.kind === "done"
-          ? "Done"
-          : reason.kind === "due"
-            ? "Due"
-            : "Assigned";
+        : reason.kind === "late_answer"
+          ? "Late answer"
+          : reason.kind === "done"
+            ? "Done"
+            : reason.kind === "due"
+              ? "Due"
+              : "Assigned";
   const ref = reason.kind === "done" || reason.kind === "dropped" ? item.id : item.ref;
-  return `${label} ${ref} ${shortTitle}${answerSuffix(item, reason)}${handbackSuffix(item, reason, dependents)}${checkSuffix(item, reason)}${nextSuffix(item, reason)}`;
+  return `${label} ${ref} ${shortTitle}${answerSuffix(item, reason)}${handbackSuffix(item, reason, dependents)}${checkSuffix(item, reason)}${nextSuffix(item, reason)}${lateSuffix(late)}`;
 };
+
+/** William's answer to a replaced card: for what that card asked, never the current one. */
+const lateSuffix = (late: Wake["late"]) =>
+  late === undefined
+    ? ""
+    : ` · William answered the card it replaced (revision ${late.revision}, "${clip(late.question)}"): "${clip(late.answer)}" · that answer covers that earlier ask only and approves nothing on the current card, which still needs his answer`;
 
 /** A drop is a handback, not a result: why, what of yours still waits on it, and what to do. */
 const handbackSuffix = (
