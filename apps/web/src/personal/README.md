@@ -1006,20 +1006,24 @@ option's number or label answers a question. Anything unclear is asked again, ne
   hangs up, after a spoken warning 30 seconds before. Only the billed engine (OpenAI key) has a
   30-minute ceiling, also warned. The call bar shows the running minutes. Each ended call's
   transcript and reason are kept in `<stateDir>/personal/voice-calls/<callId>.json`.
-- **The call bar:** the composer's phone button starts a call; while it runs, the button becomes
-  the bar: who has the floor (Listening, Speaking, Agent working, Your answer when a request
-  waits, Muted), the running time, mute and hang up. The status opens the call's transcript (what
-  you said, what the voice said, what the call did). What William says also lands in the thread as
-  his own messages. The call lives outside React (`voiceCallStore.ts`), so it survives moving
-  between threads; off its thread the bar floats at the bottom of the window.
+- **The call pill:** the composer's phone button starts a call; while it runs, the button steps
+  aside and the call's pill sits under the thread header, in every thread, as its own row, so it
+  never covers the composer or the messages. It shows who has the floor (Listening, Speaking,
+  Agent working, Your answer when a request waits, Muted), the running time, the pause, mute and
+  hang up. The status opens the call's transcript (what you said, what the voice said, what the
+  call did). In another thread the running time becomes a button back to the call's thread
+  ("← David · 3:12"). What William says also lands in the thread as his own messages. The call
+  lives outside React (`voiceCallStore.ts`), so it survives moving between threads; on a page with
+  no chat (Settings) the bar floats at the bottom of the window. The update banner, which shares
+  that spot, sits below the pill while one shows.
 - **Hooks:** server: `apps/server/src/personal/voice/VoiceCall.ts` adds one Layer in `server.ts`
   and serves `/api/personal/voice/call` (POST start, GET state), `/api/personal/voice/hangup` and
   the local engine's `/api/personal/voice/local/*`;
   it subscribes to `streamDomainEvents` and sends `message.dispatch`, `run.interrupt` and
   `runtime-request.respond`, the commands the composer and approval cards send. Web:
-  `PersonalComposerControls` renders `VoiceCallControl`; `PersonalHost` mounts `VoiceCallHost`
+  `PersonalComposerControls` renders `VoiceCallControl`; `ChatView` mounts `VoiceCallPill` above
+  the timeline (two lines: the import and the mount); `PersonalHost` mounts `VoiceCallHost`
   (server state every 1.5 s, the floating bar); `PersonalSettingsPanel` shows `VoiceCallSection`.
-  No new upstream lines.
 - **Why there:** the server holds the Codex login and the key and sees every thread event, so the
   renderer never sees a credential and the relay keeps working whichever window is open.
 
@@ -1034,7 +1038,7 @@ stay until dismissed, with one tap to continue the same thread on the local engi
 first words are that the call was cut off and the thread is as he left it. A closed link reads the
 server's end reason first, so the idle hangup never shows as a cut-off.
 
-Files: `apps/server/src/personal/voice/`, `apps/web/src/personal/voice/`, `apps/server/src/server.ts`
+Files: `apps/server/src/personal/voice/`, `apps/web/src/personal/voice/`, `apps/server/src/server.ts`, `apps/web/src/components/ChatView.tsx`
 
 ### `callAnywhere`
 
@@ -1708,7 +1712,9 @@ palette survives a reload, that the palette's "Default tools…" opens Settings 
 server's defaults listed, that an agent's SOUL.md dialog reads the paired server and the ACP agent is
 sent the committed soul, that first-message recall (switched on in Settings › Personal, against this Mac's
 vault-search) shows "Recalled 1 note" for a call-audio message and nothing for its follow-up or
-"gift ideas" notes, saves screenshots, and stops everything. Extend its checks when a new feature calls a
+"gift ideas" notes, that a call set on the call store (no audio) shows its pill under the header
+on the call's thread and on another, whose "← David · 3:12" leads back, saves screenshots, and
+stops everything. Extend its checks when a new feature calls a
 fork route. It launches Electron directly: `dev-electron.mjs` would take over `t3code-dev://`
 links from the live window. It runs quiet (`quietChecks`): Electron never activates or shows in front, the
 focus guard fails the check if it does, and screenshots still save; `--show` lets the window come

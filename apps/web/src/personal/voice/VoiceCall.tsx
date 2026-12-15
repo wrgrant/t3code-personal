@@ -1,4 +1,5 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
+import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import {
   formatPause,
@@ -7,6 +8,7 @@ import {
   stepPause,
 } from "@t3tools/shared/personal/voiceCall";
 import {
+  ArrowLeftIcon,
   HourglassIcon,
   MicIcon,
   MicOffIcon,
@@ -25,6 +27,7 @@ import {
 } from "~/components/chat/ComposerControl";
 import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { cn } from "~/lib/utils";
+import { useThreadShell } from "~/state/entities";
 import { DEFAULT_END_OF_TURN_MS, useVoiceCallSettings } from "./voiceCallSettings";
 import {
   type CallStatus,
@@ -62,7 +65,7 @@ function useNow(active: boolean, everyMs = 500) {
   return now;
 }
 
-/** Counts the inline call bars on screen, so the host floats one only when the thread isn't open. */
+/** Counts the pinned call pills on screen, so the host floats one only where no chat is open. */
 function useRegisterInlineBar(active: boolean) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a bar's presence is its mount lifetime, which only an effect sees
   useEffect(() => {
@@ -128,7 +131,7 @@ function CallTranscript({ state }: { state: VoiceCallState }) {
  * The pause before sending, tunable mid-call: shorter or longer by a quarter second, applied from
  * William's next turn and saved as the setting.
  */
-function PauseControl({ size }: { size: ComposerControlSize }) {
+function PauseControl({ size, side }: { size: ComposerControlSize; side: PopoverSide }) {
   const gt = useGT();
   const pause = useVoiceCallSettings((settings) => settings.endOfTurnMs ?? DEFAULT_END_OF_TURN_MS);
   return (
@@ -148,7 +151,7 @@ function PauseControl({ size }: { size: ComposerControlSize }) {
           {formatPause(pause)}
         </span>
       </PopoverTrigger>
-      <PopoverPopup side="top" align="center" aria-label={gt`Pause before sending`}>
+      <PopoverPopup side={side} align="center" aria-label={gt`Pause before sending`}>
         <div className="flex flex-col gap-2" data-voice-call-pause-panel>
           <p className="font-medium text-sm">{gt`Pause before sending`}</p>
           <div className="flex items-center justify-between gap-2">
@@ -181,13 +184,29 @@ function PauseControl({ size }: { size: ComposerControlSize }) {
   );
 }
 
-/** The live call: who has the floor, the running time, the pause, mute and hang up. */
+type PopoverSide = "top" | "bottom";
+
+/** The way back to the call's thread, shown on the pill while another thread is open. */
+export interface CallBarBackTo {
+  readonly title: string;
+  readonly open: () => void;
+}
+
+/**
+ * The live call: who has the floor, the running time, the pause, mute and hang up. With `backTo`,
+ * the running time becomes a button back to the call's thread ("← David · 3:12").
+ */
 export function CallBar({
   size = "sm",
   floating = false,
+  side = "top",
+  backTo,
 }: {
   size?: ComposerControlSize;
   floating?: boolean;
+  /** Where its popovers open: below for the pill pinned under the thread header. */
+  side?: PopoverSide;
+  backTo?: CallBarBackTo;
 }) {
   const gt = useGT();
   const state = useVoiceCallStore();
@@ -268,18 +287,37 @@ export function CallBar({
             {label(status)}
           </span>
         </PopoverTrigger>
-        <PopoverPopup side="top" align="start" width="md" aria-label={gt`Call transcript`}>
+        <PopoverPopup side={side} align="start" width="md" aria-label={gt`Call transcript`}>
           <CallTranscript state={state} />
         </PopoverPopup>
       </Popover>
-      <span
-        className="px-1 text-muted-foreground text-sm tabular-nums"
-        role="timer"
-        aria-label={gt`Call time`}
-      >
-        {formatCallTime(elapsed)}
-      </span>
-      {state.phase === "live" ? <PauseControl size={size} /> : null}
+      {backTo === undefined ? (
+        <span
+          className="px-1 text-muted-foreground text-sm tabular-nums"
+          role="timer"
+          aria-label={gt`Call time`}
+        >
+          {formatCallTime(elapsed)}
+        </span>
+      ) : (
+        <ComposerControl
+          size={size}
+          className="min-w-0"
+          aria-label={gt`Back to the call in ${backTo.title}`}
+          title={gt`Back to the call`}
+          onClick={backTo.open}
+          data-voice-call-back
+        >
+          <ComposerControlIcon icon={ArrowLeftIcon} size={size} />
+          <span data-composer-control-label className="max-w-48 truncate">
+            {backTo.title}
+          </span>
+          <span className="text-muted-foreground tabular-nums" role="timer">
+            · {formatCallTime(elapsed)}
+          </span>
+        </ComposerControl>
+      )}
+      {state.phase === "live" ? <PauseControl size={size} side={side} /> : null}
       <ComposerControl
         size={size}
         aria-label={state.muted ? gt`Unmute` : gt`Mute`}
@@ -302,8 +340,8 @@ export function CallBar({
 }
 
 /**
- * The composer's call control: a call button, or the call bar while this thread is on a call.
- * Mounted beside the thread tools in `ComposerControlsBar`.
+ * The composer's call button, mounted beside the thread tools in `ComposerControlsBar`. While a
+ * call runs it steps aside: the call's controls are on the pill under the thread header.
  */
 export function VoiceCallControl(props: {
   threadRef: ScopedThreadRef | null;
@@ -312,19 +350,13 @@ export function VoiceCallControl(props: {
 }) {
   const gt = useGT();
   const phase = useVoiceCallStore((state) => state.phase);
-  const callThread = useVoiceCallStore((state) => state.threadRef);
-  const onThisThread = phase !== "idle" && sameThread(callThread, props.threadRef);
-  useRegisterInlineBar(onThisThread && props.hidden !== true);
-  if (props.threadRef === null || props.hidden === true) return null;
-  if (onThisThread) return <CallBar {...(props.size === undefined ? {} : { size: props.size })} />;
+  if (props.threadRef === null || props.hidden === true || phase !== "idle") return null;
   const threadRef = props.threadRef;
-  const busy = phase === "connecting" || phase === "live";
   return (
     <ComposerControl
       size={props.size ?? "sm"}
-      aria-label={busy ? gt`On a call in another thread` : gt`Call this thread`}
-      title={busy ? gt`On a call in another thread` : gt`Call this thread`}
-      disabled={busy}
+      aria-label={gt`Call this thread`}
+      title={gt`Call this thread`}
       onClick={() => void startCall(threadRef)}
       data-voice-call-button
     >
@@ -334,8 +366,39 @@ export function VoiceCallControl(props: {
 }
 
 /**
+ * The call's pill, pinned under the thread header in every thread while a call runs, so it never
+ * covers the composer or the messages. Off the call's thread it leads back there in one click.
+ * Mounted in `ChatView` above the timeline.
+ */
+export function VoiceCallPill(props: { threadRef: ScopedThreadRef | null }) {
+  const navigate = useNavigate();
+  const phase = useVoiceCallStore((state) => state.phase);
+  const callThread = useVoiceCallStore((state) => state.threadRef);
+  const callTitle = useThreadShell(callThread)?.title ?? "";
+  const shown = phase !== "idle";
+  useRegisterInlineBar(shown);
+  if (!shown) return null;
+  const backTo =
+    callThread === null || sameThread(callThread, props.threadRef)
+      ? undefined
+      : {
+          title: callTitle,
+          open: () =>
+            void navigate({
+              to: "/$environmentId/$threadId",
+              params: { environmentId: callThread.environmentId, threadId: callThread.threadId },
+            }),
+        };
+  return (
+    <div className="flex shrink-0 justify-center px-3 pt-2 pb-1" data-voice-call-pill>
+      <CallBar floating side="bottom" {...(backTo === undefined ? {} : { backTo })} />
+    </div>
+  );
+}
+
+/**
  * Mounted once in `PersonalHost`: keeps a live call's state current from the server, clears an
- * ended call's bar, and floats the call bar when the call's thread isn't on screen.
+ * ended call's bar, and floats the call bar on a page with no chat (Settings), where no pill is.
  */
 export function VoiceCallHost() {
   const phase = useVoiceCallStore((state) => state.phase);

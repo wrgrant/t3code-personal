@@ -1084,6 +1084,82 @@ child.on("exit", (code) => process.exit(code ?? 0));
     await page.keyboard.press("Escape");
   }
 
+  // voiceCall pill (W91): a live call set on the window's call store (no microphone, no engine),
+  // seen from the call's thread and from another one. The pill sits under the thread header, and
+  // off the call's thread its time is a button back there. `T3_CHECK_BEFORE=1` only takes the
+  // screenshots, for a build without the pill.
+  const pillShot = (name) =>
+    page.screenshot({
+      path: NodePath.join(outDir, `call-pill-${name}${before ? "-before" : ""}.png`),
+    });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.goto("t3code-dev://app/#/");
+  await page.getByText("David", { exact: true }).first().click({ timeout: 30_000 });
+  const callHash = await waitFor(async () => {
+    const hash = new URL(page.url()).hash;
+    return /^#\/[^/]+\/[^/?]+/.test(hash) ? hash : undefined;
+  }, "the David thread");
+  const [callEnvironmentId, callThreadId] = callHash
+    .match(/^#\/([^/]+)\/([^/?]+)/)
+    .slice(1)
+    .map(decodeURIComponent);
+  await page.evaluate(
+    async ({ environmentId, threadId }) => {
+      const { useVoiceCallStore } = await import("/src/personal/voice/voiceCallStore.ts");
+      useVoiceCallStore.setState({
+        phase: "live",
+        threadRef: { environmentId, threadId },
+        callEngine: "codex",
+        callId: "call_pill_check",
+        startedAt: Date.now() - 192_000,
+        heardAt: Date.now() - 60_000,
+        voiceAt: Date.now() - 60_000,
+      });
+    },
+    { environmentId: callEnvironmentId, threadId: callThreadId },
+  );
+  const callBar = page.locator(before ? "[data-voice-call-bar]" : "[data-voice-call-pill]");
+  await callBar.first().waitFor({ timeout: 10_000 });
+  await sleep(500);
+  const pillShots = [];
+  for (const scheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await sleep(300);
+    await pillShot(`call-thread-${scheme}`);
+    pillShots.push(`call-thread-${scheme}`);
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.getByText("Recall off", { exact: true }).first().click({ timeout: 30_000 });
+  await waitFor(async () => new URL(page.url()).hash !== callHash || undefined, "another thread");
+  await callBar.first().waitFor({ timeout: 10_000 });
+  await sleep(500);
+  for (const scheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await sleep(300);
+    await pillShot(`other-thread-${scheme}`);
+    pillShots.push(`other-thread-${scheme}`);
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+  let backLabel = "";
+  if (!before) {
+    const back = page.locator("[data-voice-call-back]");
+    backLabel = (await back.innerText()).replace(/\s+/g, " ").trim();
+    if (!/David · 3:1\d$/.test(backLabel)) throw new Error(`Call pill back button: "${backLabel}"`);
+    for (const control of ["Mute", "Hang up"])
+      await page.getByRole("button", { name: control, exact: true }).waitFor({ timeout: 5_000 });
+    await back.click();
+    await waitFor(
+      async () => new URL(page.url()).hash === callHash || undefined,
+      "back to the call",
+    );
+    if ((await page.locator("[data-voice-call-back]").count()) !== 0)
+      throw new Error("The back button shows on the call's own thread");
+  }
+  await page.evaluate(async () => {
+    const { dismissCall } = await import("/src/personal/voice/voiceCallStore.ts");
+    dismissCall();
+  });
+
   console.log(`Connection: ${session}`);
   console.log(`Update pill: ${await banner.innerText()}`);
   console.log(`Work items strip: ${itemTitle}`);
@@ -1116,6 +1192,11 @@ child.on("exit", (code) => process.exit(code ?? 0));
     before
       ? "Agent delivery: before screenshots only"
       : `Agent delivery: "${notesSummary}" under William's message; "${foldLabel}" for the agent-started turn; "${wakeSummary}" under the work-item wake, whose turn folds too (Background folds: ${wakeFolds}, one more than before the wake); the notes list shows the FYI note`,
+  );
+  console.log(
+    before
+      ? `Call pill: before screenshots only (${pillShots.join(", ")})`
+      : `Call pill: under the header on the call's thread and on another; "${backLabel}" led back to the call (${pillShots.join(", ")})`,
   );
   const focus = await focusGuard.stop();
   console.log(describeFocusReport(focus));

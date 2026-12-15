@@ -6,6 +6,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "~/components/ui/button";
 import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "~/state/environments";
 import { personalServerCandidates } from "../environmentRequest";
+import { useVoiceCallStore } from "../voice/voiceCallStore";
 import { RunningAgentsMenu } from "./RunningAgentsMenu";
 import {
   type BannerView,
@@ -142,6 +143,8 @@ function BannerBody({
   dismiss: (sha: string) => void;
 }) {
   const gt = useGT();
+  // A call's pill holds the same spot under the thread header, so the banner sits below it.
+  const belowCallPill = useVoiceCallStore((state) => state.inlineBars > 0);
   const close = (onClick: () => void) => (
     <Button size="icon-xs" variant="ghost" aria-label={gt`Hide`} onClick={onClick}>
       <XIcon />
@@ -195,7 +198,7 @@ function BannerBody({
     <div
       role="status"
       data-testid="update-swap-banner"
-      className={`pointer-events-auto fixed top-[calc(var(--workspace-topbar-height,3rem)+0.5rem)] [-webkit-app-region:no-drag] left-1/2 z-40 flex min-h-8 max-w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 items-center gap-2 rounded-lg border border-border bg-popover py-1 ps-3 ${actions === null ? "pe-3" : "pe-1"} text-xs text-popover-foreground shadow-md`}
+      className={`pointer-events-auto fixed ${belowCallPill ? "top-[calc(var(--workspace-topbar-height,3rem)+3.75rem)]" : "top-[calc(var(--workspace-topbar-height,3rem)+0.5rem)]"} [-webkit-app-region:no-drag] left-1/2 z-40 flex min-h-8 max-w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 items-center gap-2 rounded-lg border border-border bg-popover py-1 ps-3 ${actions === null ? "pe-3" : "pe-1"} text-xs text-popover-foreground shadow-md`}
     >
       {view.kind === "swapping" ? (
         <HourglassIcon className="size-3.5 shrink-0 text-muted-foreground" />

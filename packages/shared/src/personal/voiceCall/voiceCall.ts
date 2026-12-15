@@ -85,7 +85,7 @@ export interface VoiceCallState<Ref extends CallThreadRef = CallThreadRef> {
   readonly transcript: ReadonlyArray<CallLine>;
   readonly endReason: string | null;
   readonly error: CallError | null;
-  /** Call bars shown inline in a composer for the call's thread (web only). */
+  /** Call pills pinned under a chat header (web only); the host floats one only where none is. */
   readonly inlineBars: number;
 }
 

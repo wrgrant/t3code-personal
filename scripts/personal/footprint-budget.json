@@ -298,9 +298,9 @@
       "why": "Upstream installs its chat.new keybinding scope here, and the quick-thread scope must install after it to take Command-N."
     },
     "apps/web/src/components/ChatView.tsx": {
-      "lines": 2,
-      "feature": "workItems",
-      "why": "The area above the composer is laid out inline in ChatView with no slot, so one line mounts WorkItemsStrip, which also renders the decision card."
+      "lines": 4,
+      "feature": ["workItems", "voiceCall"],
+      "why": "The chat column is laid out inline in ChatView with no slots, so one line mounts WorkItemsStrip above the composer (it also renders the decision card) and one mounts the call pill under the thread header."
     },
     "apps/web/src/components/CommandPalette.browser.test.tsx": {
       "lines": 8,

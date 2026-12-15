@@ -14,7 +14,7 @@ import {
 
 import { render } from "../../../test/render";
 import { connectCallAnywhere } from "./desktopCall";
-import { VoiceCallControl, VoiceCallHost } from "./VoiceCall";
+import { VoiceCallControl, VoiceCallHost, VoiceCallPill } from "./VoiceCall";
 import { replaceVoiceCallTransport, useVoiceCallStore } from "./voiceCallStore";
 import { useVoiceCallSettings } from "./voiceCallSettings";
 
@@ -152,6 +152,65 @@ it("calls the thread, shows who has the floor, mutes and hangs up", async () => 
   await expect
     .element(screen.getByRole("button", { name: "Call this thread" }), { timeout: 6_000 })
     .toBeVisible();
+});
+
+const otherThread: ScopedThreadRef = {
+  environmentId: EnvironmentId.make("env-local"),
+  threadId: ThreadId.make("thread-other"),
+};
+
+/** A chat as ChatView lays it out: the pill under the header, the messages, the composer. */
+function Chat({ viewing }: { viewing: ScopedThreadRef }) {
+  return (
+    <div className="flex h-96 w-[640px] flex-col" data-testid="chat">
+      <VoiceCallPill threadRef={viewing} />
+      <div className="flex-1" data-testid="messages" />
+      <div className="flex items-center gap-1 rounded-lg border p-2" data-testid="composer">
+        <VoiceCallControl threadRef={viewing} />
+      </div>
+      <VoiceCallHost />
+    </div>
+  );
+}
+
+it("pins the call under the header in every thread, and leads back to the call's thread", async () => {
+  using _call = fakeCall();
+  await using screen = await render(<Chat viewing={threadRef} />);
+  await userEvent.click(screen.getByRole("button", { name: "Call this thread" }));
+  await expect.element(screen.getByRole("button", { name: "Hang up" })).toBeVisible();
+
+  // On the call's thread: the pill sits above the messages, the composer holds no call controls,
+  // nothing floats, and there is no way "back" because this is where the call is.
+  const pill = screen.container.querySelector("[data-voice-call-pill]");
+  const messages = screen.getByTestId("messages").element();
+  expect(pill).not.toBeNull();
+  expect(pill!.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    messages.getBoundingClientRect().top,
+  );
+  expect(screen.getByTestId("composer").element().childElementCount).toBe(0);
+  expect(screen.container.querySelector("[data-voice-call-floating]")).toBeNull();
+  expect(screen.container.querySelector("[data-voice-call-back]")).toBeNull();
+  await expect.element(screen.getByRole("timer")).toBeVisible();
+
+  // In another thread: the same controls, and the time becomes the way back.
+  await screen.rerender(<Chat viewing={otherThread} />);
+  const back = screen.getByRole("button", { name: /^Back to the call in/ });
+  await expect.element(back).toBeVisible();
+  expect(back.element().textContent).toMatch(/· \d+:\d\d$/);
+  await expect.element(screen.getByRole("button", { name: "Mute" })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Hang up" })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: /^Pause before sending/ })).toBeVisible();
+  expect(screen.getByTestId("composer").element().childElementCount).toBe(0);
+  expect(screen.container.querySelector("[data-voice-call-floating]")).toBeNull();
+
+  await userEvent.click(back);
+  expect(screen.router?.state.location.pathname).toBe("/env-local/thread-voice");
+
+  await userEvent.click(screen.getByRole("button", { name: "Hang up" }));
+  await expect
+    .element(screen.getByRole("button", { name: "Call this thread" }), { timeout: 6_000 })
+    .toBeVisible();
+  expect(screen.container.querySelector("[data-voice-call-pill]")).toBeNull();
 });
 
 it("ends the bar when the server hangs up an idle call", async () => {
