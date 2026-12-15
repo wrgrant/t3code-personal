@@ -1,3 +1,4 @@
+import { formatPause } from "@t3tools/shared/personal/voiceCall";
 import { useGT } from "gt-react";
 
 import { SettingsRow, SettingsSection } from "~/components/settings/settingsLayout";
@@ -15,8 +16,7 @@ import {
   VOICE_CALL_ENGINES,
   useVoiceCallSettings,
 } from "./voiceCallSettings";
-
-const seconds = (ms: number) => `${ms / 1000} s`;
+import { setCallPause } from "./voiceCallStore";
 
 /** Settings › Personal › Voice calls: which voice layer the call button uses, and how patient it is. */
 export function VoiceCallSection() {
@@ -62,14 +62,13 @@ export function VoiceCallSection() {
         id="personal-voice-call-end-of-turn"
         devicePreference
         title={gt`Pause before sending`}
-        description={gt`How long you can pause mid-thought before the call sends what you said. Longer waits through a pause to think; shorter answers faster. Applies from the next call.`}
+        description={gt`How long you can pause mid-thought before the call sends what you said. Longer waits through a pause to think; shorter answers faster. During a call, change it from the call bar; it applies from your next turn.`}
         control={
           <Select
             value={String(endOfTurnMs)}
             onValueChange={(next) => {
               const ms = Number(next);
-              if ((END_OF_TURN_CHOICES_MS as ReadonlyArray<number>).includes(ms))
-                useVoiceCallSettings.setState({ endOfTurnMs: ms });
+              if (END_OF_TURN_CHOICES_MS.includes(ms)) void setCallPause(ms);
             }}
           >
             <SelectTrigger
@@ -77,12 +76,12 @@ export function VoiceCallSection() {
               className="w-48 shrink-0"
               aria-label={gt`Pause before sending`}
             >
-              <SelectValue>{seconds(endOfTurnMs)}</SelectValue>
+              <SelectValue>{formatPause(endOfTurnMs)}</SelectValue>
             </SelectTrigger>
             <SelectPopup align="end" alignItemWithTrigger={false}>
               {END_OF_TURN_CHOICES_MS.map((option) => (
                 <SelectItem hideIndicator key={option} value={String(option)}>
-                  {seconds(option)}
+                  {formatPause(option)}
                 </SelectItem>
               ))}
             </SelectPopup>

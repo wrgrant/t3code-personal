@@ -138,6 +138,44 @@ describe("voice call broker", () => {
     }),
   );
 
+  it.effect("a pause changed mid-call applies to William's next turn, with no restart", () =>
+    Effect.gen(function* () {
+      const { broker, fake, dispatched, settle } = yield* setup();
+      yield* broker.start("thread-1", "offer", "openai", 3_000);
+      assert.strictEqual((yield* broker.get("live_1"))?.endOfTurnMs, 3_000);
+      const turn = (words: string, id: string, endMs: number) =>
+        Effect.gen(function* () {
+          fake.emit(
+            { type: "input-transcript", delta: words, startMs: endMs - 500, endMs },
+            `in-${id}`,
+          );
+          fake.emit({ type: "delegation", id, offsetMs: endMs }, `del-${id}`);
+          yield* settle;
+        });
+      // At 3 s, a 1 s pause doesn't send.
+      yield* turn("I want you to", "del_1", 2_000);
+      yield* TestClock.adjust(1_000);
+      yield* settle;
+      assert.strictEqual(dispatched.length, 0);
+      yield* TestClock.adjust(2_500);
+      yield* settle;
+      assert.strictEqual(dispatched.length, 1);
+      // Shortened to 0.5 s during the call: the same 1 s pause now sends.
+      assert.isTrue(yield* broker.setPause("live_1", 500));
+      yield* settle;
+      assert.strictEqual((yield* broker.get("live_1"))?.endOfTurnMs, 500);
+      yield* turn("check the build", "del_2", 9_000);
+      yield* TestClock.adjust(1_000);
+      yield* settle;
+      assert.strictEqual(dispatched.length, 2);
+      assert.strictEqual((dispatched[1] as { text?: string }).text, "check the build");
+      // No call, nothing to change.
+      assert.isFalse(yield* broker.setPause("no-such-call", 500));
+      yield* broker.hangup("live_1");
+      assert.isFalse(yield* broker.setPause("live_1", 500));
+    }),
+  );
+
   it.effect("delegates what William said into the thread once, even when replayed", () =>
     Effect.gen(function* () {
       const { broker, fake, dispatched, speak, settle } = yield* setup();

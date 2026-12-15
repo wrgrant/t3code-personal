@@ -7,12 +7,16 @@ import {
   type CallStore,
   type CallThreadRef,
   callStatus,
+  clampPause,
   classifyVoiceEvent,
   createVoiceCallController,
   cutOffEngine,
   formatCallTime,
+  formatPause,
   idleVoiceCall,
+  PAUSE_CHOICES_MS,
   pcmToBase64,
+  stepPause,
   type VoiceCallState,
   type VoiceDataEvent,
 } from "./voiceCall.ts";
@@ -37,6 +41,8 @@ interface Fake {
   readonly released: Array<string>;
   readonly enabled: Array<boolean>;
   readonly local: { routes: Parameters<CallPlatform<string>["openLocal"]>[1] | null };
+  /** The local detector's pause: where it started and each change. */
+  readonly silences: Array<number | undefined>;
 }
 
 function fakePlatform(options: { deny?: boolean; refuse?: string } = {}) {
@@ -48,6 +54,7 @@ function fakePlatform(options: { deny?: boolean; refuse?: string } = {}) {
     released: [],
     enabled: [],
     local: { routes: null },
+    silences: [],
   };
   const platform: CallPlatform<string> = {
     request: async (_env, route, init) => {
@@ -80,9 +87,10 @@ function fakePlatform(options: { deny?: boolean; refuse?: string } = {}) {
       fake.failed = handlers.onFailed;
       return { offer: async () => "offer", accept: async () => undefined, stop: () => undefined };
     },
-    openLocal: async (_mic, routes) => {
+    openLocal: async (_mic, routes, handlers) => {
       fake.local.routes = routes;
-      return { stop: () => undefined };
+      fake.silences.push(handlers.endSilenceMs);
+      return { stop: () => undefined, setEndSilenceMs: (ms) => void fake.silences.push(ms) };
     },
   };
   return { fake, platform };
@@ -90,7 +98,7 @@ function fakePlatform(options: { deny?: boolean; refuse?: string } = {}) {
 
 function setup(
   engine: "codex" | "local" = "codex",
-  options: { deny?: boolean; refuse?: string } = {},
+  options: { deny?: boolean; refuse?: string; pause?: () => number } = {},
 ) {
   const store = memoryStore();
   const { fake, platform } = fakePlatform(options);
@@ -99,6 +107,7 @@ function setup(
     store,
     platform: () => platform,
     engine: () => engine,
+    ...(options.pause === undefined ? {} : { endOfTurnMs: options.pause }),
     now: () => 50_000,
     onLive: (callId) => lifecycle.push(`live:${callId}`),
     onEnd: (reason) => lifecycle.push(`end:${reason}`),
@@ -266,6 +275,49 @@ describe("the call controller", () => {
     controller.setMuted(false);
     await fake.local.routes?.hear(new Float32Array(4));
     expect(fake.calls.at(-1)?.route).toBe("/api/personal/voice/local/hear?callId=call-1");
+  });
+});
+
+describe("the pause before sending", () => {
+  it("runs 0.5 to 3 s in quarter-second steps, held at the ends", () => {
+    expect(PAUSE_CHOICES_MS[0]).toBe(500);
+    expect(PAUSE_CHOICES_MS.at(-1)).toBe(3_000);
+    expect(PAUSE_CHOICES_MS).toHaveLength(11);
+    expect(stepPause(1_500, 1)).toBe(1_750);
+    expect(stepPause(500, -1)).toBe(500);
+    expect(stepPause(3_000, 1)).toBe(3_000);
+    expect(clampPause(1_380)).toBe(1_500);
+    expect(clampPause(10_000)).toBe(3_000);
+    expect(clampPause("x")).toBe(1_500);
+    expect(formatPause(750)).toBe("0.75 s");
+    expect(formatPause(2_000)).toBe("2 s");
+  });
+
+  it("changes a live Codex call's pause on the server, from the next turn", async () => {
+    let pause = 1_500;
+    const { fake, controller } = setup("codex", { pause: () => pause });
+    await controller.startCall(thread);
+    expect(fake.calls[0]?.body).toMatchObject({ endOfTurnMs: 1_500 });
+    pause = 2_250;
+    await controller.setPause(pause);
+    expect(fake.calls.at(-1)).toEqual({
+      route: "/api/personal/voice/pause",
+      body: { callId: "call-1", endOfTurnMs: 2_250 },
+    });
+  });
+
+  it("changes a live local call's detector at once, and tells the server", async () => {
+    const { fake, controller } = setup("local", { pause: () => 1_000 });
+    await controller.startCall(thread);
+    await controller.setPause(2_750);
+    expect(fake.silences).toEqual([1_000, 2_750]);
+    expect(fake.calls.at(-1)?.body).toEqual({ callId: "call-1", endOfTurnMs: 2_750 });
+  });
+
+  it("does nothing without a live call", async () => {
+    const { fake, controller } = setup("codex");
+    await controller.setPause(1_000);
+    expect(fake.calls).toEqual([]);
   });
 });
 

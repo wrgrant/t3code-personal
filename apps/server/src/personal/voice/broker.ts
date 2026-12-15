@@ -73,6 +73,8 @@ export interface CallSnapshot {
   readonly pending: "approval" | "question" | null;
   /** Other agents' updates held while William talks, offered when he is free. */
   readonly held: number;
+  /** The pause before sending William chose for this call. */
+  readonly endOfTurnMs: number;
   readonly transcript: ReadonlyArray<TranscriptLine>;
 }
 
@@ -98,6 +100,7 @@ type Input =
   | { readonly type: "engine"; readonly event: VoiceEngineEvent; readonly eventId?: string }
   | { readonly type: "thread"; readonly event: OrchestrationV2DomainEvent }
   | { readonly type: "tick" }
+  | { readonly type: "pause"; readonly ms: number }
   | { readonly type: "hangup"; readonly reason: string };
 
 /** The thread command a spoken action sends; ids derive from the delegation, so a replay is a no-op. */
@@ -167,6 +170,8 @@ interface LiveCall {
   readonly engine: string;
   readonly inputs: Queue.Queue<Input>;
   state: CallState;
+  /** The pause William chose; the server waits it out only when the engine doesn't. */
+  pauseMs: number;
   endReason: string | null;
   fiber: Fiber.Fiber<void> | null;
 }
@@ -186,6 +191,7 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     working: call.state.working,
     pending: call.state.relay.pending?.kind ?? null,
     held: call.state.held.length,
+    endOfTurnMs: call.pauseMs,
     transcript: call.state.transcript,
   });
 
@@ -230,6 +236,7 @@ export function makeVoiceBroker(deps: BrokerDeps) {
           maxCallMs: engine.needsApiKey ? MAX_CALL_MS : null,
         },
       ),
+      pauseMs: endOfTurnMs,
       endReason: null,
       fiber: null,
     };
@@ -275,6 +282,13 @@ export function makeVoiceBroker(deps: BrokerDeps) {
           call.endReason = input.reason;
           call.state = { ...call.state, ended: true };
           break;
+        }
+        if (input.type === "pause") {
+          // Words already waiting out the old window are judged by the new one from the next tick.
+          call.pauseMs = input.ms;
+          if (engine.endpointsItself !== true)
+            call.state = { ...call.state, endOfTurnMs: input.ms };
+          continue;
         }
         const step =
           input.type === "engine"
@@ -342,6 +356,14 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     return true;
   });
 
+  /** Changes a live call's pause before sending; false when there's no such live call. */
+  const setPause = Effect.fnUntraced(function* (callId: string, ms: number) {
+    const call = calls.get(callId);
+    if (call === undefined || call.endReason !== null) return false;
+    yield* Queue.offer(call.inputs, { type: "pause", ms });
+    return true;
+  });
+
   const get = Effect.fnUntraced(function* (callId: string) {
     const call = calls.get(callId);
     return call === undefined ? null : snapshot(call, yield* Clock.currentTimeMillis);
@@ -349,7 +371,7 @@ export function makeVoiceBroker(deps: BrokerDeps) {
 
   const hangupAll = Effect.forEach([...calls.keys()], hangup, { discard: true });
 
-  return { start, hangup, get, hangupAll };
+  return { start, hangup, setPause, get, hangupAll };
 }
 
 export type VoiceBroker = ReturnType<typeof makeVoiceBroker>;

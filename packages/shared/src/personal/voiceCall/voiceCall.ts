@@ -11,10 +11,42 @@ export type VoiceCallEngine = (typeof VOICE_CALL_ENGINES)[number];
 export const VOICE_CALL_ROUTE = "/api/personal/voice/call";
 export const VOICE_HANGUP_ROUTE = "/api/personal/voice/hangup";
 export const VOICE_LOCAL_ROUTE = "/api/personal/voice/local";
+/** Changes a live call's pause before sending; the next turn waits that long. */
+export const VOICE_PAUSE_ROUTE = "/api/personal/voice/pause";
 /** How often a client reads the server's view of a live call. */
 export const VOICE_CALL_REFRESH_MS = 1_500;
 /** Speech heard or said within this long counts as "now" for the call bar. */
 const SPEECH_FRESH_MS = 1_200;
+
+/**
+ * The pause before sending: how long William can be quiet mid-thought before the call sends what
+ * he said. Every client offers the same range, in the same steps.
+ */
+export const PAUSE_MIN_MS = 500;
+export const PAUSE_MAX_MS = 3_000;
+export const PAUSE_STEP_MS = 250;
+export const DEFAULT_PAUSE_MS = 1_500;
+export const PAUSE_CHOICES_MS: ReadonlyArray<number> = Array.from(
+  { length: (PAUSE_MAX_MS - PAUSE_MIN_MS) / PAUSE_STEP_MS + 1 },
+  (_, index) => PAUSE_MIN_MS + index * PAUSE_STEP_MS,
+);
+
+/** A pause in range and on a step; anything unreadable is the default. */
+export function clampPause(ms: unknown): number {
+  if (typeof ms !== "number" || !Number.isFinite(ms)) return DEFAULT_PAUSE_MS;
+  const stepped = Math.round(ms / PAUSE_STEP_MS) * PAUSE_STEP_MS;
+  return Math.min(PAUSE_MAX_MS, Math.max(PAUSE_MIN_MS, stepped));
+}
+
+/** One step longer (+1) or shorter (-1), held at the ends. */
+export function stepPause(ms: number, direction: 1 | -1): number {
+  return clampPause(clampPause(ms) + direction * PAUSE_STEP_MS);
+}
+
+/** A pause as William reads it: "1.5 s", "0.75 s". */
+export function formatPause(ms: number): string {
+  return `${clampPause(ms) / 1000} s`;
+}
 
 /** A thread on one environment; structurally the contracts' `ScopedThreadRef`. */
 export interface CallThreadRef<EnvironmentId extends string = string> {
@@ -164,6 +196,13 @@ export interface LocalVoiceRoutes {
   readonly audio: (id: number) => Promise<string | null>;
 }
 
+/** The local engine's running audio loop. */
+export interface LocalVoiceHandle {
+  readonly stop: () => void;
+  /** Changes the pause that ends an utterance, from the next one. */
+  readonly setEndSilenceMs?: (ms: number) => void;
+}
+
 export interface LocalSpeechItem {
   readonly id: number;
   readonly text: string;
@@ -182,8 +221,13 @@ export interface CallPlatform<Microphone, EnvironmentId extends string = string>
   readonly openLocal: (
     microphone: Microphone,
     routes: LocalVoiceRoutes,
-    handlers: { readonly onHeard: () => void; readonly onSpeaking: () => void },
-  ) => Promise<{ readonly stop: () => void }>;
+    handlers: {
+      readonly onHeard: () => void;
+      readonly onSpeaking: () => void;
+      /** The pause that ends an utterance; omitted, the detector's default. */
+      readonly endSilenceMs?: number | undefined;
+    },
+  ) => Promise<LocalVoiceHandle>;
   /** Whether a start failure means the microphone permission was refused. */
   readonly isMicrophoneDenied: (error: unknown) => boolean;
 }
@@ -247,6 +291,11 @@ export interface VoiceCallController<Ref extends CallThreadRef> {
   readonly hangUp: () => Promise<void>;
   readonly setMuted: (muted: boolean) => void;
   readonly toggleMute: () => void;
+  /**
+   * Changes the pause before sending on the live call, from William's next turn: the local
+   * engine's detector here, and the server's end-of-turn wait. No call, nothing to do.
+   */
+  readonly setPause: (ms: number) => Promise<void>;
   /** Clears an ended call's bar. */
   readonly dismissCall: () => void;
   /** Reads the server's state of the live call: agent at work, pending request, transcript, end. */
@@ -274,6 +323,9 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     readonly platform: CallPlatform<Microphone, Ref["environmentId"]>;
     readonly environmentId: Ref["environmentId"];
     stop: () => void;
+    setEndSilenceMs: (ms: number) => void;
+    /** Pause changes go to the server one after another, so the last one wins. */
+    pauseSent: Promise<void>;
   }
   let connection: Connection | null = null;
   const idle = idleVoiceCall as VoiceCallState<Ref>;
@@ -396,6 +448,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
       {
         onHeard: () => store.setState({ heardAt: input.now() }),
         onSpeaking: () => store.setState({ voiceAt: input.now() }),
+        endSilenceMs: input.endOfTurnMs?.(),
       },
     );
     if (connection !== current) {
@@ -403,6 +456,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
       return;
     }
     current.stop = voice.stop;
+    current.setEndSilenceMs = (ms) => voice.setEndSilenceMs?.(ms);
     live(answer.callId);
   };
 
@@ -437,6 +491,8 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         platform,
         environmentId: threadRef.environmentId,
         stop: () => undefined,
+        setEndSilenceMs: () => undefined,
+        pauseSent: Promise.resolve(),
       };
       connection = current;
       if (engine === "local") await startLocalCall(current, threadRef, options?.continuesFrom);
@@ -460,8 +516,29 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     store.setState({ muted });
   };
 
+  const setPause = async (ms: number) => {
+    const current = connection;
+    const { callId, phase } = store.getState();
+    if (current === null || callId === null || phase !== "live") return;
+    const pause = clampPause(ms);
+    current.setEndSilenceMs(pause);
+    current.pauseSent = current.pauseSent.then(() =>
+      current.platform
+        .request(current.environmentId, VOICE_PAUSE_ROUTE, {
+          method: "POST",
+          body: JSON.stringify({ callId, endOfTurnMs: pause }),
+        })
+        .then(
+          () => undefined,
+          () => undefined,
+        ),
+    );
+    await current.pauseSent;
+  };
+
   return {
     startCall: (threadRef) => startCall(threadRef),
+    setPause,
     continueOnLocal: async () => {
       const state = store.getState();
       const from = cutOffEngine(state);

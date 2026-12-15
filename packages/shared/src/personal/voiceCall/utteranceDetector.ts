@@ -24,6 +24,8 @@ export interface UtteranceDetector {
   readonly push: (chunk: Float32Array) => void;
   /** Whether the voice is playing; speech must then be louder, so its echo doesn't cut in. */
   readonly setPlaying: (playing: boolean) => void;
+  /** Changes the silence that ends an utterance, from now on (the one in progress too). */
+  readonly setEndSilenceMs: (ms: number) => void;
 }
 
 /** Energy-based voice-activity detection with an adaptive noise floor. */
@@ -33,10 +35,8 @@ export function createUtteranceDetector(handlers: {
   /** This much silence ends an utterance; a mid-thought pause shorter than it doesn't. */
   readonly endSilenceMs?: number | undefined;
 }): UtteranceDetector {
-  const endChunks = Math.max(
-    1,
-    Math.round((handlers.endSilenceMs ?? DEFAULT_END_SILENCE_MS) / CHUNK_MS),
-  );
+  const chunksFor = (ms: number) => Math.max(1, Math.round(ms / CHUNK_MS));
+  let endChunks = chunksFor(handlers.endSilenceMs ?? DEFAULT_END_SILENCE_MS);
   let floor = MIN_THRESHOLD / FLOOR_FACTOR;
   let playing = false;
   let loud = 0;
@@ -66,6 +66,9 @@ export function createUtteranceDetector(handlers: {
   return {
     setPlaying: (next) => {
       playing = next;
+    },
+    setEndSilenceMs: (ms) => {
+      endChunks = chunksFor(ms);
     },
     push: (chunk) => {
       const level = rms(chunk);

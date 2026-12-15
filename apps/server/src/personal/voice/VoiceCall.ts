@@ -37,6 +37,7 @@ import * as SpeechService from "../../speech/SpeechService.ts";
  */
 const CALL_ROUTE = "/api/personal/voice/call";
 const HANGUP_ROUTE = "/api/personal/voice/hangup";
+const PAUSE_ROUTE = "/api/personal/voice/pause";
 const LOCAL_HEAR_ROUTE = "/api/personal/voice/local/hear";
 const LOCAL_SPEECH_ROUTE = "/api/personal/voice/local/speech";
 const LOCAL_AUDIO_ROUTE = "/api/personal/voice/local/audio";
@@ -60,6 +61,7 @@ const clampEndOfTurn = (ms: number | undefined) =>
     ? undefined
     : Math.min(END_OF_TURN_RANGE.max, Math.max(END_OF_TURN_RANGE.min, Math.round(ms)));
 const HangupBody = Schema.Struct({ callId: Schema.String });
+const PauseBody = Schema.Struct({ callId: Schema.String, endOfTurnMs: Schema.Number });
 /** One utterance: 16 kHz mono Float32 PCM, base64. */
 const HearBody = Schema.Struct({ callId: Schema.String, pcm: Schema.String });
 
@@ -345,6 +347,25 @@ const routes = (broker: VoiceBroker) =>
         if (body._tag === "None") return HttpServerResponse.text("Bad Request", { status: 400 });
         const known = yield* broker.hangup(body.value.callId);
         return HttpServerResponse.jsonUnsafe({ ended: known });
+      }),
+    ),
+    HttpRouter.add(
+      "POST",
+      PAUSE_ROUTE,
+      Effect.gen(function* () {
+        yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const body = yield* request.json.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(PauseBody)),
+          Effect.option,
+        );
+        const ms = body._tag === "None" ? undefined : clampEndOfTurn(body.value.endOfTurnMs);
+        if (body._tag === "None" || ms === undefined)
+          return HttpServerResponse.text("Bad Request", { status: 400 });
+        const live = yield* broker.setPause(body.value.callId, ms);
+        return live
+          ? HttpServerResponse.jsonUnsafe({ endOfTurnMs: ms })
+          : HttpServerResponse.text("Not Found", { status: 404 });
       }),
     ),
   );

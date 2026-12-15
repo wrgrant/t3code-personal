@@ -300,3 +300,64 @@ it("drives the desktop's menu bar for a Codex call and a local call, silently", 
   }
   useVoiceCallSettings.setState({ engine: "codex" });
 });
+
+it("tunes the pause before sending mid-call, for Codex and local, from the bar and the menu bar", async () => {
+  for (const engine of ["codex", "local"] as const) {
+    useVoiceCallSettings.setState({ engine, endOfTurnMs: 1_500 });
+    using call = fakeCall();
+    await using screen = await render(<Composer />, { router: false });
+    let menuPause: number | null = null;
+    const main: { send: ((action: CallAnywhereAction) => void) | null } = { send: null };
+    const connection = connectCallAnywhere(
+      {
+        publish: (snapshot) => void (menuPause = snapshot.pauseMs),
+        onAction: (listener) => {
+          main.send = listener;
+          return () => void (main.send = null);
+        },
+      },
+      { threadTitle: () => "Voice thread", openThread: () => undefined },
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Call this thread" }));
+    await expect.element(screen.getByRole("button", { name: "Hang up" })).toBeVisible();
+    expect(call.calls[0]?.body).toMatchObject({ engine, endOfTurnMs: 1_500 });
+    await expect.poll(() => menuPause).toBe(1_500);
+
+    const pauseSent = () =>
+      call.calls.filter((request) => request.route === "/api/personal/voice/pause");
+    await userEvent.click(screen.getByRole("button", { name: "Pause before sending: 1.5 s" }));
+    await userEvent.click(page.getByRole("button", { name: "Longer pause" }));
+    await expect.poll(() => pauseSent().length).toBe(1);
+    expect(pauseSent()[0]?.body).toEqual({ callId: "live_test", endOfTurnMs: 1_750 });
+    // The setting follows, so the next call starts at the tuned value too.
+    expect(useVoiceCallSettings.getState().endOfTurnMs).toBe(1_750);
+    expect(menuPause).toBe(1_750);
+    await expect.element(page.getByText("1.75 s").first()).toBeVisible();
+
+    const keep = import.meta.env.VITE_VOICE_CALL_SHOTS === "1";
+    if (keep && engine === "codex")
+      for (const theme of ["light", "dark"] as const) {
+        document.documentElement.classList.toggle("dark", theme === "dark");
+        document.body.style.background = theme === "dark" ? "#0b0b0c" : "#ffffff";
+        await page.screenshot({ path: `__screenshots__/call-pause-${theme}.png` });
+      }
+    document.documentElement.classList.remove("dark");
+    document.body.style.background = "";
+    await userEvent.keyboard("{Escape}");
+
+    // The menu bar's Shorter Pause takes two steps back, the same way.
+    main.send?.("pause-shorter");
+    main.send?.("pause-shorter");
+    await expect.poll(() => pauseSent().length).toBe(3);
+    expect(pauseSent().at(-1)?.body).toEqual({ callId: "live_test", endOfTurnMs: 1_250 });
+    expect(useVoiceCallSettings.getState().endOfTurnMs).toBe(1_250);
+    await expect
+      .element(screen.getByRole("button", { name: "Pause before sending: 1.25 s" }))
+      .toBeVisible();
+
+    await userEvent.click(screen.getByRole("button", { name: "Hang up" }));
+    await expect.element(screen.getByText("Call ended")).toBeVisible();
+    connection.dispose();
+  }
+  useVoiceCallSettings.setState({ engine: "codex", endOfTurnMs: 1_500 });
+});

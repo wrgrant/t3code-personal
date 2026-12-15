@@ -18,6 +18,8 @@ export interface LocalVoiceLoop {
   /** Feeds one 100 ms chunk of 16 kHz mono PCM. */
   readonly push: (chunk: Float32Array) => void;
   readonly stop: () => void;
+  /** Changes the silence that ends an utterance, from now on. */
+  readonly setEndSilenceMs: (ms: number) => void;
 }
 
 const POLL_MS = 400;
@@ -108,6 +110,7 @@ export function createLocalVoiceLoop(input: {
     push: (chunk) => {
       if (!stopped) detector.push(chunk);
     },
+    setEndSilenceMs: detector.setEndSilenceMs,
     stop: () => {
       stopped = true;
       if (timer !== undefined) timers.clearTimeout(timer as never);

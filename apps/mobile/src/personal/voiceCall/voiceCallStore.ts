@@ -19,6 +19,7 @@ import { mediaDevices, type MediaStream, RTCPeerConnection } from "react-native-
 
 import { requestEnvironmentRoute } from "../environmentRoute";
 import { type AudioRoute, nativeCall } from "./nativeCall";
+import { createPauseSetting } from "./pauseSetting";
 
 /**
  * The phone's platform for the shared voice call (`packages/shared/src/personal/voiceCall/`):
@@ -30,6 +31,8 @@ export type PhoneCallState = VoiceCallState<ScopedThreadRef> & {
   readonly callKit: boolean;
   readonly route: AudioRoute | null;
   readonly engine: VoiceCallEngine;
+  /** The pause before sending, in ms (0.5–3 s). */
+  readonly pauseMs: number;
 };
 
 const ENGINE_KEY = "t3personal.voiceCallEngine";
@@ -39,11 +42,21 @@ function savedEngine(): VoiceCallEngine {
   return VOICE_CALL_ENGINES.find((engine) => engine === saved) ?? "codex";
 }
 
+const pauseSetting = createPauseSetting({
+  load: (key) => Settings.get(key),
+  save: (key, value) => Settings.set({ [key]: value }),
+  apply: (ms) => {
+    store.setState({ pauseMs: ms } as Partial<PhoneCallState>);
+    void controller.setPause(ms);
+  },
+});
+
 let state: PhoneCallState = {
   ...(idleVoiceCall as VoiceCallState<ScopedThreadRef>),
   callKit: false,
   route: null,
   engine: savedEngine(),
+  pauseMs: pauseSetting.read(),
 };
 const listeners = new Set<() => void>();
 
@@ -70,6 +83,11 @@ export function useVoiceCall<T>(select: (state: PhoneCallState) => T): T {
     () => select(state),
     () => select(state),
   );
+}
+
+/** Saves the pause before sending; a live call uses it from William's next turn. */
+export function setVoiceCallPause(ms: number) {
+  pauseSetting.set(ms);
 }
 
 export function setVoiceCallEngine(engine: VoiceCallEngine) {
@@ -166,6 +184,7 @@ function phonePlatform(
           pcm.remove();
           loop.stop();
         },
+        setEndSilenceMs: loop.setEndSilenceMs,
       };
     },
   };
@@ -179,6 +198,7 @@ const controller = createVoiceCallController({
   // The call's own engine: a call continued after a cut-off runs local whatever the default.
   platform: () => phonePlatform(state.callEngine ?? state.engine, callTitle),
   engine: () => state.engine,
+  endOfTurnMs: () => state.pauseMs,
   onLive: () => {
     void nativeCall?.connected();
     store.setState({ route: nativeCall?.route() ?? null } as Partial<PhoneCallState>);

@@ -57,6 +57,23 @@ describe("utterance detector", () => {
     expect(events).toEqual(["start", "utterance"]);
   });
 
+  it("changes its window mid-call, so the next pause is judged by the new one", () => {
+    const { detect, events, feed } = detector();
+    feed(0.2, 10);
+    feed(0.002, 10);
+    // 1 s of quiet under the 1.5 s default: still one utterance.
+    expect(events).toEqual(["start"]);
+    detect.setEndSilenceMs(500);
+    feed(0.002, 1);
+    expect(events).toEqual(["start", "utterance"]);
+    detect.setEndSilenceMs(3_000);
+    feed(0.2, 10);
+    feed(0.002, 20);
+    expect(events).toEqual(["start", "utterance", "start"]);
+    feed(0.002, 10);
+    expect(events).toEqual(["start", "utterance", "start", "utterance"]);
+  });
+
   it("ignores a click too short to be speech", () => {
     const { events, feed } = detector();
     feed(0.002, 10);

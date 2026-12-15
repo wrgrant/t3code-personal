@@ -4,6 +4,8 @@ import {
   callStatus,
   cutOffEngine,
   formatCallTime,
+  formatPause,
+  PAUSE_CHOICES_MS,
   type VoiceCallEngine,
 } from "@t3tools/shared/personal/voiceCall";
 import { useGT } from "gt-react-native";
@@ -19,6 +21,7 @@ import {
   hangUp,
   type PhoneCallState,
   setVoiceCallEngine,
+  setVoiceCallPause,
   startCall,
   toggleMute,
   useVoiceCall,
@@ -81,26 +84,74 @@ const STATUS_DOT: Record<CallStatus, string> = {
   muted: "bg-foreground-muted",
 };
 
+interface SheetWords {
+  readonly title: string;
+  readonly cancel: string;
+  readonly pause: string;
+  readonly pauseHint: string;
+}
+
+/** The pause before sending, 0.5–3 s; a live call uses the choice from William's next turn. */
+function choosePause(words: SheetWords, current: number) {
+  if (Platform.OS !== "ios") return;
+  ActionSheetIOS.showActionSheetWithOptions(
+    {
+      title: words.pause,
+      message: words.pauseHint,
+      options: [
+        ...PAUSE_CHOICES_MS.map((ms) =>
+          ms === current ? `${formatPause(ms)} ✓` : formatPause(ms),
+        ),
+        words.cancel,
+      ],
+      cancelButtonIndex: PAUSE_CHOICES_MS.length,
+      destructiveButtonIndex: undefined,
+      userInterfaceStyle: undefined,
+    },
+    (index) => {
+      const ms = PAUSE_CHOICES_MS[index];
+      if (ms !== undefined && ms !== current) setVoiceCallPause(ms);
+    },
+  );
+}
+
+/** Long-press on the call button: the voice, and the pause before sending. */
 function chooseEngine(
   labels: Record<VoiceCallEngine, string>,
-  words: { readonly title: string; readonly cancel: string },
+  words: SheetWords,
   current: VoiceCallEngine,
+  pauseMs: number,
 ) {
   const engines: ReadonlyArray<VoiceCallEngine> = ["codex", "local", "openai"];
   if (Platform.OS !== "ios") return;
   ActionSheetIOS.showActionSheetWithOptions(
     {
       title: words.title,
-      options: [...engines.map((engine) => labels[engine]), words.cancel],
-      cancelButtonIndex: engines.length,
+      options: [
+        ...engines.map((engine) => labels[engine]),
+        `${words.pause}: ${formatPause(pauseMs)}`,
+        words.cancel,
+      ],
+      cancelButtonIndex: engines.length + 1,
       destructiveButtonIndex: undefined,
       userInterfaceStyle: undefined,
     },
     (index) => {
+      if (index === engines.length) return choosePause(words, pauseMs);
       const engine = engines[index];
       if (engine !== undefined && engine !== current) setVoiceCallEngine(engine);
     },
   );
+}
+
+function useSheetWords(): SheetWords {
+  const gt = useGT();
+  return {
+    title: gt`Voice`,
+    cancel: gt`Cancel`,
+    pause: gt`Pause before sending`,
+    pauseHint: gt`How long you can pause mid-thought before it sends. Applies from your next turn.`,
+  };
 }
 
 /** The composer's call button: starts a call on this thread (the bar hangs up). */
@@ -113,8 +164,10 @@ export function VoiceCallButton(props: {
 }) {
   const gt = useGT();
   const labels = useEngineLabels();
+  const words = useSheetWords();
   const phase = useVoiceCall((state) => state.phase);
   const engine = useVoiceCall((state) => state.engine);
+  const pauseMs = useVoiceCall((state) => state.pauseMs);
   const callThread = useVoiceCall((state) => state.threadRef);
   if (props.hidden === true) return null;
   const onThisThread =
@@ -128,7 +181,7 @@ export function VoiceCallButton(props: {
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={busy ? gt`On a call in another thread` : gt`Call this thread`}
-      accessibilityHint={gt`Long-press to choose the voice`}
+      accessibilityHint={gt`Long-press to choose the voice and the pause before sending`}
       disabled={busy}
       className="size-[44px] shrink-0 items-center justify-center active:opacity-70"
       style={{ opacity: busy ? 0.4 : 1 }}
@@ -138,7 +191,7 @@ export function VoiceCallButton(props: {
           props.title,
         )
       }
-      onLongPress={() => chooseEngine(labels, { title: gt`Voice`, cancel: gt`Cancel` }, engine)}
+      onLongPress={() => chooseEngine(labels, words, engine, pauseMs)}
       testID="voice-call-button"
     >
       <SymbolView
@@ -175,6 +228,7 @@ export function VoiceCallBar(props: {
   const label = useStatusLabel();
   const labels = useEngineLabels();
   const routeLabel = useRouteLabel();
+  const words = useSheetWords();
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const active = state.phase === "connecting" || state.phase === "live";
   const now = useNow(active);
@@ -279,6 +333,26 @@ export function VoiceCallBar(props: {
           {route === null ? "" : ` · ${route}`}
         </Text>
       </Pressable>
+      {state.phase === "live" ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Pause before sending: ${formatPause(state.pauseMs)}`}
+          accessibilityHint={gt`Changes it from your next turn`}
+          className="h-[40px] flex-row items-center gap-1 px-2 active:opacity-70"
+          onPress={() => choosePause(words, state.pauseMs)}
+          testID="voice-call-pause"
+        >
+          <SymbolView
+            name={{ ios: "hourglass", android: "edit" }}
+            size={14}
+            tintColorClassName="accent-icon-muted"
+            type="monochrome"
+          />
+          <Text className="text-sm text-foreground-muted" style={{ fontVariant: ["tabular-nums"] }}>
+            {formatPause(state.pauseMs)}
+          </Text>
+        </Pressable>
+      ) : null}
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={state.muted ? gt`Unmute` : gt`Mute`}

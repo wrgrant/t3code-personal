@@ -1,6 +1,7 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import {
   type CallPlatform,
+  clampPause,
   createVoiceCallController,
   idleVoiceCall,
   type VoiceCallState as SharedCallState,
@@ -132,3 +133,13 @@ const controller = createVoiceCallController({
 
 export const { startCall, continueOnLocal, hangUp, toggleMute, dismissCall, refreshCall } =
   controller;
+
+/**
+ * Sets the pause before sending: saved as the setting, and applied to a live call from William's
+ * next turn (the call bar, the menu bar and Settings all change it here).
+ */
+export function setCallPause(ms: number): Promise<void> {
+  const pause = clampPause(ms);
+  useVoiceCallSettings.setState({ endOfTurnMs: pause });
+  return controller.setPause(pause);
+}

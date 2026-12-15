@@ -1,4 +1,9 @@
-import { VOICE_CALL_ENGINES, type VoiceCallEngine } from "@t3tools/shared/personal/voiceCall";
+import {
+  DEFAULT_PAUSE_MS,
+  PAUSE_CHOICES_MS,
+  VOICE_CALL_ENGINES,
+  type VoiceCallEngine,
+} from "@t3tools/shared/personal/voiceCall";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
@@ -9,8 +14,8 @@ import { createJSONStorage, persist } from "zustand/middleware";
 export { VOICE_CALL_ENGINES, type VoiceCallEngine };
 
 /** How long a silence ends William's turn: the choices Settings offers, and the default. */
-export const END_OF_TURN_CHOICES_MS = [1_000, 1_500, 2_000, 2_500, 3_000] as const;
-export const DEFAULT_END_OF_TURN_MS = 1_500;
+export const END_OF_TURN_CHOICES_MS = PAUSE_CHOICES_MS;
+export const DEFAULT_END_OF_TURN_MS = DEFAULT_PAUSE_MS;
 
 export interface VoiceCallSettings {
   readonly engine: VoiceCallEngine;

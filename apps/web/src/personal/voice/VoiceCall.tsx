@@ -1,6 +1,21 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { MicIcon, MicOffIcon, PhoneIcon, PhoneOffIcon, XIcon } from "lucide-react";
+import {
+  formatPause,
+  PAUSE_MAX_MS,
+  PAUSE_MIN_MS,
+  stepPause,
+} from "@t3tools/shared/personal/voiceCall";
+import {
+  HourglassIcon,
+  MicIcon,
+  MicOffIcon,
+  MinusIcon,
+  PhoneIcon,
+  PhoneOffIcon,
+  PlusIcon,
+  XIcon,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 
 import {
@@ -10,6 +25,7 @@ import {
 } from "~/components/chat/ComposerControl";
 import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { cn } from "~/lib/utils";
+import { DEFAULT_END_OF_TURN_MS, useVoiceCallSettings } from "./voiceCallSettings";
 import {
   type CallStatus,
   callStatus,
@@ -19,6 +35,7 @@ import {
   formatCallTime,
   hangUp,
   refreshCall,
+  setCallPause,
   startCall,
   toggleMute,
   useVoiceCallStore,
@@ -107,7 +124,64 @@ function CallTranscript({ state }: { state: VoiceCallState }) {
   );
 }
 
-/** The live call: who has the floor, the running time, mute and hang up. */
+/**
+ * The pause before sending, tunable mid-call: shorter or longer by a quarter second, applied from
+ * William's next turn and saved as the setting.
+ */
+function PauseControl({ size }: { size: ComposerControlSize }) {
+  const gt = useGT();
+  const pause = useVoiceCallSettings((settings) => settings.endOfTurnMs ?? DEFAULT_END_OF_TURN_MS);
+  return (
+    <Popover>
+      <PopoverTrigger
+        render={
+          <ComposerControl
+            size={size}
+            aria-label={gt`Pause before sending: ${formatPause(pause)}`}
+            title={gt`Pause before sending`}
+          />
+        }
+        data-voice-call-pause
+      >
+        <ComposerControlIcon icon={HourglassIcon} size={size} />
+        <span data-composer-control-label className="tabular-nums">
+          {formatPause(pause)}
+        </span>
+      </PopoverTrigger>
+      <PopoverPopup side="top" align="center" aria-label={gt`Pause before sending`}>
+        <div className="flex flex-col gap-2" data-voice-call-pause-panel>
+          <p className="font-medium text-sm">{gt`Pause before sending`}</p>
+          <div className="flex items-center justify-between gap-2">
+            <ComposerControl
+              size="sm"
+              aria-label={gt`Shorter pause`}
+              disabled={pause <= PAUSE_MIN_MS}
+              onClick={() => void setCallPause(stepPause(pause, -1))}
+            >
+              <ComposerControlIcon icon={MinusIcon} size="sm" />
+            </ComposerControl>
+            <span className="min-w-16 text-center text-lg tabular-nums" aria-live="polite">
+              {formatPause(pause)}
+            </span>
+            <ComposerControl
+              size="sm"
+              aria-label={gt`Longer pause`}
+              disabled={pause >= PAUSE_MAX_MS}
+              onClick={() => void setCallPause(stepPause(pause, 1))}
+            >
+              <ComposerControlIcon icon={PlusIcon} size="sm" />
+            </ComposerControl>
+          </div>
+          <p className="max-w-56 text-muted-foreground text-xs">
+            {gt`How long you can pause mid-thought before it sends. Applies from your next turn.`}
+          </p>
+        </div>
+      </PopoverPopup>
+    </Popover>
+  );
+}
+
+/** The live call: who has the floor, the running time, the pause, mute and hang up. */
 export function CallBar({
   size = "sm",
   floating = false,
@@ -205,6 +279,7 @@ export function CallBar({
       >
         {formatCallTime(elapsed)}
       </span>
+      {state.phase === "live" ? <PauseControl size={size} /> : null}
       <ComposerControl
         size={size}
         aria-label={state.muted ? gt`Unmute` : gt`Mute`}
