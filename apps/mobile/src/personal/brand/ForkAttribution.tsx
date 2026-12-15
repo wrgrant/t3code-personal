@@ -9,7 +9,7 @@ import { AppText as Text } from "../../components/ui/AppText";
  * The JavaScript's own label. Bump it in a change you publish over the air
  * (scripts/personal/phone/publish-update) to see on the phone which JavaScript it runs.
  */
-export const PHONE_JS_LABEL = "JS 4.0";
+export const PHONE_JS_LABEL = "JS 4.1";
 
 /** Which native build and which JavaScript the phone runs: its build's own, or an update. */
 export function phoneVersionLine(): string {
