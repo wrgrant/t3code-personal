@@ -412,10 +412,10 @@ describe("the call controller", () => {
     expect(fake.calls[0]?.body).toEqual({ threadId: "thread-1", sdp: "", engine: "local" });
     controller.toggleMute();
     expect(fake.enabled).toEqual([false]);
-    await fake.local.routes?.hear(new Float32Array(4));
+    await fake.local.routes?.hear(new Float32Array(4), false);
     expect(fake.calls.some((call) => call.route.includes("/local/hear"))).toBe(false);
     controller.setMuted(false);
-    await fake.local.routes?.hear(new Float32Array(4));
+    await fake.local.routes?.hear(new Float32Array(4), false);
     expect(fake.calls.at(-1)?.route).toBe("/api/personal/voice/local/hear?callId=call-1");
   });
 });
@@ -493,6 +493,42 @@ describe("the local voice loop", () => {
     await vi.advanceTimersByTimeAsync(10);
     speakNormally(loop);
     expect(heard).toHaveLength(1);
+    loop.stop();
+    vi.useRealTimers();
+  });
+
+  it("sends a turn longer than 30 s in pieces, one at a time and in order", async () => {
+    vi.useFakeTimers();
+    const sent: Array<string> = [];
+    let finishFirst: (() => void) | null = null;
+    const loop = createLocalVoiceLoop({
+      routes: {
+        hear: (_pcm, continues) => {
+          sent.push(continues ? "piece" : "end");
+          if (sent.length > 1) return Promise.resolve();
+          // Parakeet is still on the first piece when the turn ends.
+          return new Promise<void>((resolve) => {
+            finishFirst = resolve;
+          });
+        },
+        speech: async () => [],
+        audio: async () => null,
+      },
+      player: { play: async () => undefined, stop: () => undefined },
+      onHeard: () => undefined,
+      onSpeaking: () => undefined,
+    });
+    for (let index = 0; index < 10; index++) loop.push(quiet());
+    // 33 s of talk, a breath every second.
+    for (let second = 0; second < 33; second++) {
+      for (let index = 0; index < 9; index++) loop.push(normal());
+      loop.push(quiet());
+    }
+    for (let index = 0; index < 16; index++) loop.push(quiet());
+    expect(sent).toEqual(["piece"]);
+    finishFirst!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toEqual(["piece", "end"]);
     loop.stop();
     vi.useRealTimers();
   });

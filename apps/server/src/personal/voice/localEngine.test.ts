@@ -50,6 +50,45 @@ describe("local engine", () => {
     }),
   );
 
+  it.effect("joins a long turn's 30 s pieces into one turn, sent when he stops", () =>
+    Effect.gen(function* () {
+      const local = makeLocalEngine({
+        transcribe: (pcm) => Effect.succeed(new TextDecoder().decode(pcm)),
+        synthesize: (text) => Effect.succeed(encoder.encode(`mp3:${text}`)),
+      });
+      const session = yield* local.engine.start({ apiKey: null, sdpOffer: "", instructions: "" });
+      const events: Array<VoiceEngineEvent> = [];
+      yield* session.attach((event) => events.push(event));
+      const hear = local.session(session.id)!.hear;
+
+      yield* hear(encoder.encode("I have a bench power supply, although frankly,"), true);
+      yield* hear(encoder.encode("I barely use it"), true);
+      assert.isFalse(events.some((event) => event.type === "delegation"));
+      // Silence ends the turn; its last piece can be empty.
+      yield* hear(encoder.encode(""));
+      assert.deepStrictEqual(
+        events.filter((event) => event.type === "delegation"),
+        [
+          {
+            type: "delegation",
+            id: "utt-1",
+            offsetMs: 0,
+            text: "I have a bench power supply, although frankly, I barely use it",
+          },
+        ],
+      );
+      // The next turn starts fresh.
+      yield* hear(encoder.encode("next thing"));
+      assert.deepStrictEqual(events.at(-1), {
+        type: "delegation",
+        id: "utt-2",
+        offsetMs: 0,
+        text: "next thing",
+      });
+      session.close();
+    }),
+  );
+
   it.effect(
     "says at call start when it has no voice to speak with, and logs a failure once",
     () => {

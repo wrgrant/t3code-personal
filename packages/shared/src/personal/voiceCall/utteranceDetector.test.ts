@@ -10,8 +10,8 @@ function detector() {
   const utterances: Array<Float32Array> = [];
   const detect = createUtteranceDetector({
     onSpeechStart: () => events.push("start"),
-    onUtterance: (pcm) => {
-      events.push("utterance");
+    onUtterance: (pcm, continues) => {
+      events.push(continues ? "piece" : "utterance");
       utterances.push(pcm);
     },
   });
@@ -93,8 +93,37 @@ describe("utterance detector", () => {
   });
 });
 
+describe("a turn longer than 30 s", () => {
+  it("goes in 30 s pieces and ends only when he stops", () => {
+    const { events, utterances, feed } = detector();
+    feed(0.002, 10);
+    // 70 s of talk, a breath every second.
+    for (let second = 0; second < 70; second++) {
+      feed(0.2, 9);
+      feed(0.002, 1);
+    }
+    expect(events).toEqual(["start", "piece", "piece"]);
+    feed(0.002, 16);
+    expect(events).toEqual(["start", "piece", "piece", "utterance"]);
+    // Every chunk he said is in one piece or another.
+    const total = utterances.reduce((size, pcm) => size + pcm.length, 0);
+    expect(total).toBeGreaterThanOrEqual(700 * 1_600);
+  });
+
+  it("sends the turn's end even when he stops right after a piece", () => {
+    const { events, feed } = detector();
+    feed(0.002, 10);
+    for (let second = 0; second < 30; second++) {
+      feed(0.2, 9);
+      feed(0.002, 1);
+    }
+    feed(0.002, 16);
+    expect(events).toEqual(["start", "piece", "utterance"]);
+  });
+});
+
 describe("a steady sound in the room (a TV, a fan)", () => {
-  it("doesn't hold William's utterance open until the 30 s cap", () => {
+  it("doesn't hold William's turn open while the TV plays", () => {
     const { events, feed } = detector();
     feed(0.002, 10);
     feed(0.2, 20);

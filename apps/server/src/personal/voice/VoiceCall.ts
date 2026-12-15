@@ -71,7 +71,12 @@ const clampEndOfTurn = (ms: number | undefined) =>
 const HangupBody = Schema.Struct({ callId: Schema.String });
 const PauseBody = Schema.Struct({ callId: Schema.String, endOfTurnMs: Schema.Number });
 /** One utterance: 16 kHz mono Float32 PCM, base64. */
-const HearBody = Schema.Struct({ callId: Schema.String, pcm: Schema.String });
+const HearBody = Schema.Struct({
+  callId: Schema.String,
+  pcm: Schema.String,
+  /** A piece of a turn still going (older clients leave it out: each piece is a turn). */
+  continues: Schema.optional(Schema.Boolean),
+});
 
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
@@ -266,7 +271,10 @@ const localRoutes = (localSession: (callId: string) => LocalVoiceSession | undef
           );
           if (body._tag === "None") return HttpServerResponse.text("Bad Request", { status: 400 });
           const heard = yield* session
-            .hear(Uint8Array.from(Buffer.from(body.value.pcm, "base64")))
+            .hear(
+              Uint8Array.from(Buffer.from(body.value.pcm, "base64")),
+              body.value.continues ?? false,
+            )
             .pipe(Effect.result);
           if (heard._tag === "Failure")
             return HttpServerResponse.jsonUnsafe({ error: heard.failure.message }, { status: 502 });

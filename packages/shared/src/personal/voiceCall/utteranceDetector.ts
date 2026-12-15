@@ -7,7 +7,14 @@ const START_CHUNKS = 2;
 export const DEFAULT_END_SILENCE_MS = 1_500;
 const PRE_ROLL_CHUNKS = 3;
 const MIN_SPEECH_CHUNKS = 4;
-const MAX_UTTERANCE_CHUNKS = 300;
+/**
+ * The longest stretch sent for transcription at once (30 s). A longer turn goes in pieces marked
+ * `continues`, and the server joins them; only silence ends the turn.
+ */
+const MAX_SEGMENT_CHUNKS = 300;
+/** A turn still "going" after this many pieces (5 min) is a sound the floor never learned; it ends. */
+const MAX_PIECES = 10;
+const BREATH_SEARCH_CHUNKS = 30;
 /** Loudness over the room's noise floor that counts as speech; louder while the voice plays. */
 const FLOOR_FACTOR = 3;
 const MIN_THRESHOLD = 0.012;
@@ -31,7 +38,7 @@ export interface UtteranceDetector {
 /**
  * Speech has gaps between words and breaths; a sound that never dips for this long is the room
  * (a TV, a fan), and the floor rises to it. Without this, a steady sound louder than the quiet
- * room the floor learned counts as speech forever, and an utterance stays open to its 30 s cap.
+ * room the floor learned counts as speech forever, and an utterance never ends.
  */
 const NOISE_WINDOW_CHUNKS = 80;
 
@@ -106,7 +113,8 @@ export function createSpeechActivity(handlers: { readonly onChange: (speaking: b
 /** Energy-based voice-activity detection with an adaptive noise floor. */
 export function createUtteranceDetector(handlers: {
   readonly onSpeechStart: () => void;
-  readonly onUtterance: (pcm: Float32Array) => void;
+  /** `continues`: a 30 s piece of a turn still going; the turn ends with a piece without it. */
+  readonly onUtterance: (pcm: Float32Array, continues: boolean) => void;
   /** This much silence ends an utterance; a mid-thought pause shorter than it doesn't. */
   readonly endSilenceMs?: number | undefined;
 }): UtteranceDetector {
@@ -119,22 +127,47 @@ export function createUtteranceDetector(handlers: {
   let inSpeech = false;
   let recent: Array<Float32Array> = [];
   let utterance: Array<Float32Array> = [];
+  // Pieces of this turn already sent as `continues`; its end must be sent even if short.
+  let continued = false;
+  let pieces = 0;
+  // A piece is cut at his last breath in its final 3 s, so no word is split in two.
+  let lastBreath = -1;
 
-  const finish = () => {
-    const chunks = utterance;
-    const spoken = speechChunks;
-    inSpeech = false;
-    utterance = [];
-    speechChunks = 0;
-    quiet = 0;
-    if (spoken < MIN_SPEECH_CHUNKS) return;
+  const send = (chunks: ReadonlyArray<Float32Array>, continues: boolean) => {
     const pcm = new Float32Array(chunks.reduce((size, chunk) => size + chunk.length, 0));
     let offset = 0;
     for (const chunk of chunks) {
       pcm.set(chunk, offset);
       offset += chunk.length;
     }
-    handlers.onUtterance(pcm);
+    handlers.onUtterance(pcm, continues);
+  };
+
+  const finish = () => {
+    const chunks = utterance;
+    const spoken = speechChunks;
+    const ends = continued;
+    inSpeech = false;
+    utterance = [];
+    speechChunks = 0;
+    quiet = 0;
+    continued = false;
+    pieces = 0;
+    lastBreath = -1;
+    if (spoken < MIN_SPEECH_CHUNKS && !ends) return;
+    send(chunks, false);
+  };
+
+  // A turn past 30 s: send what's heard so far and keep listening for its end.
+  const sendPiece = () => {
+    if (++pieces >= MAX_PIECES) return finish();
+    const cut =
+      lastBreath >= utterance.length - BREATH_SEARCH_CHUNKS ? lastBreath + 1 : utterance.length;
+    send(utterance.slice(0, cut), true);
+    continued = true;
+    utterance = utterance.slice(cut);
+    speechChunks = utterance.length;
+    lastBreath = -1;
   };
 
   return {
@@ -161,8 +194,12 @@ export function createUtteranceDetector(handlers: {
       if (speech) {
         speechChunks++;
         quiet = 0;
-      } else quiet++;
-      if (quiet >= endChunks || utterance.length >= MAX_UTTERANCE_CHUNKS) finish();
+      } else {
+        quiet++;
+        lastBreath = utterance.length - 1;
+      }
+      if (quiet >= endChunks) finish();
+      else if (utterance.length >= MAX_SEGMENT_CHUNKS) sendPiece();
     },
   };
 }

@@ -57,6 +57,8 @@ export function createLocalVoiceLoop(input: {
     clearTimeout: clearTimeout.bind(globalThis),
   };
   let timer: unknown;
+  let hearing: Promise<void> = Promise.resolve();
+  let inFlight = 0;
 
   const detector = createUtteranceDetector({
     endSilenceMs: input.endSilenceMs,
@@ -69,10 +71,16 @@ export function createLocalVoiceLoop(input: {
       detector.setPlaying(false);
       player.stop();
     },
-    onUtterance: (pcm) => {
+    onUtterance: (pcm, continues) => {
       input.onHeard();
-      void routes.hear(pcm).catch((error: unknown) => {
-        input.onError?.(error instanceof Error ? error.message : String(error));
+      // One at a time, in order: the server joins a long turn's pieces as they arrive.
+      const send = () =>
+        routes.hear(pcm, continues).catch((error: unknown) => {
+          input.onError?.(error instanceof Error ? error.message : String(error));
+        });
+      inFlight++;
+      hearing = (inFlight === 1 ? send() : hearing.then(send)).finally(() => {
+        inFlight--;
       });
     },
   });

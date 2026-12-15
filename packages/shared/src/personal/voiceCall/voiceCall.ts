@@ -211,7 +211,8 @@ export interface PeerLink {
 
 /** The local engine's routes, as the platform's audio loop calls them. */
 export interface LocalVoiceRoutes {
-  readonly hear: (pcm: Float32Array) => Promise<void>;
+  /** `continues`: a piece of a turn still going; the server holds it until the turn's end. */
+  readonly hear: (pcm: Float32Array, continues: boolean) => Promise<void>;
   readonly speech: (after: number) => Promise<ReadonlyArray<LocalSpeechItem>>;
   /** MP3, base64. */
   readonly audio: (id: number) => Promise<string | null>;
@@ -544,11 +545,11 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     const voice = await platform.openLocal(
       current.microphone,
       {
-        hear: async (pcm) => {
+        hear: async (pcm, continues) => {
           if (store.getState().muted) return;
           await platform.request(environmentId, `${VOICE_LOCAL_ROUTE}/hear?${call}`, {
             method: "POST",
-            body: JSON.stringify({ callId: answer.callId, pcm: pcmToBase64(pcm) }),
+            body: JSON.stringify({ callId: answer.callId, pcm: pcmToBase64(pcm), continues }),
             timeoutMs: 30_000,
           });
         },
