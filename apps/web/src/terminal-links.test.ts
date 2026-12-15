@@ -169,6 +169,25 @@ describe("extractTerminalLinks", () => {
   });
 
   it.each([
+    ['│   on main.tf line 5, in resource "null_resource" "x":', "main.tf", "main.tf:5"],
+    ['  on broken.tf line 1, in resource "null_resource" "y":', "broken.tf", "broken.tf:1"],
+    ["  on vars.tf line 12:", "vars.tf", "vars.tf:12"],
+  ])("opens the root module file of the Terraform error %j at its line", (line, path, text) => {
+    const start = line.indexOf(path);
+    expect(extractTerminalLinks(line)).toEqual([
+      { kind: "path", text, start, end: start + path.length },
+    ]);
+  });
+
+  it.each([
+    "│   on my main.tf line 5, in resource",
+    "  on main.tf for details",
+    "  depends on main.tf line 5, in resource",
+  ])("leaves the bare name in %j unlinked", (line) => {
+    expect(extractTerminalLinks(line)).toEqual([]);
+  });
+
+  it.each([
     ["Theo's notes.md", `cat: "Theo's notes.md": No such file or directory`],
     ["Theo's docs/plan.md", `open "Theo's docs/plan.md"`],
   ])("finds the double-quoted path %j whose name has an apostrophe", (text, line) => {
@@ -376,21 +395,33 @@ describe("extractTerminalLinks", () => {
     ]);
   });
 
-  it.each([['  File "/home/dev/app/x.py", line 12, in f', "/home/dev/app/x.py"]])(
-    "opens the quoted path at the line that follows it in %s",
-    (line, path) => {
-      const start = line.indexOf(path);
-      expect(extractTerminalLinks(line)).toEqual([
-        { kind: "path", text: `${path}:12`, start, end: start + path.length },
-      ]);
-    },
-  );
+  it.each([
+    ['  File "/home/dev/app/x.py", line 12, in f', "/home/dev/app/x.py"],
+    [
+      "The error appears to be in '/home/dev/my play/site.yml': line 12, column 8, but may",
+      "/home/dev/my play/site.yml",
+    ],
+  ])("opens the quoted path at the line that follows it in %s", (line, path) => {
+    const start = line.indexOf(path);
+    expect(extractTerminalLinks(line)).toEqual([
+      { kind: "path", text: `${path}:12`, start, end: start + path.length },
+    ]);
+  });
 
   it.each([
     ["./deploy.sh: 3: nosuchcmd: not found", "./deploy.sh:3"],
     ['./deploy: 12: Syntax error: "fi" unexpected (expecting "then")', "./deploy:12"],
     ["./app.log: 3: not found in cache", "./app.log"],
     ["./app.log: 3: started", "./app.log"],
+    ["./build.log: 3: compiler: Illegal option --verbose", "./build.log"],
+    ["./deploy.sh: 2: set: Illegal option -o pipefail", "./deploy.sh:2"],
+    ["./deploy.sh: 4: cd: can't cd to build", "./deploy.sh:4"],
+    ["./deploy.sh: 5: exit: Illegal number: abc", "./deploy.sh:5"],
+    ["./deploy.sh: 6: shift: can't shift that many", "./deploy.sh:6"],
+    ['./deploy.sh: 7: arithmetic expression: expecting primary: "1+"', "./deploy.sh:7"],
+    ["./deploy.sh: 8: local: not in a function", "./deploy.sh:8"],
+    ["./deploy.sh: 9: r: is read only", "./deploy.sh:9"],
+    ["./deploy.sh: 10: read: arg count", "./deploy.sh:10"],
   ])("reads a line from the number after a path only in a dash error: %j", (line, text) => {
     expect(extractTerminalLinks(line)).toEqual([
       { kind: "path", text, start: 0, end: line.indexOf(":") },
