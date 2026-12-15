@@ -722,9 +722,12 @@ on its row (`workItems`).
   into one line under the title.
 - **The inbox** is Waiting on you. An item waits only through a card, which says what it `needs`
   (`input`, `review`, `go`, `do`) and may carry a `due` date. "Kind of ask" filters by need, with
-  counts (`needs` in the URL). Asks sort by due, then oldest first; each row shows its need, a due
-  chip (highlighted today, tomorrow or overdue), 📎 when the card has an attachment, and the
-  card's question under "Next action". Waiting items with no open card list under "No ask yet".
+  counts (`needs` in the URL). It reads the server's answerable view (`answerable.ts`): an ask
+  William can answer now has a current card (raised at the item's revision) and no future wake,
+  sorted by real deadline, then how many items it unblocks, then oldest. Each row shows its need, a
+  due chip (highlighted today, tomorrow or overdue), 📎 when the card has an attachment, and the
+  card's question under "Next action". Under All, items a wake defers list under "Deferred", even
+  past due, and those with no current card under "Awaiting its agent".
 - **Master-detail:** clicking a row, or j/k (arrows) then Enter, selects it; the list stays on the
   left and the pane on the right (`WorkDetailPane.tsx`) shows the card (`WorkItemDecisionCard`,
   the same card as above the composer) with its attachment, the card's first linked file in T3's
@@ -1436,6 +1439,97 @@ wakes join the same outbox and coalescing as the others. One event wakes with on
 every wake's notification summary names the item and the event, so the owner thread shows it as
 one quiet row rather than a message bubble. The wake reasons (`schemas.ts`) have no event kind, so an
 event rides as an assignment from `event:<kind>` (`eventRules.ts`).
+
+A `blocked` item says what it waits on (`blockedOn`, `dependencies.ts`): an `item` that must be
+done, a `card` that must be answered, a `pr` that must merge, a `date`, or an `event` in words. Each
+status is named from the owner's point of view: `worker on it` (the owner or its worker is doing
+it), `blocked` (waiting on something named in `blockedOn`), `waiting on William` (a card asks him).
+Agents' `item_add` and `item_update` refuse `blocked` without `blockedOn`, refuse an `event`
+dependency without a future `wakeAt` (the server follows the other kinds itself; a `date` becomes
+the wake), and refuse leaving an item `waiting on William` with no open card and no `wakeAt`. The
+CLI accepts what it always did (ea-jobs copies items with their status); items it writes, and items
+from before the rule, carry `flags` (`blocked without blockedOn`) instead. When an item closes as
+done, a card is answered or a pull request merges, every blocked item waiting on it marks that
+dependency resolved, and once all of its item, card and pr dependencies are resolved its owner
+wakes once (`Unblocked W5 …`). A dependency that is dropped resolves nothing: the owner wakes with
+`Dependency dropped` to replan. An item still blocked after its dependencies are done carries the
+flag `dependencies done, still blocked`.
+
+A wait on someone outside (`person`, with `expect`: what they should send) or an `event` carries
+its next follow-up as `wakeAt`, apart from the item's own `deadline` (an ISO date that never wakes
+anyone) and a card's `due`. The check wakes only the owner, with what to check (`Due W1 … · check:
+Plaid Support for a secure upload route · deadline 2026-12-18`); nothing chases anyone or prompts
+William. A new `wakeAt` replaces the check, and leaving `blocked` (an early reply) or closing the
+item cancels it. With honestly no date, an agent passes `noCheckDate: true`, and the wait shows in
+the owner's item health instead.
+
+An assignment can carry the requester's `eventId` for the request: the `messageId` of the
+`t3_thread_send` that asked, the same event id agent notes use (above), or a job run's id. Adding
+again with the same requester and id returns the same item and wakes no one twice, across restarts
+(`work_items_source_event`, unique per requester); the same words under another id are a new item.
+An assignment shows `uptake`: `not taken up` until its owner acts on it (links a worker, blocks it
+on something, asks a card, or changes its status), then `taken up <time>`. Being delivered, or a
+note edit, is not uptake, and nobody is asked for a read receipt; untaken requests show in the
+owner's item health.
+
+An agent closing an item as `done` gives its proof in the same `item_update`: `result` (what came
+of it), `proven` (`verified`, `built`, `staged`, `live`, or `acknowledged` when there is nothing to
+prove) and `evidence` (a test run, receipt, path, commit or URL; not for `acknowledged`). A bare
+close is refused with a message saying what to add, and nothing wakes. The requester's done wake
+carries exactly that scope (`Done <id> … · staged: … (evidence: …)`). The rule covers items made
+after it (`proof_rule` 1); older items, closes through a decision card, drops, and the CLI's writes
+close as before.
+
+The vault holds projects, areas of focus, goals and Someday/Maybe; work items are the agents' jobs.
+An item can point at the vault with `vaultRefs`, each `{kind: project | area | goal, ref}` where
+`ref` is a vault path or gtd-id (`p-jrcdnk`). They are references only: nothing is copied from the
+vault, nothing is inherited, and no registry is kept; an unlinked item is fine. On update the list
+is replaced (`[]` unlinks). `item_list` with `vaultRef` lists every thread's open items linked to a
+path, note name or gtd-id, so the vault's weekly review can find the agents' work on a project.
+
+T3 has no Someday or Parked status; Someday/Maybe lives in the vault. To pause a job, an agent drops
+it with `result` saying where the idea now lives (the vault's Someday/Maybe list or the project
+note). A dropped item never wakes or nags. To pick it up, reopen it (same id, the next revision, its
+history kept) or add a new item whose `links.resumes` names it; `resumes` must name a dropped item.
+
+An active item carries its owner's next step in `nextAction`: a few words, the ref or id of another
+item that is that step, or `"title"` when the title already says it. The turn block shows it
+(`next: …`) and the item's wakes carry it, so it survives a restart or a compacted thread. An open
+item with no live step (none, or a linked item that has closed), no wait the server follows, no
+future wake and no open card is what the owner's health review reports; vault links play no part.
+
+The owner's health review is `item_list` with `health: true` (`threadId: "*"` for every owner;
+`t3-items list --health [--thread <id>]` from a job). It lists only open items needing repair, each
+with its `flags`: blocked without `blockedOn`, dependencies done but still blocked, waiting on a
+person or event with no date, a request not taken up, a `wakeAt` that never fired, or, when none of
+those, no next step. It reads only: no writes, no wakes, no job, no alert; a rerun reports the same.
+
+Needs you, the sidebar's needs-you icon, `t3_list_decisions`, the Work page and the owner's turn
+block share one answerable view (`answerable.ts`). A waiting item is answerable only with a current
+card (its revision is the item's) and no future wake. A future wake defers it, even past its due
+date; a snooze past its deadline is told to the owner alone, in its health review. Anything else
+awaits the owner's repair: its turn block says William can't see it until it re-asks or moves it on.
+`t3_list_decisions` gives each card a `state` (`answerable`, `deferred`, `stale`) in the order to
+answer, and `waiting` lists waiting items with no card up. When a deferred item's wake comes, its
+owner is woken once to recheck; a settled card never comes back, and asking again raises a new one.
+
+An owner refreshes its open card by asking again with `expectedRevision` (the item's `revision`
+as it read it); a refresh of an item that changed since is refused. The same options and kind of
+ask amend the card in place: no new card, no notification, and the unsent answer William was typing
+stays. A change to what a click approves (options, intents, kind of ask) is refused unless the ask
+says what `changed`; then the item moves to a new revision, the old card is superseded (its history
+kept, reason `replaced: …`), and the new card opens with "What changed: …" above its question. Consent
+never carries over: William's answer to the replaced card, from a stale window or the phone, reaches
+the owner once as a `Late answer` wake for what that card asked, and he is told it approved nothing
+on the new card. Cards never push, so a refresh never notifies twice.
+
+Closing an item another thread assigned answers to that thread. Done wakes it with the result; a
+drop hands the item back (`Dropped <id> … · reason: … · handed back to replan, not done`), never as
+success or permission to go on. Agents must say why in `result` to drop an assignment. If the
+requester has its own item blocked on the dropped one, the handback names it and stands in for
+that item's `Dependency dropped` wake, so the requester wakes once; other threads' dependents wake
+to replan, and none of them resolve. Reopening the item before the handback is delivered cancels it,
+and a thread dropping its own (or William's) item wakes nobody.
 
 Use `t3_request_decision` in the owning thread with an item ref or ID, a question, a
 recommendation, optional choices and an optional `attachment` (the post, chart, page or links the

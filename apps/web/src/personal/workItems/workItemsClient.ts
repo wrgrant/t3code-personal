@@ -21,8 +21,16 @@ export interface WorkItem {
   /** While waiting on William: what his card asks of him, and by when (an ISO date). */
   readonly needs?: WorkItemNeeds;
   readonly due?: string;
-  /** The item's open decision card, in the Work index only. */
+  /** The item's current decision card, in the Work index only. */
   readonly card?: WorkItemCardSummary;
+  /**
+   * In the Work index, for a waiting or asked item: William can answer it now, a future wake
+   * defers it, or it awaits its agent's repair (no current card). `rank` is the order to answer in.
+   */
+  readonly ask?: "answerable" | "deferred" | "repair";
+  readonly rank?: number;
+  /** Open items an answer moves on. */
+  readonly unblocks?: number;
 }
 
 export const WORK_ITEM_NEEDS = ["input", "review", "go", "do"] as const;

@@ -29,10 +29,49 @@ export const WAITING: WorkItemStatus = "waiting on William";
 const CLOSED: ReadonlySet<WorkItemStatus> = new Set(["done", "dropped"]);
 export const isOpenStatus = (status: WorkItemStatus): boolean => !CLOSED.has(status);
 
+/**
+ * What a blocked item waits on (`blockedOn`). The server resolves `item` (that item done), `card`
+ * (that item's card answered) and `pr` (that pull request merged) itself and wakes the owner once
+ * every one is resolved; `date` resolves at its time; `event` is free text the owner checks at
+ * `wakeAt`.
+ */
+export const DEPENDENCY_KINDS = ["item", "card", "pr", "date", "event", "person"] as const;
+export type DependencyKind = (typeof DEPENDENCY_KINDS)[number];
+
+export interface Dependency {
+  readonly kind: DependencyKind;
+  /** An item id (item, card), a pull request URL (pr), an ISO time (date) or a description. */
+  readonly ref: string;
+  /** What the wait should bring, such as "a secure upload link" (`person` and `event`). */
+  readonly expect?: string | undefined;
+  /** Epoch ms when the server saw it resolve. */
+  readonly resolvedAt?: number | undefined;
+}
+
+/** Kinds the server watches and resolves on its own. */
+export const TRACKED_KINDS: ReadonlySet<DependencyKind> = new Set(["item", "card", "pr", "date"]);
+
+/** Where an item sits in William's vault: references only; the vault keeps the meaning. */
+export const VAULT_REF_KINDS = ["project", "area", "goal"] as const;
+export type VaultRefKind = (typeof VAULT_REF_KINDS)[number];
+
+export interface VaultRef {
+  readonly kind: VaultRefKind;
+  /** A vault path (`! GTD/z - projects/….md`) or a gtd-id (`p-jrcdnk`). */
+  readonly ref: string;
+}
+
+export type NextAction =
+  | { readonly text: string }
+  | { readonly item: string }
+  | { readonly title: true };
+
 export interface WorkItemLinks {
   readonly prUrl?: string | undefined;
   readonly workerThreadId?: string | undefined;
   readonly urls?: ReadonlyArray<string> | undefined;
+  /** The dropped (paused) item this one picks back up. */
+  readonly resumes?: string | undefined;
 }
 
 export interface WorkItem {
@@ -50,14 +89,47 @@ export interface WorkItem {
   readonly due: string | null;
   readonly links: WorkItemLinks;
   readonly note: string | null;
+  /** The item's own deadline (an ISO date), kept apart from `wakeAt` (the next check) and `due`. */
+  readonly deadline: string | null;
+  /** What a `blocked` item waits on; empty for any other status and for items blocked before it. */
+  readonly blockedOn: ReadonlyArray<Dependency>;
   /** Epoch ms. */
   readonly wakeAt: number | null;
   /** William's latest answer to a card on this item, in his words, and when (epoch ms). */
   readonly answer: WorkItemAnswer | null;
+  /**
+   * The owner's next concrete step: its words, `{ item }` for another item that is that step, or
+   * `{ title: true }` when the item's own title already says it.
+   */
+  readonly nextAction: NextAction | null;
+  /** The vault project, area or goal it serves; empty when unlinked. */
+  readonly vaultRefs: ReadonlyArray<VaultRef>;
+  /** The requester's id for the request that made it: a retry with the same id finds this item. */
+  readonly eventId: string | null;
+  /** When the owner first acted on an assignment (a worker, a wait, a card, a close); epoch ms. */
+  readonly takenUpAt: number | null;
+  /** What came of it, as its owner closed it: on a drop, why. */
+  readonly result: WorkItemResult | null;
+  /** Made under the proof rule: an agent closing it as done says what it proved (W88). */
+  readonly proofRequired: boolean;
   readonly wakeVersion: number;
   readonly revision: number;
   readonly createdAt: number;
   readonly updatedAt: number;
+}
+
+/**
+ * How far a close is proven: `verified` (checked by a test or observation), `built`, `staged`,
+ * `live` (seen running in release), or `acknowledged` (nothing to prove, such as a reply sent).
+ */
+export const PROOF_SCOPES = ["verified", "built", "staged", "live", "acknowledged"] as const;
+export type ProofScope = (typeof PROOF_SCOPES)[number];
+
+export interface WorkItemResult {
+  readonly text: string;
+  readonly proven?: ProofScope | undefined;
+  /** The checkable observation or existing artifact: a test run, a receipt, a path, a URL. */
+  readonly evidence?: string | undefined;
 }
 
 export interface WorkItemAnswer {
@@ -74,7 +146,12 @@ export interface WorkItemInput {
   readonly due?: string | undefined;
   readonly links?: WorkItemLinks | undefined;
   readonly note?: string | undefined;
+  readonly blockedOn?: ReadonlyArray<Dependency> | undefined;
+  readonly deadline?: string | undefined;
   readonly wakeAt?: number | undefined;
+  readonly eventId?: string | undefined;
+  readonly vaultRefs?: ReadonlyArray<VaultRef> | undefined;
+  readonly nextAction?: NextAction | undefined;
 }
 
 export interface WorkItemPatch {
@@ -89,9 +166,19 @@ export interface WorkItemPatch {
   /** `null` clears it. */
   readonly note?: string | null | undefined;
   /** `null` clears it. */
+  readonly deadline?: string | null | undefined;
+  /** Replaces the list; kept only while the item stays `blocked`. */
+  readonly blockedOn?: ReadonlyArray<Dependency> | undefined;
+  /** `null` clears it. */
   readonly wakeAt?: number | null | undefined;
   /** William's answer to the item's card (`rules.ts` `settleAnswer`). */
   readonly answer?: WorkItemAnswer | undefined;
+  /** `null` clears it. */
+  readonly nextAction?: NextAction | null | undefined;
+  /** Replaces the list; empty unlinks it. */
+  readonly vaultRefs?: ReadonlyArray<VaultRef> | undefined;
+  /** What came of it; `null` clears it. */
+  readonly result?: WorkItemResult | null | undefined;
 }
 
 /**
@@ -224,6 +311,9 @@ const toCard = (row: CardRow): DecisionCard => ({
   })(),
 });
 
+/** A card history event: William answered the card after a newer one replaced it. */
+export const LATE_ANSWER = "late answer";
+
 const APPEND_HISTORY = `history = json_insert(history, '$[#]', json_object('at', CAST(? AS INTEGER), 'event', ?, 'reason', ?))`;
 
 /** An outside scheduler's word that it will wake a thread at `at` (`bin/t3-items next-wake`). */
@@ -286,9 +376,17 @@ interface Row {
   readonly due: string | null;
   readonly links: string;
   readonly note: string | null;
+  readonly blocked_on: string | null;
+  readonly deadline: string | null;
   readonly wake_at: number | null;
   readonly answer: string | null;
   readonly answered_at: number | null;
+  readonly result: string | null;
+  readonly source_event: string | null;
+  readonly taken_up_at: number | null;
+  readonly proof_rule: number | null;
+  readonly vault_refs: string | null;
+  readonly next_action: string | null;
   readonly wake_version: number;
   readonly revision: number;
   readonly created_at: number;
@@ -390,7 +488,84 @@ const compactLinks = (links: WorkItemLinks): WorkItemLinks => ({
   ...(links.prUrl ? { prUrl: links.prUrl } : {}),
   ...(links.workerThreadId ? { workerThreadId: links.workerThreadId } : {}),
   ...(links.urls && links.urls.length > 0 ? { urls: [...new Set(links.urls)] } : {}),
+  ...(links.resumes ? { resumes: links.resumes } : {}),
 });
+
+const toDependencies = (raw: string | null): ReadonlyArray<Dependency> => {
+  if (raw === null || raw === undefined) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap(
+      (dep: { kind?: unknown; ref?: unknown; expect?: unknown; resolvedAt?: unknown }) =>
+        (DEPENDENCY_KINDS as ReadonlyArray<unknown>).includes(dep?.kind) &&
+        typeof dep.ref === "string"
+          ? [
+              {
+                kind: dep.kind as DependencyKind,
+                ref: dep.ref,
+                ...(typeof dep.expect === "string" ? { expect: dep.expect } : {}),
+                ...(typeof dep.resolvedAt === "number" ? { resolvedAt: dep.resolvedAt } : {}),
+              },
+            ]
+          : [],
+    );
+  } catch {
+    return [];
+  }
+};
+
+const dependenciesJson = (deps: ReadonlyArray<Dependency> | undefined) =>
+  deps === undefined || deps.length === 0 ? null : JSON.stringify(deps);
+
+const toVaultRefs = (raw: string | null | undefined): ReadonlyArray<VaultRef> => {
+  if (raw === null || raw === undefined) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed)
+      ? parsed.flatMap((entry: { kind?: unknown; ref?: unknown }) =>
+          (VAULT_REF_KINDS as ReadonlyArray<unknown>).includes(entry?.kind) &&
+          typeof entry.ref === "string"
+            ? [{ kind: entry.kind as VaultRefKind, ref: entry.ref }]
+            : [],
+        )
+      : [];
+  } catch {
+    return [];
+  }
+};
+
+const toNextAction = (raw: string | null | undefined): NextAction | null => {
+  if (raw === null || raw === undefined) return null;
+  try {
+    const parsed = JSON.parse(raw) as { text?: unknown; item?: unknown; title?: unknown };
+    if (typeof parsed?.text === "string") return { text: parsed.text };
+    if (typeof parsed?.item === "string") return { item: parsed.item };
+    return parsed?.title === true ? { title: true } : null;
+  } catch {
+    return null;
+  }
+};
+
+const vaultRefsJson = (refs: ReadonlyArray<VaultRef> | undefined) =>
+  refs === undefined || refs.length === 0 ? null : JSON.stringify(refs);
+
+const toResult = (raw: string | null | undefined): WorkItemResult | null => {
+  if (raw === null || raw === undefined) return null;
+  try {
+    const parsed = JSON.parse(raw) as { text?: unknown; proven?: unknown; evidence?: unknown };
+    if (typeof parsed?.text !== "string") return null;
+    return {
+      text: parsed.text,
+      ...((PROOF_SCOPES as ReadonlyArray<unknown>).includes(parsed.proven)
+        ? { proven: parsed.proven as ProofScope }
+        : {}),
+      ...(typeof parsed.evidence === "string" ? { evidence: parsed.evidence } : {}),
+    };
+  } catch {
+    return null;
+  }
+};
 
 const toStatus = (raw: string): WorkItemStatus =>
   (WORK_ITEM_STATUSES as ReadonlyArray<string>).includes(raw)
@@ -412,11 +587,19 @@ const toItem = (row: Row): WorkItem => ({
   due: toStatus(row.status) === WAITING ? row.due : null,
   links: toLinks(row.links),
   note: row.note,
+  deadline: row.deadline ?? null,
+  blockedOn: toStatus(row.status) === "blocked" ? toDependencies(row.blocked_on) : [],
   wakeAt: row.wake_at,
   answer:
     row.answer === null || row.answer === undefined
       ? null
       : { text: row.answer, at: row.answered_at ?? row.updated_at },
+  vaultRefs: toVaultRefs(row.vault_refs),
+  nextAction: toNextAction(row.next_action),
+  eventId: row.source_event ?? null,
+  takenUpAt: row.taken_up_at ?? null,
+  result: toResult(row.result),
+  proofRequired: row.proof_rule === 1,
   wakeVersion: row.wake_version,
   revision: row.revision,
   createdAt: row.created_at,
@@ -486,7 +669,28 @@ export class WorkItemStore {
         this.#db.exec("ALTER TABLE work_items ADD COLUMN answer TEXT");
         this.#db.exec("ALTER TABLE work_items ADD COLUMN answered_at INTEGER");
       }
+      this.#addColumn("work_items", "blocked_on", "TEXT");
+      this.#addColumn("work_items", "result", "TEXT");
+      this.#addColumn("work_items", "deadline", "TEXT");
+      this.#addColumn("work_items", "source_event", "TEXT");
+      this.#addColumn("work_items", "taken_up_at", "INTEGER");
+      // Rows from before the proof rule read 0 and close as they always did.
+      this.#addColumn("work_items", "proof_rule", "INTEGER NOT NULL DEFAULT 0");
+      this.#addColumn("work_items", "vault_refs", "TEXT");
+      this.#addColumn("work_items", "next_action", "TEXT");
+      this.#db.exec(
+        "CREATE UNIQUE INDEX IF NOT EXISTS work_items_source_event ON work_items (requester, source_event) WHERE source_event IS NOT NULL",
+      );
     });
+  }
+
+  /** Adds a nullable column a store from before it lacks; existing rows read it as empty. */
+  #addColumn(table: string, column: string, type: string): void {
+    if (
+      !this.#db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = ?`).get(column)
+    ) {
+      this.#db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+    }
   }
 
   /** Runs `run` in one transaction; a nested call joins the open one. */
@@ -516,8 +720,8 @@ export class WorkItemStore {
     this.#db
       .prepare(
         `INSERT INTO work_items
-          (id, owner_thread_id, seq, requester, title, status, needs, due, links, note, wake_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, owner_thread_id, seq, requester, title, status, needs, due, links, note, blocked_on, deadline, wake_at, source_event, vault_refs, next_action, proof_rule, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
       )
       .run(
         id,
@@ -530,7 +734,12 @@ export class WorkItemStore {
         input.status === WAITING ? (input.due ?? null) : null,
         JSON.stringify(compactLinks(input.links ?? {})),
         input.note ?? null,
+        input.status === "blocked" ? dependenciesJson(input.blockedOn) : null,
+        input.deadline ?? null,
         input.wakeAt ?? null,
+        input.eventId ?? null,
+        vaultRefsJson(input.vaultRefs),
+        input.nextAction === undefined ? null : JSON.stringify(input.nextAction),
         now,
         now,
       );
@@ -571,8 +780,8 @@ export class WorkItemStore {
     const status = patch.status ?? current.status;
     this.#db
       .prepare(
-        `UPDATE work_items SET title = ?, status = ?, needs = ?, due = ?, links = ?, note = ?, wake_at = ?,
-           answer = ?, answered_at = ?, wake_version = wake_version + ?, revision = revision + 1, updated_at = ?
+        `UPDATE work_items SET title = ?, status = ?, needs = ?, due = ?, links = ?, note = ?, blocked_on = ?, deadline = ?, vault_refs = ?, next_action = ?, wake_at = ?,
+           answer = ?, answered_at = ?, result = ?, wake_version = wake_version + ?, revision = revision + 1, updated_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -582,9 +791,20 @@ export class WorkItemStore {
         status === WAITING ? (patch.due === undefined ? current.due : patch.due) : null,
         JSON.stringify(links),
         patch.note === undefined ? current.note : patch.note,
+        status === "blocked" ? dependenciesJson(patch.blockedOn ?? current.blockedOn) : null,
+        patch.deadline === undefined ? current.deadline : patch.deadline,
+        vaultRefsJson(patch.vaultRefs ?? current.vaultRefs),
+        (() => {
+          const next = patch.nextAction === undefined ? current.nextAction : patch.nextAction;
+          return next === null ? null : JSON.stringify(next);
+        })(),
         patch.wakeAt === undefined ? current.wakeAt : patch.wakeAt,
         (patch.answer ?? current.answer)?.text ?? null,
         (patch.answer ?? current.answer)?.at ?? null,
+        (() => {
+          const result = patch.result === undefined ? current.result : patch.result;
+          return result === null ? null : JSON.stringify(result);
+        })(),
         patch.wakeAt === undefined ? 0 : 1,
         now,
         id,
@@ -598,6 +818,31 @@ export class WorkItemStore {
       }
     }
     return this.get(id);
+  }
+
+  /** The item a requester's earlier request with this event id made, if any. */
+  findByEvent(requester: string, eventId: string): WorkItem | undefined {
+    const row = this.#db
+      .prepare("SELECT * FROM work_items WHERE requester = ? AND source_event = ?")
+      .get(requester, eventId) as Row | undefined;
+    return row === undefined ? undefined : toItem(row);
+  }
+
+  /** The owner acted on the assignment; the first time counts. No new revision. */
+  markTakenUp(id: string, now: number): void {
+    this.#db
+      .prepare("UPDATE work_items SET taken_up_at = ? WHERE id = ? AND taken_up_at IS NULL")
+      .run(now, id);
+  }
+
+  /**
+   * Records which dependencies the server saw resolve. Bookkeeping, not a change to the item: the
+   * revision stays, so an open card on it stays current.
+   */
+  setBlockedOn(id: string, deps: ReadonlyArray<Dependency>): void {
+    this.#db
+      .prepare("UPDATE work_items SET blocked_on = ? WHERE id = ? AND status = 'blocked'")
+      .run(dependenciesJson(deps), id);
   }
 
   card(requestId: string): DecisionCard | undefined {
@@ -729,6 +974,20 @@ export class WorkItemStore {
       )
       .run(state, now, now, pendingClose, pendingClose, reason, now, state, reason, requestId);
     return undefined;
+  }
+
+  /**
+   * Notes an answer to a superseded card on its history, the first time only; returns whether this
+   * was the first. The card stays superseded: the answer approves nothing on it.
+   */
+  noteLateAnswer(requestId: string, answer: string, now: number): boolean {
+    const card = this.card(requestId);
+    if (card?.state !== "superseded") return false;
+    if (card.history.some((event) => event.event === LATE_ANSWER)) return false;
+    this.#db
+      .prepare(`UPDATE decision_cards SET updated_at = ?, ${APPEND_HISTORY} WHERE request_id = ?`)
+      .run(now, now, LATE_ANSWER, answer, requestId);
+    return true;
   }
 
   /** Open cards whose expiry has passed, closed as expired for the server to take down. */

@@ -29,8 +29,18 @@ export const WorkItemWakeReason = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("done"), ownerThreadId: TrimmedNonEmptyString }),
   /** A routine agent note (`personal/agentDelivery`); its text lives in the note store. */
   Schema.Struct({ kind: Schema.Literal("note"), eventId: TrimmedNonEmptyString }),
+  /** William answered a card a newer one had replaced: told to its owner, once, for that ask. */
+  Schema.Struct({ kind: Schema.Literal("late_answer"), requestId: TrimmedNonEmptyString }),
+  /** An assignment its owner dropped, handed back to the requester to replan. */
+  Schema.Struct({ kind: Schema.Literal("dropped"), ownerThreadId: TrimmedNonEmptyString }),
 ]);
 export type WorkItemWakeReason = typeof WorkItemWakeReason.Type;
+
+/**
+ * The contract's wake reasons have no event kind, and contracts stay upstream's. An event rides as
+ * an assignment from `event:<kind>`, which no thread id or requester name starts with.
+ */
+export const EVENT_SOURCE = "event:";
 
 export const WorkItemWakeRef = Schema.Struct({
   itemId: TrimmedNonEmptyString,
@@ -129,6 +139,10 @@ export const WorkItemDecisionInput = Schema.Struct({
   ),
   expiresAt: Schema.optional(Schema.String),
   attachment: Schema.optional(CardAttachment),
+  /** The item revision the asker read; a refresh of a since-changed item is refused. */
+  expectedRevision: Schema.optional(NonNegativeInt),
+  /** What a material change changed: the card moves to a new revision that needs a new answer. */
+  changed: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(300))),
 });
 export type WorkItemDecisionInput = typeof WorkItemDecisionInput.Type;
 
@@ -160,6 +174,18 @@ export const WorkItemDecisionToolInput = Schema.Struct({
     }),
   ),
   attachment: Schema.optional(CardAttachmentInput),
+  expectedRevision: Schema.optional(
+    NonNegativeInt.annotate({
+      description:
+        "The item's revision when you read it (item_list `revision`). Pass it to refresh an open card: if anything changed the item since, the refresh is refused so you can read it again.",
+    }),
+  ),
+  changed: Schema.optional(
+    TrimmedNonEmptyString.annotate({
+      description:
+        'Required when a refresh changes what William would approve (the options, their intents, or the kind of ask): what changed, in a few words ("adds the shortcut button"). The card moves to a new revision showing it, and needs a new answer; his answer to the old card approves nothing on the new one. Without it, a refresh with the same options amends the card in place, quietly.',
+    }),
+  ),
 });
 export type WorkItemDecisionToolInput = typeof WorkItemDecisionToolInput.Type;
 
@@ -196,6 +222,8 @@ export const fitDecisionInput = (
     ...(input.needs === undefined ? {} : { needs: input.needs }),
     ...(input.due === undefined ? {} : { due: input.due }),
     ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
+    ...(input.expectedRevision === undefined ? {} : { expectedRevision: input.expectedRevision }),
+    ...(input.changed === undefined ? {} : { changed: fitText(input.changed, 300) }),
     question: fitText(input.question, DECISION_LIMITS.question),
     recommendation: fitText(recommendation, DECISION_LIMITS.recommendation),
     ...(input.options === undefined

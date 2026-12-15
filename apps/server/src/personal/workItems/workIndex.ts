@@ -4,6 +4,7 @@
  * from T3's thread projection in one batched lookup (`threadTitlesSql`).
  */
 import { type DecisionCard, isOpenStatus, type WorkItem } from "./WorkItemStore.ts";
+import type { answerableView, AskState, WaitingEntry } from "./answerable.ts";
 import { presentItem } from "./rules.ts";
 
 /** Closed items are for looking back, so only the most recently updated are sent. */
@@ -52,20 +53,37 @@ export function selectIndexItems(
 }
 
 /**
- * Each item with its open card, if any: the card's question is William's next action, and its
- * request id lets the page show and answer that card where it stands.
+ * Each item with its place in the answerable view (`answerable.ts`): `ask` says whether William can
+ * answer it now, it is deferred, or it awaits its owner's repair; `rank` is the order to answer in;
+ * `card` is there only when current, its question William's next action and its request id what
+ * the page answers.
  */
 export function presentWorkIndex(
   items: ReadonlyArray<WorkItem>,
   titles: ReadonlyMap<string, ThreadTitle>,
-  openCards: ReadonlyArray<DecisionCard>,
+  view: ReturnType<typeof answerableView>,
 ) {
-  const cards = new Map(openCards.map((card) => [card.itemId, card]));
+  const entries = new Map<string, WaitingEntry & { readonly rank: number }>(
+    [...view.answerable, ...view.deferred, ...view.repair].map((entry, rank) => [
+      entry.item.id,
+      { ...entry, rank },
+    ]),
+  );
   return {
     items: items.map((item) => {
-      const card = cards.get(item.id);
+      const entry = entries.get(item.id);
+      const card: DecisionCard | undefined =
+        entry?.card !== undefined && entry.card.revision === item.revision ? entry.card : undefined;
+      const ask: AskState | undefined = entry?.state;
       return {
         ...presentItem(item),
+        ...(entry === undefined
+          ? {}
+          : {
+              ask,
+              rank: entry.rank,
+              ...(entry.unblocks > 0 ? { unblocks: entry.unblocks } : {}),
+            }),
         ...(card === undefined
           ? {}
           : {

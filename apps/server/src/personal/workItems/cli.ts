@@ -22,13 +22,20 @@ const USAGE = `Usage: bin/t3-items <command> [options]
 Commands:
   add     --thread <ownerThreadId> --title <text> [--requester william|<name>|<threadId>]
           [--status <s>] [--note <text>] [--wake <iso>] [--link <url>]... [--pr <url>]
-          [--worker <threadId>] [--no-wake]
+          [--worker <threadId>] [--blocked-on <kind>:<ref>]... [--deadline <date>]
+          [--event-id <id>] [--vault-ref project|area|goal:<path or gtd-id>]... [--next <step>]
+          [--no-wake]
+          --event-id: the requester's id for this request; adding again with it returns the
+          same item and wakes no one.
           Adds an item and wakes the owner thread with it (unless --no-wake).
   update  <ref|id> --thread <id> [--status <s>] [--title <text>] [--note <text>] [--wake <iso>]
-          [--link <url>]... [--pr <url>] [--worker <threadId>]
-          An empty --note or --wake clears it. Done wakes the requester thread.
+          [--link <url>]... [--pr <url>] [--worker <threadId>] [--blocked-on <kind>:<ref>]...
+          [--result <text>] [--deadline <date>] [--vault-ref <kind>:<ref>]... [--next <step|ref|title>]
+          An empty --note or --wake clears it. Done wakes the requester
+          thread; dropping another thread's item hands it back to that thread with --result as why.
   get     <ref|id> [--thread <id>]   (--thread is needed for a ref like W2)
   list    [--thread <id>] [--all (include done and dropped)] [--wakes (only items with a wake)]
+          [--health (only open items needing repair, with flags; read-only)]
   withdraw <ref|id> --thread <id> [--reason <text>]
           Withdraws the item's open decision card; the running server takes it down within
           seconds. With no open card it prints {"withdrawn": false, ...} and exits 0.
@@ -51,6 +58,9 @@ Commands:
           Withdraws the report.
 
 Statuses: worker on it, blocked, done, dropped. "waiting on William" comes only from a decision card.
+--blocked-on says what a blocked item waits on: item:<id|ref>, card:<id|ref>, pr:<url>, date:<iso>
+or event:<words>. The CLI accepts a blocked item without it, and the item is flagged; agents' tools
+refuse it.
 
 --owner, --wake-at and --url are accepted for --thread, --wake and --link.
 
@@ -134,6 +144,7 @@ const run = (argv: ReadonlyArray<string>) => {
           "no-wake": { type: "boolean" },
           all: { type: "boolean" },
           wakes: { type: "boolean" },
+          health: { type: "boolean" },
           source: { type: "string" },
           at: { type: "string" },
           label: { type: "string" },
@@ -142,6 +153,12 @@ const run = (argv: ReadonlyArray<string>) => {
           question: { type: "string" },
           needs: { type: "string" },
           due: { type: "string" },
+          "blocked-on": { type: "string", multiple: true },
+          result: { type: "string" },
+          deadline: { type: "string" },
+          "event-id": { type: "string" },
+          "vault-ref": { type: "string", multiple: true },
+          next: { type: "string" },
           help: { type: "boolean", short: "h" },
         },
       });
@@ -197,6 +214,21 @@ const run = (argv: ReadonlyArray<string>) => {
         }
       : undefined;
   const wakeAt = unwrap(Rules.parseWakeAt(wakeAtText));
+  // `--vault-ref project:p-jrcdnk`; `--vault-ref ""` on update unlinks.
+  const vaultRefs = values["vault-ref"]?.flatMap((entry) => {
+    const colon = entry.indexOf(":");
+    if (entry.trim() === "") return [];
+    return colon < 0
+      ? [{ kind: "", ref: entry }]
+      : [{ kind: entry.slice(0, colon), ref: entry.slice(colon + 1) }];
+  });
+  // `--blocked-on item:W12`, `--blocked-on event:Plaid replies`: the kind, then what it names.
+  const blockedOn = values["blocked-on"]?.map((entry) => {
+    const colon = entry.indexOf(":");
+    return colon < 0
+      ? { kind: "", ref: entry }
+      : { kind: entry.slice(0, colon), ref: entry.slice(colon + 1) };
+  });
   const store = new WorkItemStore(dbPath);
   try {
     const now = Date.now();
@@ -215,6 +247,11 @@ const run = (argv: ReadonlyArray<string>) => {
               links,
               note: values.note,
               wakeAt: wakeAt ?? undefined,
+              blockedOn,
+              deadline: values.deadline,
+              eventId: values["event-id"],
+              vaultRefs,
+              nextAction: values.next,
               wakeOwner: values["no-wake"] !== true,
             },
             now,
@@ -236,6 +273,11 @@ const run = (argv: ReadonlyArray<string>) => {
               links,
               note: values.note === undefined ? undefined : values.note.trim() || null,
               wakeAt,
+              blockedOn,
+              ...(values.result === undefined ? {} : { result: { text: values.result } }),
+              ...(values.deadline === undefined ? {} : { deadline: values.deadline }),
+              ...(vaultRefs === undefined ? {} : { vaultRefs }),
+              ...(values.next === undefined ? {} : { nextAction: values.next }),
             },
             now,
           ),
@@ -251,6 +293,10 @@ const run = (argv: ReadonlyArray<string>) => {
         return;
       }
       case "list": {
+        if (values.health === true) {
+          out({ items: Rules.itemHealth(store, owner, now) });
+          return;
+        }
         const includeClosed = values.all === true;
         const items = owner
           ? store.list(owner, { includeClosed })
@@ -300,7 +346,7 @@ const run = (argv: ReadonlyArray<string>) => {
         return;
       }
       case "decisions": {
-        out({ cards: Rules.listOpenCards(store, owner, now) });
+        out(Rules.listOpenCards(store, owner, now));
         return;
       }
       case "next-wake": {

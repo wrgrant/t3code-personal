@@ -7,7 +7,8 @@ import type {
 
 import { delegatedTaskAwaitsWork } from "../../orchestration-v2/RestartBackgroundNote.ts";
 import { isActiveRun } from "../../orchestration-v2/CommandPolicy.ts";
-import type { WorkItemWakeReason } from "./schemas.ts";
+import { EVENT_SOURCE, type WorkItemWakeReason } from "./schemas.ts";
+import { DEPENDENCY_DROPPED_EVENT, resolveDependents, UNBLOCKED_EVENT } from "./dependencies.ts";
 
 import { isOpenStatus, type WorkItem, type WorkItemStore } from "./WorkItemStore.ts";
 
@@ -23,7 +24,9 @@ export type ItemEvent =
   | "worker_interrupted"
   | "pr_merged"
   | "pr_checks_failed"
-  | "decision_expired";
+  | "decision_expired"
+  | typeof UNBLOCKED_EVENT
+  | typeof DEPENDENCY_DROPPED_EVENT;
 
 export const EVENT_LABEL: Record<ItemEvent, string> = {
   worker_finished: "Worker finished",
@@ -32,6 +35,8 @@ export const EVENT_LABEL: Record<ItemEvent, string> = {
   pr_merged: "PR merged",
   pr_checks_failed: "PR checks failed",
   decision_expired: "Decision expired",
+  unblocked: "Unblocked",
+  dependency_dropped: "Dependency dropped",
 };
 
 /** What the owner does next, after the one line naming the item and the event. */
@@ -43,11 +48,11 @@ export const EVENT_HINT: Record<ItemEvent, string> = {
   pr_checks_failed: "The item is now blocked.",
   decision_expired:
     "Its card withdrew itself unanswered. Re-ask with t3_request_decision, or decide without William's answer.",
+  unblocked:
+    "Everything it was blocked on that the server follows is done. Pick it up, or re-block it on what it still waits on.",
+  dependency_dropped:
+    "Something it was blocked on was dropped, so it stays blocked. Replan: find another route, re-block it on something else, or drop it.",
 };
-
-// The contract's wake reasons have no event kind, and contracts stay upstream's. An event rides as
-// an assignment from `event:<kind>`, which no thread id or requester name starts with.
-const EVENT_SOURCE = "event:";
 
 export const eventReason = (event: ItemEvent): WorkItemWakeReason => ({
   kind: "assigned",
@@ -223,11 +228,25 @@ export const pullRequestUpdated = (
       const updated =
         store.update(
           item.id,
-          { status: "blocked", note: withNoteLine(item.note, `PR checks failed ${time}`) },
+          {
+            status: "blocked",
+            blockedOn: [{ kind: "pr", ref: item.links.prUrl ?? pr.url }],
+            note: withNoteLine(item.note, `PR checks failed ${time}`),
+          },
           now,
         ) ?? item;
       wakeOwner(store, updated, "pr_checks_failed", String(updated.revision), now);
       changed.push(updated);
+    }
+    // Items blocked on this pull request (`blockedOn` kind `pr`) count it resolved once it merges.
+    if (pr.state === "merged") {
+      changed.push(
+        ...resolveDependents(
+          store,
+          { kind: "pr", matches: (url) => linksPullRequest(url, pr) },
+          now,
+        ),
+      );
     }
     return changed;
   });

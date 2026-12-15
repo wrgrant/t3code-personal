@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/global-date -- plain functions shared with the bare-node CLI.
 import type { WorkItemDecisionRef, WorkItemWakeReason } from "./schemas.ts";
+import { answerableView, snoozedPastDeadline } from "./answerable.ts";
 import type { OptionIntent } from "./needs.ts";
 import {
   type CardOption,
@@ -12,9 +13,24 @@ import {
   type WorkItemLinks,
   type WorkItemNeeds,
   type WorkItemPatch,
+  type NextAction,
+  type VaultRef,
+  type VaultRefKind,
+  VAULT_REF_KINDS,
+  type WorkItemResult,
   type WorkItemStatus,
   type WorkItemStore,
 } from "./WorkItemStore.ts";
+import {
+  blockedProblem,
+  type DependencyInput,
+  earliestDate,
+  isStaleBlocked,
+  isUndatedExternalWait,
+  isUnexplainedBlock,
+  parseDependencies,
+  resolveDependents,
+} from "./dependencies.ts";
 
 /**
  * The rules every writer follows, the agent tools, the strip and the CLI alike. Plain functions
@@ -138,9 +154,117 @@ export interface AddRequest {
   readonly links?: WorkItemLinks | undefined;
   readonly note?: string | undefined;
   readonly wakeAt?: number | undefined;
+  /** What a `blocked` item waits on. */
+  readonly blockedOn?: ReadonlyArray<DependencyInput> | undefined;
   /** Wake the owner with the new item. Set when someone other than the owner adds it. */
   readonly wakeOwner: boolean;
+  /**
+   * An agent's tool call: held to the rules outside jobs are only flagged for (`blocked` names what
+   * it waits on, a waiting item keeps a card or a wake), so the CLI's callers keep working.
+   */
+  readonly strict?: boolean | undefined;
+  /** See `blockedProblem`. */
+  readonly noCheckDate?: boolean | undefined;
+  /** The item's own deadline, an ISO date. */
+  readonly deadline?: string | undefined;
+  /** The requester's id for this request: a retry with it returns the item it made, unchanged. */
+  readonly eventId?: string | undefined;
+  readonly vaultRefs?: ReadonlyArray<VaultRefInput> | undefined;
+  /** See `parseNextAction`. */
+  readonly nextAction?: string | undefined;
 }
+
+/**
+ * `nextAction` as writers give it: the step in words, an item ref or id (another item is that
+ * step), or "title" (the item's own title already says it). "" clears it.
+ */
+export const parseNextAction = (
+  store: WorkItemStore,
+  ownerThreadId: string,
+  selfId: string | undefined,
+  input: string | undefined,
+): RuleResult<NextAction | null | undefined> => {
+  if (input === undefined) return { ok: true, value: undefined };
+  const text = input.trim();
+  if (text === "") return { ok: true, value: null };
+  if (text.toLowerCase() === "title") return { ok: true, value: { title: true } };
+  if (/^(?:w\d+|wi_[0-9a-f]{12})$/iu.test(text)) {
+    const linked = store.find(text, ownerThreadId);
+    if (linked === undefined || linked.id === selfId) {
+      return fail("invalid_request", `nextAction names ${text}, which is no other work item.`);
+    }
+    return { ok: true, value: { item: linked.id } };
+  }
+  return { ok: true, value: { text } };
+};
+
+export interface VaultRefInput {
+  readonly kind: string;
+  readonly ref: string;
+}
+
+/** A vault ref as compared: no `[[ ]]`, no `.md`, no folders, case folded. */
+const vaultKey = (ref: string) =>
+  ref
+    .trim()
+    .replace(/^\[\[(.*)\]\]$/u, "$1")
+    .replace(/\.md$/iu, "")
+    .split("/")
+    .at(-1)!
+    .toLowerCase();
+
+/** Items linked to `ref`, by path, note name or gtd-id. */
+export const withVaultRef = (items: ReadonlyArray<WorkItem>, ref: string) =>
+  items.filter((item) => item.vaultRefs.some((linked) => vaultKey(linked.ref) === vaultKey(ref)));
+
+/** Checks vault references: a known kind and a non-empty path or gtd-id, each once. */
+export const parseVaultRefs = (
+  input: ReadonlyArray<VaultRefInput> | undefined,
+): RuleResult<ReadonlyArray<VaultRef> | undefined> => {
+  if (input === undefined) return { ok: true, value: undefined };
+  const refs: VaultRef[] = [];
+  for (const entry of input) {
+    const kind = entry.kind.trim();
+    const ref = entry.ref.trim().replace(/^\[\[(.*)\]\]$/u, "$1");
+    if (!(VAULT_REF_KINDS as ReadonlyArray<string>).includes(kind) || ref === "") {
+      return fail(
+        "invalid_request",
+        `Each vaultRefs entry needs a kind (project, area or goal) and a ref (a vault path or gtd-id such as p-jrcdnk). Got ${JSON.stringify(entry)}.`,
+      );
+    }
+    if (!refs.some((seen) => seen.kind === kind && seen.ref === ref)) {
+      refs.push({ kind: kind as VaultRefKind, ref });
+    }
+  }
+  return { ok: true, value: refs };
+};
+
+/** A patch as writers send it: `blockedOn` and `vaultRefs` as given, checked here. */
+export type PatchRequest = Omit<WorkItemPatch, "blockedOn" | "vaultRefs" | "nextAction"> & {
+  readonly blockedOn?: ReadonlyArray<DependencyInput> | undefined;
+  readonly vaultRefs?: ReadonlyArray<VaultRefInput> | undefined;
+  /** See `parseNextAction`. */
+  readonly nextAction?: string | undefined;
+};
+
+export interface WriteOptions {
+  /** See `AddRequest.strict`. */
+  readonly strict?: boolean | undefined;
+  /** See `blockedProblem`. */
+  readonly noCheckDate?: boolean | undefined;
+  /** The thread writing, when known: the owner acting on an assignment takes it up. */
+  readonly actor?: string | undefined;
+}
+
+/** A wait the server can see: an open card, or a wake to come back. */
+const DROP_NEEDS_REASON =
+  "This item was assigned by another thread, so dropping it hands it back for replanning: say why in `result` (a sentence the requester can act on, such as where the idea now lives or what it needs instead).";
+
+const PROOF_NEEDED =
+  "Closing this deliverable as done needs its proof in the same call: `result` (what came of it, in a sentence), `proven` (verified, built, staged, live, or acknowledged when there is nothing to prove) and `evidence` (the test run, receipt, path, URL or observation that shows it, existing ones welcome). Claim only what you checked: a staged build is `staged`, not `live`. If more is owed, such as a release, keep the item open for it.";
+
+const WAITING_UNSEEN =
+  'This item is "waiting on William" with no open card and no wakeAt, so nothing would bring it back. Re-ask with t3_request_decision, set a wakeAt to revisit it, or change its status.';
 
 export const addItem = (
   store: WorkItemStore,
@@ -154,15 +278,55 @@ export const addItem = (
       return fail("invalid_request", "Name an owner thread.");
     const status = checkStatus(request.status);
     if (status !== undefined) return status;
+    const ownerThreadId = request.ownerThreadId.trim();
+    const requester = request.requester.trim() || "william";
+    const eventId = request.eventId?.trim() || undefined;
+    if (eventId !== undefined) {
+      // A retried handoff: one item and one owner wake, however often it is sent.
+      const existing = store.findByEvent(requester, eventId);
+      if (existing !== undefined) return { ok: true, value: existing };
+    }
+    const deps = parseDependencies(store, ownerThreadId, undefined, request.blockedOn ?? []);
+    if (!deps.ok) return fail("invalid_request", deps.message);
+    const wakeAt =
+      request.wakeAt ?? (request.status === "blocked" ? earliestDate(deps.value) : undefined);
+    if (request.strict === true && request.status === "blocked") {
+      const problem = blockedProblem(deps.value, wakeAt ?? null, now, request.noCheckDate);
+      if (problem !== undefined) return fail("invalid_request", problem);
+    }
+    const deadline = parseDue(request.deadline);
+    if (!deadline.ok) return fail("invalid_request", deadline.message.replace(/^due/u, "deadline"));
+    const vaultRefs = parseVaultRefs(request.vaultRefs);
+    if (!vaultRefs.ok) return vaultRefs;
+    const nextAction = parseNextAction(store, ownerThreadId, undefined, request.nextAction);
+    if (!nextAction.ok) return nextAction;
+    const resumes = request.links?.resumes?.trim();
+    if (resumes !== undefined && resumes !== "") {
+      const paused = store.find(resumes, ownerThreadId);
+      if (paused === undefined || paused.status !== "dropped") {
+        return fail(
+          "invalid_request",
+          `links.resumes names ${resumes}, which is no dropped item${paused === undefined ? "" : ` (it is ${paused.status})`}. To pick up an open item, update it instead.`,
+        );
+      }
+    }
     const item = store.add(
       {
-        ownerThreadId: request.ownerThreadId.trim(),
-        requester: request.requester.trim() || "william",
+        ownerThreadId,
+        requester,
         title: title.value,
         status: request.status,
-        links: request.links,
+        links:
+          resumes === undefined || resumes === ""
+            ? request.links
+            : { ...request.links, resumes: store.find(resumes, ownerThreadId)!.id },
         note: request.note,
-        wakeAt: request.wakeAt,
+        blockedOn: deps.value,
+        deadline: deadline.value ?? undefined,
+        wakeAt,
+        eventId,
+        vaultRefs: vaultRefs.value,
+        nextAction: nextAction.value ?? undefined,
       },
       now,
     );
@@ -187,8 +351,9 @@ export const updateItem = (
   store: WorkItemStore,
   ownerThreadId: string | undefined,
   idOrRef: string,
-  patch: WorkItemPatch,
+  request: PatchRequest,
   now: number,
+  options: WriteOptions = {},
 ): RuleResult<WorkItem> =>
   store.transaction(() => {
     const before = store.find(idOrRef, ownerThreadId);
@@ -198,23 +363,130 @@ export const updateItem = (
         `No work item ${idOrRef}${ownerThreadId === undefined ? "" : " in this thread"}.`,
       );
     }
-    if (patch.title !== undefined) {
-      const title = checkTitle(patch.title);
+    if (request.title !== undefined) {
+      const title = checkTitle(request.title);
       if (!title.ok) return title;
     }
-    const status = checkStatus(patch.status, before.status);
+    const status = checkStatus(request.status, before.status);
     if (status !== undefined) return status;
+    const { blockedOn: depInput, vaultRefs: refInput, nextAction: nextInput, ...rest } = request;
+    const vaultRefs = parseVaultRefs(refInput);
+    if (!vaultRefs.ok) return vaultRefs;
+    const nextAction = parseNextAction(store, before.ownerThreadId, before.id, nextInput);
+    if (!nextAction.ok) return nextAction;
+    const deps =
+      depInput === undefined
+        ? undefined
+        : parseDependencies(store, before.ownerThreadId, before.id, depInput);
+    if (deps !== undefined && !deps.ok) return fail("invalid_request", deps.message);
+    const after = request.status ?? before.status;
+    const deadline = typeof request.deadline === "string" ? parseDue(request.deadline) : undefined;
+    if (deadline !== undefined && !deadline.ok) {
+      return fail("invalid_request", deadline.message.replace(/^due/u, "deadline"));
+    }
+    const dateWake =
+      deps?.ok === true && request.wakeAt === undefined ? earliestDate(deps.value) : undefined;
+    // A wait's check belongs to the wait: leaving blocked (an early reply) cancels it.
+    const endsWait =
+      before.status === "blocked" && after !== "blocked" && request.wakeAt === undefined;
+    const patch: WorkItemPatch = {
+      ...rest,
+      ...(deps?.ok === true ? { blockedOn: deps.value } : {}),
+      ...(dateWake === undefined ? {} : { wakeAt: dateWake }),
+      ...(endsWait && before.wakeAt !== null ? { wakeAt: null } : {}),
+      ...(deadline?.ok === true ? { deadline: deadline.value ?? null } : {}),
+      ...(vaultRefs.value === undefined ? {} : { vaultRefs: vaultRefs.value }),
+      ...(nextAction.value === undefined ? {} : { nextAction: nextAction.value }),
+    };
+    if (options.strict === true) {
+      const resultAfter = patch.result === undefined ? before.result : patch.result;
+      if (
+        after === "dropped" &&
+        before.status !== "dropped" &&
+        isAssignment(before) &&
+        (resultAfter === null || resultAfter.text.trim() === "")
+      ) {
+        return fail("invalid_request", DROP_NEEDS_REASON);
+      }
+      if (
+        after === "done" &&
+        before.status !== "done" &&
+        before.proofRequired &&
+        before.answer === null &&
+        !isProven(resultAfter)
+      ) {
+        return fail("invalid_request", PROOF_NEEDED);
+      }
+      const wakeAfter = patch.wakeAt === undefined ? before.wakeAt : patch.wakeAt;
+      const reblocks =
+        after === "blocked" &&
+        (before.status !== "blocked" || deps !== undefined || patch.wakeAt !== undefined);
+      if (reblocks) {
+        const problem = blockedProblem(
+          patch.blockedOn ?? before.blockedOn,
+          wakeAfter,
+          now,
+          options.noCheckDate,
+        );
+        if (problem !== undefined) return fail("invalid_request", problem);
+      }
+      if (
+        after === WAITING &&
+        wakeAfter === null &&
+        store.openCards({ itemId: before.id }).length === 0
+      ) {
+        return fail("invalid_request", WAITING_UNSEEN);
+      }
+    }
+    if (options.actor === before.ownerThreadId && isAssignment(before) && takesUp(before, patch)) {
+      store.markTakenUp(before.id, now);
+    }
     return { ok: true, value: applyPatch(store, before, patch, now) };
   });
 
+/** A close's result says what it proved, with evidence unless there was nothing to prove. */
+const isProven = (result: WorkItemResult | null) =>
+  result !== null &&
+  result.text.trim() !== "" &&
+  result.proven !== undefined &&
+  (result.proven === "acknowledged" || (result.evidence?.trim() ?? "") !== "");
+
+/**
+ * What shows an owner took an assignment up: a worker on it, a wait it names, a close with its
+ * result. Receiving it, or editing its note, does not.
+ */
+const takesUp = (before: WorkItem, patch: WorkItemPatch) =>
+  patch.links?.workerThreadId !== undefined ||
+  (patch.blockedOn !== undefined && patch.blockedOn.length > 0) ||
+  patch.result != null ||
+  (patch.nextAction !== undefined && patch.nextAction !== null) ||
+  (patch.status !== undefined && patch.status !== before.status && patch.status !== "worker on it");
+
+/** An item another thread asked for: closing it answers to that thread. */
+export const isAssignment = (item: Pick<WorkItem, "requester" | "ownerThreadId">) =>
+  item.requester !== "william" && item.requester !== item.ownerThreadId;
+
 const applyPatch = (store: WorkItemStore, before: WorkItem, patch: WorkItemPatch, now: number) => {
   const after = store.update(before.id, patch, now) ?? before;
-  if (
-    before.status !== "done" &&
-    after.status === "done" &&
-    after.requester !== "william" &&
-    after.requester !== after.ownerThreadId
-  ) {
+  const handedBack =
+    before.status !== "dropped" && after.status === "dropped" && isAssignment(after);
+  if (handedBack) {
+    // One handback per drop; it also stands in for the requester's own dependency wake.
+    queueWake(
+      store,
+      after.requester,
+      after,
+      { kind: "dropped", ownerThreadId: after.ownerThreadId },
+      `${after.id}:dropped:${after.revision}`,
+      now,
+    );
+  }
+  if (before.status !== after.status && !isOpenStatus(after.status)) {
+    resolveDependents(store, { kind: "item", item: after }, now, {
+      skipOwner: handedBack ? after.requester : undefined,
+    });
+  }
+  if (before.status !== "done" && after.status === "done" && isAssignment(after)) {
     queueWake(
       store,
       after.requester,
@@ -231,6 +503,59 @@ export const decisionItem = (store: WorkItemStore, threadId: string, idOrRef: st
   const item = store.find(idOrRef, threadId);
   return item?.ownerThreadId === threadId && isOpenStatus(item.status) ? item : undefined;
 };
+
+/** Labels and intents in order: what a click on the card can approve. */
+const optionsKey = (options: ReadonlyArray<{ label: string; intent?: string | undefined }>) =>
+  JSON.stringify(options.map((option) => [option.label, option.intent ?? null]));
+
+export type RefreshPlan = "raise" | "amend" | "revise";
+
+/**
+ * How an ask on an item with an open card lands. The same options and kind of ask amend the card in
+ * place, quietly. A change to what a click approves needs `changed`, and moves the item to a new
+ * revision: the old card is superseded and the new one needs a new answer. `expectedRevision`
+ * refuses a refresh of an item something changed since the asker read it.
+ */
+export const refreshPlan = (
+  store: WorkItemStore,
+  threadId: string,
+  ask: {
+    readonly item: string;
+    readonly needs?: WorkItemNeeds | undefined;
+    readonly options?: ReadonlyArray<{ label: string; intent?: string | undefined }> | undefined;
+    readonly expectedRevision?: number | undefined;
+    readonly changed?: string | undefined;
+  },
+): RuleResult<RefreshPlan> => {
+  const item = decisionItem(store, threadId, ask.item);
+  if (item === undefined) return { ok: true, value: "raise" };
+  if (ask.expectedRevision !== undefined && ask.expectedRevision !== item.revision) {
+    return fail(
+      "invalid_request",
+      `${item.ref} is at revision ${item.revision}, not ${ask.expectedRevision}: it changed since you read it. Read it again (item_list), then refresh with its current revision.`,
+    );
+  }
+  const card = store.openCards({ itemId: item.id }).find((open) => open.revision === item.revision);
+  if (card === undefined)
+    return { ok: true, value: ask.changed === undefined ? "raise" : "revise" };
+  if (ask.changed !== undefined) return { ok: true, value: "revise" };
+  const material =
+    (ask.needs !== undefined && item.needs !== null && ask.needs !== item.needs) ||
+    (card.options.length > 0 && optionsKey(card.options) !== optionsKey(ask.options ?? []));
+  return material
+    ? fail(
+        "invalid_request",
+        `This changes what William would approve on ${item.ref}'s open card (its options or kind of ask). Pass \`changed\` saying what changed: the card moves to a new revision that shows it and needs a new answer, and his answer to the old card approves nothing on it.`,
+      )
+    : { ok: true, value: "amend" };
+};
+
+/** A material change to the ask: a new revision, so no answer to an older card carries over. */
+export const reviseAsk = (store: WorkItemStore, threadId: string, idOrRef: string, now: number) =>
+  store.transaction(() => {
+    const item = decisionItem(store, threadId, idOrRef);
+    return item === undefined ? undefined : store.update(item.id, {}, now);
+  });
 
 export interface Ask {
   /** Undefined only for a card raised before cards said what they need. */
@@ -255,6 +580,8 @@ export const askOnItem = (
     if (item === undefined) {
       return fail("invalid_request", `No open work item ${idOrRef} in this thread.`);
     }
+    // Asking William about an assignment is acting on it.
+    if (isAssignment(item)) store.markTakenUp(item.id, now);
     const needs = ask.needs ?? item.needs ?? undefined;
     const due = ask.due?.trim() || null;
     if (item.status === WAITING && item.needs === (needs ?? null) && item.due === due) {
@@ -568,6 +895,26 @@ export const closeDecision = (
     }
   });
 
+/**
+ * William answered or dismissed a card (`WorkItemStore.respondToCard`); an answer resolves the
+ * items blocked on that card. Returns the refusing card for a withdrawn one, as the store does.
+ */
+export const respondToCard = (
+  store: WorkItemStore,
+  requestId: string,
+  state: "answered" | "dismissed",
+  now: number,
+  reason: string | null,
+) =>
+  store.transaction(() => {
+    const refused = store.respondToCard(requestId, state, now, reason);
+    const card = store.card(requestId);
+    if (refused === undefined && state === "answered" && card?.state === "answered") {
+      resolveDependents(store, { kind: "card", itemId: card.itemId }, now);
+    }
+    return refused;
+  });
+
 /** A card's runtime request id (`schemas.ts` `decisionRequestId`; this file stays bare-node). */
 const cardRequestId = (item: Pick<WorkItem, "id" | "revision">) =>
   `decision:${item.id}:${item.revision}`;
@@ -624,6 +971,7 @@ export const answerFromCli = (
       store.respondToCard(card.requestId, "answered", now, `Answered: ${quoteAnswer(words)}`, {
         pendingClose: true,
       });
+      resolveDependents(store, { kind: "card", itemId: item.id }, now);
     }
     const outcome = answerOutcome(words, item.needs, now);
     const after =
@@ -649,6 +997,30 @@ export const withdrawnRow = (card: Pick<DecisionCard, "state" | "reason">) =>
         : "Card withdrawn";
 
 /** What a late answer to a card taken down unanswered gets back. */
+/**
+ * William answered a card a material change had replaced. His answer goes to the owner once, for
+ * what that card asked, and approves nothing on the new card; he is told so. Returns the refusal.
+ */
+export const lateAnswer = (store: WorkItemStore, card: DecisionCard, answer: string, now: number) =>
+  store.transaction(() => {
+    const first = store.noteLateAnswer(card.requestId, answer, now);
+    if (first) {
+      store.enqueueWake(
+        {
+          key: `${card.requestId}:late`,
+          threadId: card.threadId,
+          itemId: card.itemId,
+          reason: JSON.stringify({ kind: "late_answer", requestId: card.requestId }),
+        },
+        now,
+      );
+    }
+    const changed = card.reason?.startsWith("replaced: ") ? ` (${card.reason.slice(10)})` : "";
+    return first
+      ? `This card was withdrawn: a newer card replaced it${changed}. Your answer went to the agent for this earlier ask only and approves nothing on the new card, so answer the new card.`
+      : `This card was withdrawn: a newer card replaced it${changed}, and your answer to it was already sent. Answer the new card.`;
+  });
+
 export const withdrawnAnswer = (card: Pick<DecisionCard, "state" | "reason">) =>
   `This card was withdrawn${card.reason ? `: ${card.reason}` : "."}`;
 
@@ -799,16 +1171,122 @@ export const presentCard = (card: DecisionCard, item: WorkItem | undefined, now:
   };
 };
 
-/** Open cards, for one thread or all, as tools and the CLI list them. */
-export const listOpenCards = (store: WorkItemStore, threadId: string | undefined, now: number) =>
-  store
-    .openCards(threadId === undefined ? undefined : { threadId })
-    .map((card) => presentCard(card, store.get(card.itemId), now));
+/**
+ * Open cards, for one thread or all, as tools and the CLI list them, in the answerable view's
+ * order: `answerable` (William can answer now), `deferred` (a future wake holds it), then `stale`
+ * (raised at an older revision; the owner re-asks or withdraws it). `waiting` lists the waiting
+ * items with no card up, deferred or awaiting their owner's repair.
+ */
+export const listOpenCards = (store: WorkItemStore, threadId: string | undefined, now: number) => {
+  const view = answerableView(store, now, threadId);
+  const ordered = [...view.answerable, ...view.deferred, ...view.repair];
+  const cards = store.openCards(threadId === undefined ? undefined : { threadId });
+  const rank = new Map(ordered.map((entry, index) => [entry.item.id, index]));
+  const stateOf = (card: DecisionCard) => {
+    const entry = ordered.find((candidate) => candidate.item.id === card.itemId);
+    if (entry === undefined || entry.item.revision !== card.revision) return "stale" as const;
+    return entry.state === "deferred" ? ("deferred" as const) : ("answerable" as const);
+  };
+  const order = { answerable: 0, deferred: 1, stale: 2 };
+  return {
+    cards: cards
+      .map((card) => ({ card, state: stateOf(card) }))
+      .toSorted(
+        (a, b) =>
+          order[a.state] - order[b.state] ||
+          (rank.get(a.card.itemId) ?? ordered.length) - (rank.get(b.card.itemId) ?? ordered.length),
+      )
+      .map(({ card, state }) => ({ ...presentCard(card, store.get(card.itemId), now), state })),
+    waiting: [...view.deferred, ...view.repair]
+      .filter((entry) => entry.card === undefined)
+      .map((entry) => ({
+        item: entry.item.ref,
+        itemId: entry.item.id,
+        title: entry.item.title,
+        threadId: entry.item.ownerThreadId,
+        state: entry.state === "deferred" ? ("deferred" as const) : ("awaiting owner" as const),
+        ...(entry.item.wakeAt === null
+          ? {}
+          : { wakeAt: new Date(entry.item.wakeAt).toISOString() }),
+      })),
+  };
+};
+
+/** The next step as one line: its words, the linked item's ref, or the title it reuses. */
+export const describeNextAction = (
+  item: Pick<WorkItem, "nextAction" | "title">,
+  store?: WorkItemStore,
+): string | undefined => {
+  const next = item.nextAction;
+  if (next === null) return undefined;
+  if ("text" in next) return next.text;
+  if ("title" in next) return item.title;
+  const linked = store?.get(next.item);
+  return linked === undefined ? `item ${next.item}` : `${linked.ref} ${linked.title}`;
+};
+
+/**
+ * An open item with nothing to carry it on: no live next step (its words, its title, or an open
+ * linked item), no wait the server follows, no future wake and no open card. The owner's review
+ * reports it; nothing else does. Vault links play no part.
+ */
+export const lacksNextStep = (store: WorkItemStore, item: WorkItem, now: number) => {
+  if (!isOpenStatus(item.status)) return false;
+  const next = item.nextAction;
+  if (next !== null) {
+    if (!("item" in next)) return false;
+    const linked = store.get(next.item);
+    if (linked !== undefined && isOpenStatus(linked.status)) return false;
+  }
+  if (item.wakeAt !== null && item.wakeAt > now) return false;
+  if (store.openCards({ itemId: item.id }).length > 0) return false;
+  const waits = item.blockedOn.some((dep) => dep.kind !== "date" && dep.resolvedAt === undefined);
+  return !(item.status === "blocked" && waits);
+};
+
+/**
+ * What is wrong with an item that the store still accepts from before a rule: a `blocked` item that
+ * doesn't say what it waits on, or one whose dependencies are all done.
+ */
+export const itemFlags = (item: WorkItem): string[] => [
+  ...(isUnexplainedBlock(item) ? ["blocked without blockedOn"] : []),
+  ...(isStaleBlocked(item) ? ["dependencies done, still blocked"] : []),
+];
+
+/** A wake this long past its time didn't fire: the server was down or its loop is stuck. */
+const MISSED_WAKE_MS = 60_000;
+
+/**
+ * The owner's health review of one open item: each rule it breaks, or failing those, that nothing
+ * carries it on. Read-only, so a rerun reports the same and wakes no one.
+ */
+export const healthFlags = (store: WorkItemStore, item: WorkItem, now: number): string[] => {
+  if (!isOpenStatus(item.status)) return [];
+  const flags = [
+    ...itemFlags(item),
+    ...(isUndatedExternalWait(item) ? ["waiting on a person or event with no date to check"] : []),
+    ...(isAssignment(item) && item.takenUpAt === null ? ["request not taken up"] : []),
+    ...(item.wakeAt !== null && item.wakeAt < now - MISSED_WAKE_MS
+      ? ["wakeAt passed unfired"]
+      : []),
+    ...(snoozedPastDeadline(item, now) ? ["snoozed past its deadline"] : []),
+  ];
+  if (flags.length > 0) return flags;
+  return lacksNextStep(store, item, now) ? ["no next step"] : [];
+};
+
+/** Open items with health flags, one owner's or every owner's, grouped by owner. */
+export const itemHealth = (store: WorkItemStore, ownerThreadId: string | undefined, now: number) =>
+  (ownerThreadId === undefined ? store.listAll() : store.list(ownerThreadId)).flatMap((item) => {
+    const flags = healthFlags(store, item, now);
+    return flags.length === 0 ? [] : [{ ...presentItem(item), flags }];
+  });
 
 /** What a tool, the strip or the CLI returns for an item: ISO times, no empty fields. */
 export const presentItem = (item: WorkItem) => ({
   id: item.id,
   ref: item.ref,
+  revision: item.revision,
   ownerThreadId: item.ownerThreadId,
   requester: item.requester,
   title: item.title,
@@ -819,11 +1297,48 @@ export const presentItem = (item: WorkItem) => ({
     ...(item.links.prUrl ? { prUrl: item.links.prUrl } : {}),
     ...(item.links.workerThreadId ? { workerThreadId: item.links.workerThreadId } : {}),
     ...(item.links.urls ? { urls: [...item.links.urls] } : {}),
+    ...(item.links.resumes ? { resumes: item.links.resumes } : {}),
   },
   ...(item.note ? { note: item.note } : {}),
+  ...(item.blockedOn.length === 0
+    ? {}
+    : {
+        blockedOn: item.blockedOn.map((dep) => ({
+          kind: dep.kind,
+          ref: dep.ref,
+          ...(dep.expect === undefined ? {} : { expect: dep.expect }),
+          ...(dep.resolvedAt === undefined
+            ? {}
+            : { resolvedAt: new Date(dep.resolvedAt).toISOString() }),
+        })),
+      }),
+  ...(itemFlags(item).length === 0 ? {} : { flags: itemFlags(item) }),
   ...(item.wakeAt === null ? {} : { wakeAt: new Date(item.wakeAt).toISOString() }),
+  ...(item.deadline === null ? {} : { deadline: item.deadline }),
   ...(item.answer === null
     ? {}
     : { answer: { text: item.answer.text, at: new Date(item.answer.at).toISOString() } }),
+  ...(item.result === null
+    ? {}
+    : {
+        result: {
+          text: item.result.text,
+          ...(item.result.proven === undefined ? {} : { proven: item.result.proven }),
+          ...(item.result.evidence === undefined ? {} : { evidence: item.result.evidence }),
+        },
+      }),
+  ...(item.eventId === null ? {} : { eventId: item.eventId }),
+  ...(item.nextAction === null ? {} : { nextAction: describeNextAction(item) ?? item.title }),
+  ...(item.vaultRefs.length === 0
+    ? {}
+    : { vaultRefs: item.vaultRefs.map((ref) => ({ kind: ref.kind, ref: ref.ref })) }),
+  ...(isAssignment(item)
+    ? {
+        uptake:
+          item.takenUpAt === null
+            ? "not taken up"
+            : `taken up ${new Date(item.takenUpAt).toISOString()}`,
+      }
+    : {}),
   updatedAt: new Date(item.updatedAt).toISOString(),
 });

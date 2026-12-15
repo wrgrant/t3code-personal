@@ -1,4 +1,9 @@
 // oxlint-disable effecttsgo/process-env-in-effect -- the test sets the hook command the server reads.
+// oxlint-disable effecttsgo/node-builtin-import -- a real file proves a handback survives a restart.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
@@ -13,6 +18,7 @@ import { TestClock } from "effect/testing";
 
 import { liveThreadShell } from "../../mcp/McpToolAccess.testkit.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
+import { isUndatedExternalWait } from "./dependencies.ts";
 import { workerStateOf } from "./eventRules.ts";
 import * as WorkItemHooks from "./orchestratorHooks.ts";
 import * as Rules from "./rules.ts";
@@ -304,7 +310,9 @@ describe("WorkItems", () => {
           const text = yield* WorkItems.withTurnContext("david", false, "hi");
           assert.match(text, /^hi\n\n<state-of-play>\n/u);
           assert.include(text, "- W1 [waiting on William] PR 12");
-          assert.include(text, "Waiting on William: W1");
+          // Asked, but no card is up yet: William can't see it, and its owner is told so (W79).
+          assert.include(text, "Waiting on William: none he can answer now");
+          assert.include(text, "no current card, so William can't see them");
           assert.strictEqual(
             yield* WorkItems.withTurnContext("david", true, "/compact"),
             "/compact",
@@ -652,4 +660,477 @@ describe("WorkItems", () => {
       ),
     );
   });
+});
+
+describe("W85 handback of a dropped assignment", () => {
+  it.effect("A assigns B, B drops while A is busy, restart: A gets one current handback", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "work-items-handback-"));
+    const path = NodePath.join(dir, "items.sqlite");
+    return withStore((_memory, sent, held) =>
+      Effect.gen(function* () {
+        WorkItems.setStoreForTests(new WorkItemStore(path));
+        // A's own item waits on the assignment.
+        const assignment = yield* WorkItems.addItem("A", {
+          title: "Research venue pricing",
+          ownerThreadId: "B",
+        });
+        yield* WorkItems.addItem("A", { title: "Book the venue" });
+        yield* WorkItems.updateItem(
+          "A",
+          "W1",
+          { status: "blocked", blockedOn: [{ kind: "item", ref: assignment.id }] },
+          { strict: true },
+        );
+        yield* WorkItems.runDueWakes;
+        assert.deepStrictEqual(
+          sent.map((s) => s.threadId),
+          ["B"],
+        );
+
+        // A bare drop of someone else's assignment is refused: the requester needs the reason.
+        const bare = yield* Effect.flip(
+          WorkItems.updateItem("B", "W1", { status: "dropped" }, { strict: true }),
+        );
+        assert.include(bare.message, "say why in `result`");
+
+        held.add("A");
+        yield* WorkItems.updateItem(
+          "B",
+          "W1",
+          {
+            status: "dropped",
+            result: {
+              text: "Venue closed for renovation; the idea lives in the vault project note.",
+            },
+          },
+          { strict: true },
+        );
+        yield* WorkItems.runDueWakes;
+        assert.lengthOf(sent, 1, "A is busy: the handback waits");
+
+        // Restart: a fresh store on the same file, A free again.
+        WorkItems.setStoreForTests(undefined);
+        WorkItems.setStoreForTests(new WorkItemStore(path));
+        held.delete("A");
+        yield* WorkItems.runDueWakes;
+        yield* WorkItems.runDueWakes;
+        const toA = sent.filter((s) => s.threadId === "A");
+        assert.lengthOf(toA, 1, "one wake, carrying the dependency too");
+        assert.include(toA[0]!.text, `Dropped ${assignment.id} Research venue pricing`);
+        assert.include(toA[0]!.text, "reason: Venue closed for renovation");
+        assert.include(toA[0]!.text, "your W1 stays blocked on it");
+        assert.include(toA[0]!.text, "handed back to replan, not done");
+        assert.notInclude(toA[0]!.text, "Dependency dropped");
+        // The dependent stays unresolved; William's threads get nothing.
+        const dependent = (yield* WorkItems.listItems("A", false))[0]!;
+        assert.strictEqual(dependent.status, "blocked");
+        assert.isUndefined(dependent.blockedOn[0]?.resolvedAt);
+        assert.deepStrictEqual(
+          sent.map((s) => s.threadId),
+          ["B", "A"],
+        );
+      }),
+    ).pipe(
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true }))),
+    );
+  });
+
+  it.effect("a reopened item suppresses the stale drop, and same-thread drops stay quiet", () =>
+    withStore((_store, sent, held) =>
+      Effect.gen(function* () {
+        held.add("A");
+        yield* WorkItems.addItem("A", { title: "Draft the post", ownerThreadId: "B" });
+        yield* WorkItems.updateItem("B", "W1", {
+          status: "dropped",
+          result: { text: "duplicate" },
+        });
+        yield* WorkItems.updateItem("B", "W1", { status: "worker on it" });
+        held.delete("A");
+        yield* WorkItems.runDueWakes;
+        assert.deepStrictEqual(
+          sent.filter((s) => s.threadId === "A"),
+          [],
+        );
+
+        // A thread dropping its own item, or William's, wakes nobody.
+        yield* WorkItems.addItem("A", { title: "Own idea" });
+        yield* WorkItems.updateItem("A", "W1", { status: "dropped" }, { strict: true });
+        yield* WorkItems.runDueWakes;
+        assert.deepStrictEqual(
+          sent.map((s) => s.threadId),
+          ["B"],
+        );
+      }),
+    ),
+  );
+
+  it.effect("another thread's dependent on a dropped item wakes once to replan", () =>
+    withStore((_store, sent) =>
+      Effect.gen(function* () {
+        const dep = yield* WorkItems.addItem("A", { title: "Upstream PR", ownerThreadId: "B" });
+        yield* WorkItems.addItem("C", { title: "Ship on top" });
+        yield* WorkItems.updateItem(
+          "C",
+          "W1",
+          { status: "blocked", blockedOn: [{ kind: "item", ref: dep.id }] },
+          { strict: true },
+        );
+        yield* WorkItems.updateItem(
+          "B",
+          "W1",
+          { status: "dropped", result: { text: "upstream rejected it" } },
+          { strict: true },
+        );
+        yield* WorkItems.runDueWakes;
+        const toC = sent.filter((s) => s.threadId === "C");
+        assert.lengthOf(toC, 1);
+        assert.include(toC[0]!.text, "Dependency dropped W1 Ship on top");
+      }),
+    ),
+  );
+});
+
+describe("W81 external waits", () => {
+  const TUE = Date.parse("2026-12-15T16:00:00Z");
+  const plaid = {
+    status: "blocked" as const,
+    blockedOn: [{ kind: "person", ref: "Plaid Support", expect: "a secure upload route" }],
+  };
+
+  it.effect("a Friday deadline and a Tuesday follow-up both stay; restart sends one check", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "work-items-wait-"));
+    const path = NodePath.join(dir, "items.sqlite");
+    return withStore((_memory, sent) =>
+      Effect.gen(function* () {
+        WorkItems.setStoreForTests(new WorkItemStore(path));
+        yield* TestClock.setTime(TUE - 2 * 86_400_000);
+        yield* WorkItems.addItem("david", { title: "Plaid trial KYC" });
+        const blocked = yield* WorkItems.updateItem(
+          "david",
+          "W1",
+          { ...plaid, deadline: "2026-12-18", wakeAt: TUE },
+          { strict: true },
+        );
+        assert.strictEqual(blocked.deadline, "2026-12-18");
+        assert.strictEqual(blocked.wakeAt, TUE);
+        assert.deepStrictEqual(blocked.blockedOn, [
+          { kind: "person", ref: "Plaid Support", expect: "a secure upload route" },
+        ]);
+
+        // Restart before Tuesday, then reach it: one check, to the owner only.
+        WorkItems.setStoreForTests(new WorkItemStore(path));
+        yield* TestClock.setTime(TUE + 1000);
+        yield* WorkItems.runDueWakes;
+        yield* WorkItems.runDueWakes;
+        assert.deepStrictEqual(
+          sent.map((s) => s.threadId),
+          ["david"],
+        );
+        assert.include(sent[0]!.text, "Due W1 Plaid trial KYC");
+        assert.include(sent[0]!.text, "check: Plaid Support for a secure upload route");
+        assert.include(sent[0]!.text, "deadline 2026-12-18");
+        const after = (yield* WorkItems.listItems("david", false))[0]!;
+        assert.strictEqual(after.deadline, "2026-12-18");
+      }),
+    ).pipe(
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true }))),
+    );
+  });
+
+  it.effect("a reschedule, an early reply or completion cancels the obsolete check", () =>
+    withStore((_store, sent) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(TUE - 86_400_000);
+        for (const title of ["Reschedule", "Early reply", "Completed"]) {
+          yield* WorkItems.addItem("david", { title });
+        }
+        for (const ref of ["W1", "W2", "W3"]) {
+          yield* WorkItems.updateItem("david", ref, { ...plaid, wakeAt: TUE }, { strict: true });
+        }
+        yield* WorkItems.updateItem("david", "W1", { wakeAt: TUE + 3 * 86_400_000 });
+        const replied = yield* WorkItems.updateItem("david", "W2", { status: "worker on it" });
+        assert.strictEqual(replied.wakeAt, null);
+        yield* WorkItems.updateItem("david", "W3", { status: "done" });
+        yield* TestClock.setTime(TUE + 1000);
+        yield* WorkItems.runDueWakes;
+        assert.deepStrictEqual(sent, []);
+      }),
+    ),
+  );
+
+  it.effect("a wait with no follow-up date needs it said, and is marked for the review", () =>
+    withStore((store) =>
+      Effect.gen(function* () {
+        yield* WorkItems.addItem("david", { title: "Evite details" });
+        const refused = yield* Effect.flip(
+          WorkItems.updateItem("david", "W1", plaid, { strict: true }),
+        );
+        assert.include(refused.message, "needs `wakeAt`");
+        const undated = yield* WorkItems.updateItem("david", "W1", plaid, {
+          strict: true,
+          noCheckDate: true,
+        });
+        assert.isTrue(isUndatedExternalWait(undated));
+        assert.strictEqual(store.queuedWakes().length, 0, "no chase, no prompt");
+      }),
+    ),
+  );
+});
+
+describe("W87 one item per request, and uptake", () => {
+  it.effect(
+    "50 retries of one assignment across a restart make one item and one owner wake",
+    () => {
+      const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "work-items-event-"));
+      const path = NodePath.join(dir, "items.sqlite");
+      return withStore((_memory, sent) =>
+        Effect.gen(function* () {
+          WorkItems.setStoreForTests(new WorkItemStore(path));
+          const ids = new Set<string>();
+          for (let attempt = 0; attempt < 50; attempt++) {
+            if (attempt === 25) WorkItems.setStoreForTests(new WorkItemStore(path));
+            const item = yield* WorkItems.addItem("david", {
+              title: "Draft the coach reminder",
+              ownerThreadId: "epsa",
+              eventId: "say:2026-12-15T07:30:coach-reminder",
+              strict: true,
+            });
+            ids.add(item.id);
+            if (attempt % 10 === 0) yield* WorkItems.runDueWakes;
+          }
+          yield* WorkItems.runDueWakes;
+          assert.strictEqual(ids.size, 1);
+          assert.deepStrictEqual(
+            sent.map((s) => s.threadId),
+            ["epsa"],
+          );
+          // The same words as a new request are a new item.
+          const second = yield* WorkItems.addItem("david", {
+            title: "Draft the coach reminder",
+            ownerThreadId: "epsa",
+            eventId: "say:2026-12-16T07:30:coach-reminder",
+          });
+          assert.notInclude([...ids], second.id);
+          assert.lengthOf(yield* WorkItems.listItems("epsa", false), 2);
+        }),
+      ).pipe(
+        Effect.ensuring(Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true }))),
+      );
+    },
+  );
+
+  it.effect("delivery alone is not uptake; the owner's worker, wait, card or close is", () =>
+    withStore((store, sent) =>
+      Effect.gen(function* () {
+        const uptake = (ref: string) => Rules.presentItem(store.find(ref, "epsa")!).uptake;
+        for (const title of ["Worker", "Wait", "Close", "Note only", "Card"]) {
+          yield* WorkItems.addItem("david", { title, ownerThreadId: "epsa" });
+        }
+        yield* WorkItems.runDueWakes;
+        assert.lengthOf(sent, 1, "delivered");
+        assert.strictEqual(uptake("W1"), "not taken up");
+
+        const owner = { strict: true, actor: "epsa" };
+        yield* WorkItems.updateItem("epsa", "W1", { links: { workerThreadId: "w" } }, owner);
+        yield* WorkItems.updateItem(
+          "epsa",
+          "W2",
+          {
+            status: "blocked",
+            blockedOn: [{ kind: "person", ref: "Rob", expect: "his roster" }],
+            wakeAt: 86_400_000,
+          },
+          owner,
+        );
+        yield* WorkItems.updateItem(
+          "epsa",
+          "W3",
+          { status: "done", result: { text: "Sent", proven: "acknowledged" } },
+          owner,
+        );
+        yield* WorkItems.updateItem("epsa", "W4", { note: "read it" }, owner);
+        // The requester editing the item is not the owner taking it up.
+        yield* WorkItems.updateItem(
+          undefined,
+          store.find("W5", "epsa")!.id,
+          {
+            links: { workerThreadId: "x" },
+          },
+          { strict: true, actor: "david" },
+        );
+        assert.match(uptake("W1") ?? "", /^taken up /u);
+        assert.match(uptake("W2") ?? "", /^taken up /u);
+        assert.match(Rules.presentItem(store.find("W3", "epsa")!).uptake ?? "", /^taken up /u);
+        assert.strictEqual(uptake("W4"), "not taken up");
+        assert.strictEqual(uptake("W5"), "not taken up");
+        yield* WorkItems.askOnItem("epsa", "W5", { needs: "input" });
+        assert.match(uptake("W5") ?? "", /^taken up /u);
+        // William's own items have no uptake to track.
+        yield* WorkItems.addItem("epsa", { title: "Own" });
+        assert.isUndefined(uptake("W6"));
+      }),
+    ),
+  );
+});
+
+describe("W88 a close carries proof of the outcome", () => {
+  it.effect(
+    "a bare close is refused; a proven one closes once and tells the requester its scope",
+    () => {
+      const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "work-items-proof-"));
+      const path = NodePath.join(dir, "items.sqlite");
+      return withStore((_memory, sent) =>
+        Effect.gen(function* () {
+          WorkItems.setStoreForTests(new WorkItemStore(path));
+          const item = yield* WorkItems.addItem("personal", {
+            title: "Stage the pause-control build",
+            ownerThreadId: "worker",
+          });
+          yield* WorkItems.runDueWakes;
+          const owner = { strict: true, actor: "worker" };
+          const bare = yield* Effect.flip(
+            WorkItems.updateItem("worker", "W1", { status: "done" }, owner),
+          );
+          assert.include(bare.message, "`proven`");
+          assert.include(bare.message, "a staged build is `staged`, not `live`");
+          const noEvidence = yield* Effect.flip(
+            WorkItems.updateItem(
+              "worker",
+              "W1",
+              { status: "done", result: { text: "Staged", proven: "staged" } },
+              owner,
+            ),
+          );
+          assert.include(noEvidence.message, "`evidence`");
+          assert.strictEqual(
+            (yield* WorkItems.listItems("worker", false))[0]?.status,
+            "worker on it",
+          );
+          yield* WorkItems.runDueWakes;
+          assert.lengthOf(sent, 1, "a refused close wakes no one");
+
+          yield* WorkItems.updateItem(
+            "worker",
+            "W1",
+            {
+              status: "done",
+              result: {
+                text: "Build staged in slot b",
+                proven: "staged",
+                evidence: "t3_personal_server.py build: slot b 56818d20e3 ready",
+              },
+            },
+            owner,
+          );
+          // Restart before delivery: the requester still gets one wake with the proven scope only.
+          WorkItems.setStoreForTests(new WorkItemStore(path));
+          yield* WorkItems.runDueWakes;
+          yield* WorkItems.runDueWakes;
+          const toRequester = sent.filter((s) => s.threadId === "personal");
+          assert.lengthOf(toRequester, 1);
+          assert.include(
+            toRequester[0]!.text,
+            `Done ${item.id} Stage the pause-control build · staged: Build staged in slot b (evidence: t3_personal_server.py build: slot b 56818d20e3 ready)`,
+          );
+          assert.notInclude(toRequester[0]!.text, "live");
+        }),
+      ).pipe(
+        Effect.ensuring(Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true }))),
+      );
+    },
+  );
+
+  it.effect("decisions, drops, acknowledgments, legacy items and outside jobs need no proof", () =>
+    withStore((store) =>
+      Effect.gen(function* () {
+        const owner = { strict: true, actor: "a" };
+        for (const title of ["Ack", "Drop", "Decided"]) yield* WorkItems.addItem("a", { title });
+        yield* WorkItems.updateItem(
+          "a",
+          "W1",
+          { status: "done", result: { text: "Replied to Rob", proven: "acknowledged" } },
+          owner,
+        );
+        yield* WorkItems.updateItem("a", "W2", { status: "dropped" }, owner);
+        // A decision William answered closes on his answer, by the card's path.
+        yield* WorkItems.askOnItem("a", "W3", { needs: "input" });
+        const asked = store.find("W3", "a")!;
+        yield* WorkItems.closeDecision("a", { itemId: asked.id, revision: asked.revision }, "Yes");
+        assert.strictEqual(store.find("W3", "a")?.status, "done");
+
+        // Outside jobs (the CLI, not strict) close as before; items from before the rule are
+        // covered in WorkItemStore.test.ts.
+        const job = store.add({ ownerThreadId: "a", requester: "ea-jobs", title: "Job" }, 1);
+        yield* WorkItems.updateItem("a", "W4", { status: "done" });
+        assert.strictEqual(store.get(job.id)?.status, "done");
+      }),
+    ),
+  );
+});
+
+describe("W82 pausing is a drop with a vault pointer", () => {
+  it.effect("W14 and W15 pause quietly, resume by reopening or by a linked new item", () =>
+    withStore((store, sent) =>
+      Effect.gen(function* () {
+        const DAY = 86_400_000;
+        const owner = { strict: true, actor: "david" };
+        const someday = {
+          text: "Paused by William Dec 8; the idea lives in ! GTD/5 - Someday-Maybe.md (soccer phone prototypes).",
+        };
+        const refs = [
+          { kind: "project", ref: "soccer - coach sub app reliability and small roster workflow" },
+        ];
+        for (const title of [
+          "One-handed substitution flow",
+          "Phone board inspector",
+          "Coach handbook",
+        ]) {
+          yield* WorkItems.addItem("david", { title, wakeAt: DAY, vaultRefs: refs });
+        }
+        for (const ref of ["W1", "W2"]) {
+          yield* WorkItems.updateItem("david", ref, { status: "dropped", result: someday }, owner);
+        }
+        // No daily nag, no auto-resume: a week of wake checks sends nothing for the paused two.
+        for (let day = 1; day <= 7; day++) {
+          yield* TestClock.setTime(day * DAY + 1);
+          yield* WorkItems.runDueWakes;
+        }
+        assert.deepStrictEqual(
+          sent.map((s) => s.text.includes("Coach handbook")),
+          [true],
+          "only the unrelated open item in the same project woke",
+        );
+        assert.deepStrictEqual(
+          (yield* WorkItems.listItems("david", true)).map((item) => [item.ref, item.status]),
+          [
+            ["W1", "dropped"],
+            ["W2", "dropped"],
+            ["W3", "worker on it"],
+          ],
+        );
+
+        // Resume W1 by reopening: same id, history kept, the next revision.
+        const paused = store.find("W1", "david")!;
+        const reopened = yield* WorkItems.updateItem(
+          "david",
+          "W1",
+          { status: "worker on it" },
+          owner,
+        );
+        assert.strictEqual(reopened.id, paused.id);
+        assert.strictEqual(reopened.revision, paused.revision + 1);
+        assert.strictEqual(reopened.result?.text, someday.text);
+        // Resume W2 as a new item that links it.
+        const fresh = yield* WorkItems.addItem("david", {
+          title: "Phone board inspector, round two",
+          links: { resumes: "W2" },
+        });
+        assert.strictEqual(fresh.links.resumes, store.find("W2", "david")!.id);
+        const notPaused = yield* Effect.flip(
+          WorkItems.addItem("david", { title: "x", links: { resumes: "W3" } }),
+        );
+        assert.include(notPaused.message, "no dropped item (it is worker on it)");
+      }),
+    ),
+  );
 });

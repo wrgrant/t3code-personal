@@ -11,34 +11,48 @@ export const NEEDS_FILTERS: ReadonlyArray<NeedsFilter> = ["all", ...WORK_ITEM_NE
 
 const isWaiting = (item: IndexedWorkItem) => item.status === "waiting on William";
 
+/** William can answer it now: the server says so, or (an older server) it shows a card. */
+const isAnswerable = (item: IndexedWorkItem) =>
+  item.ask === undefined ? item.card !== undefined : item.ask === "answerable";
+
+/** Every waiting item under All; under each kind, only the asks he can answer now. */
 export function inboxCounts(items: ReadonlyArray<IndexedWorkItem>): Record<NeedsFilter, number> {
   const counts: Record<NeedsFilter, number> = { all: 0, input: 0, review: 0, go: 0, do: 0 };
   for (const item of items) {
     if (!isWaiting(item)) continue;
     counts.all += 1;
-    if (item.needs !== undefined) counts[item.needs] += 1;
+    if (item.needs !== undefined && isAnswerable(item)) counts[item.needs] += 1;
   }
   return counts;
 }
 
-/** Due soonest first (an ask with no due date after every dated one), then oldest first. */
-const byDueThenAge = (a: IndexedWorkItem, b: IndexedWorkItem) =>
-  (a.due ?? "￿").localeCompare(b.due ?? "￿") || a.updatedAt.localeCompare(b.updatedAt);
+/**
+ * The server's order (deadlines, then what unblocks most, then oldest); from an older server, due
+ * soonest first (an ask with no due date after every dated one), then oldest first.
+ */
+const byRank = (a: IndexedWorkItem, b: IndexedWorkItem) =>
+  a.rank !== undefined && b.rank !== undefined
+    ? a.rank - b.rank
+    : (a.due ?? "\uffff").localeCompare(b.due ?? "\uffff") ||
+      a.updatedAt.localeCompare(b.updatedAt);
 
 /**
- * The waiting items a sub-filter shows: those with an open card (the ask), and, under All, those
- * still waiting from before cards set the status, which have no ask to answer yet.
+ * The waiting items a sub-filter shows: the asks William can answer now (a current card, no future
+ * wake), and, under All, those a wake defers and those awaiting their agent's repair (no current
+ * card), which he can't answer yet.
  */
 export function inboxGroups(items: ReadonlyArray<IndexedWorkItem>, filter: NeedsFilter) {
   const waiting = items.filter(isWaiting);
   const asked = waiting
-    .filter((item) => item.card !== undefined && (filter === "all" || item.needs === filter))
-    .toSorted(byDueThenAge);
-  const noAsk =
-    filter === "all"
-      ? waiting.filter((item) => item.card === undefined).toSorted(byDueThenAge)
-      : [];
-  return { asked, noAsk };
+    .filter((item) => isAnswerable(item) && (filter === "all" || item.needs === filter))
+    .toSorted(byRank);
+  if (filter !== "all") return { asked, deferred: [], repair: [] };
+  const rest = waiting.filter((item) => !isAnswerable(item)).toSorted(byRank);
+  return {
+    asked,
+    deferred: rest.filter((item) => item.ask === "deferred"),
+    repair: rest.filter((item) => item.ask !== "deferred"),
+  };
 }
 
 const localDay = (date: Date) =>

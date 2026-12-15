@@ -39,9 +39,11 @@ import type { OptionIntent } from "./needs.ts";
 import * as NextWake from "./nextWake.ts";
 import * as ItemMatch from "./itemMatch.ts";
 import * as Rules from "./rules.ts";
+import { answerableCards, answerableView } from "./answerable.ts";
 import * as ThreadIds from "./threadIds.ts";
 import { ThreadManagement } from "./threadManagementTag.ts";
 import * as WorkIndex from "./workIndex.ts";
+import type { DependencyInput } from "./dependencies.ts";
 import {
   CHAT_SOURCE_KEY,
   decisionClosePayload,
@@ -59,8 +61,8 @@ import {
   type WorkItem,
   type WorkItemLinks,
   type WorkItemNeeds,
-  type WorkItemPatch,
   type WorkItemStatus,
+  LATE_ANSWER,
   WorkItemStore,
 } from "./WorkItemStore.ts";
 
@@ -154,6 +156,18 @@ const currentItem = (store: WorkItemStore, threadId: string, ref: WorkItemWakeRe
   if (reason.kind === "note") return;
   const item = store.get(ref.itemId);
   if (item === undefined) return;
+  if (reason.kind === "dropped") {
+    // A reopened item suppresses the stale handback.
+    return item.status === "dropped" &&
+      item.requester === threadId &&
+      item.ownerThreadId === reason.ownerThreadId
+      ? item
+      : undefined;
+  }
+  if (reason.kind === "late_answer") {
+    const card = store.card(reason.requestId);
+    return card?.state === "superseded" && item.ownerThreadId === threadId ? item : undefined;
+  }
   if (reason.kind === "done") {
     return item.status === "done" &&
       item.requester === threadId &&
@@ -166,6 +180,26 @@ const currentItem = (store: WorkItemStore, threadId: string, ref: WorkItemWakeRe
   if (reason.kind === "assigned") return item.requester === reason.from ? item : undefined;
   return item.wakeAt === null && item.wakeVersion === (reason.wakeVersion ?? 0) ? item : undefined;
 };
+
+/** The replaced card and William's answer to it, for a late-answer wake. */
+const lateOf = (store: WorkItemStore, requestId: string) => {
+  const card = store.card(requestId);
+  const answer = card?.history.find((event) => event.event === LATE_ANSWER)?.reason;
+  return card === undefined || answer === undefined
+    ? {}
+    : { late: { revision: card.revision, question: card.question, answer } };
+};
+
+/** This thread's blocked items that wait on `item`: a handback names them, so one wake covers both. */
+const dependentsIn = (store: WorkItemStore, threadId: string, item: WorkItem) =>
+  store
+    .list(threadId)
+    .filter(
+      (other) =>
+        other.status === "blocked" &&
+        other.blockedOn.some((dep) => dep.kind === "item" && dep.ref === item.id),
+    )
+    .map((other) => other.ref);
 
 const renderWake = (
   store: WorkItemStore,
@@ -190,7 +224,12 @@ const renderWake = (
   }
   if (live.size === 0 && notes.size === 0) return;
   const entries = [...live.values()];
-  const wakes = entries.map(({ item, ref }) => ({ item, reason: ref.reason as ItemWakeReason }));
+  const wakes = entries.map(({ item, ref }) => ({
+    item,
+    reason: ref.reason as ItemWakeReason,
+    ...(ref.reason.kind === "dropped" ? { dependents: dependentsIn(store, threadId, item) } : {}),
+    ...(ref.reason.kind === "late_answer" ? lateOf(store, ref.reason.requestId) : {}),
+  }));
   const noteList = [...notes.values()];
   // The thread shows the summary as one quiet row: the item and what happened to it.
   const itemSummary =
@@ -401,6 +440,14 @@ export interface AddInput {
   readonly links?: WorkItemLinks | undefined;
   readonly note?: string | undefined;
   readonly wakeAt?: number | undefined;
+  readonly blockedOn?: ReadonlyArray<DependencyInput> | undefined;
+  readonly deadline?: string | undefined;
+  readonly noCheckDate?: boolean | undefined;
+  readonly eventId?: string | undefined;
+  readonly vaultRefs?: ReadonlyArray<Rules.VaultRefInput> | undefined;
+  readonly nextAction?: string | undefined;
+  /** An agent's tool call, held to the strict rules (`Rules.AddRequest.strict`). */
+  readonly strict?: boolean | undefined;
 }
 
 /**
@@ -447,7 +494,8 @@ export const addItem = Effect.fn("WorkItems.addItem")(function* (
 export const updateItem = Effect.fn("WorkItems.updateItem")(function* (
   ownerThreadId: string | undefined,
   idOrRef: string,
-  patch: WorkItemPatch,
+  patch: Rules.PatchRequest,
+  options?: Rules.WriteOptions,
 ) {
   const store = yield* requireStore;
   const links = yield* normalizeLinks(patch.links);
@@ -458,6 +506,7 @@ export const updateItem = Effect.fn("WorkItems.updateItem")(function* (
       idOrRef,
       links === patch.links ? patch : { ...patch, links },
       yield* Clock.currentTimeMillis,
+      options,
     ),
   );
   return item;
@@ -465,6 +514,19 @@ export const updateItem = Effect.fn("WorkItems.updateItem")(function* (
 
 export const listItems = (ownerThreadId: string, includeClosed: boolean) =>
   Effect.map(requireStore, (store) => store.list(ownerThreadId, { includeClosed }));
+
+/** Every thread's open items linked to a vault path or gtd-id (`item_list` `vaultRef`). */
+export const itemsWithVaultRef = (ref: string) =>
+  Effect.map(requireStore, (store) => Rules.withVaultRef(store.listAll(), ref));
+
+/** The owner's health review (`item_list` `health`): `undefined` reviews every owner. */
+export const itemHealth = Effect.fn("WorkItems.itemHealth")(function* (
+  threadId: string | undefined,
+) {
+  const store = yield* requireStore;
+  const owner = threadId === undefined ? undefined : yield* normalizeThreadId(threadId);
+  return Rules.itemHealth(store, owner, yield* Clock.currentTimeMillis);
+});
 
 /** Every thread's open items that share words with `query`, best first (`item_list` `query`). */
 export const searchOpenItems = (query: string) =>
@@ -490,13 +552,18 @@ export const workIndex = Effect.fn("WorkItems.workIndex")(function* (includeClos
   const items = WorkIndex.selectIndexItems(store.listAll({ includeClosed }), includeClosed);
   const ids = WorkIndex.threadIdsOf(items);
   const titles = findTitles === undefined || ids.length === 0 ? new Map() : yield* findTitles(ids);
-  return WorkIndex.presentWorkIndex(items, titles, store.openCards());
+  return WorkIndex.presentWorkIndex(
+    items,
+    titles,
+    answerableView(store, yield* Clock.currentTimeMillis),
+  );
 });
 
-/** The threads with an open decision card; none without a store. */
-export const openCardThreadIds = Effect.sync(() =>
-  WorkIndex.cardThreadIds(current?.openCards() ?? []),
-);
+/** The threads with a card William can answer now (`answerable.ts`); none without a store. */
+export const openCardThreadIds = Effect.gen(function* () {
+  const now = yield* Clock.currentTimeMillis;
+  return WorkIndex.cardThreadIds(current === undefined ? [] : answerableCards(current, now));
+});
 
 /** Other threads' open items a message is about, for first-message recall; none without a store. */
 export const openItemsAbout = (message: string, excludeThreadId: string, limit: number) =>
@@ -616,6 +683,20 @@ export const askOnItem = Effect.fn("WorkItems.askOnItem")(function* (
   return yield* orFail(Rules.askOnItem(store, threadId, item, ask, yield* Clock.currentTimeMillis));
 });
 
+/**
+ * How a refresh of an item's open card lands (`Rules.refreshPlan`); a material change moves the
+ * item to a new revision first, so the open-card path supersedes the old card.
+ */
+export const prepareAsk = Effect.fn("WorkItems.prepareAsk")(function* (
+  threadId: string,
+  ask: Parameters<typeof Rules.refreshPlan>[2],
+) {
+  const store = yield* requireStore;
+  const plan = yield* orFail(Rules.refreshPlan(store, threadId, ask));
+  if (plan === "revise") Rules.reviseAsk(store, threadId, ask.item, yield* Clock.currentTimeMillis);
+  return plan;
+});
+
 /** The item a decision names in this thread, open or closed; undefined when there is none. */
 export const findDecisionItem = Effect.fn("WorkItems.findDecisionItem")(function* (
   threadId: string,
@@ -671,7 +752,9 @@ export const respondToCard = Effect.fn("WorkItems.respondToCard")(function* (
 ) {
   const store = current;
   const now = yield* Clock.currentTimeMillis;
-  return store?.transaction(() => store.respondToCard(requestId, state, now, reason ?? null));
+  return store === undefined
+    ? undefined
+    : Rules.respondToCard(store, requestId, state, now, reason ?? null);
 });
 
 export const raiseCard = Effect.fn("WorkItems.raiseCard")(function* (input: CardRaise) {
@@ -680,9 +763,22 @@ export const raiseCard = Effect.fn("WorkItems.raiseCard")(function* (input: Card
   return store?.transaction(() => store.raiseCard(input, now));
 });
 
-export const supersedeCard = Effect.fn("WorkItems.supersedeCard")(function* (requestId: string) {
+/** An answer to a superseded card: to its owner once, for that ask only (`Rules.lateAnswer`). */
+export const lateAnswer = Effect.fn("WorkItems.lateAnswer")(function* (
+  card: DecisionCard,
+  answer: string,
+) {
+  const store = yield* requireStore;
+  return Rules.lateAnswer(store, card, answer, yield* Clock.currentTimeMillis);
+});
+
+export const supersedeCard = Effect.fn("WorkItems.supersedeCard")(function* (
+  requestId: string,
+  changed?: string,
+) {
   const now = yield* Clock.currentTimeMillis;
-  return current?.closeCard(requestId, "superseded", "replaced by a newer card", now, {
+  const reason = changed === undefined ? "replaced by a newer card" : `replaced: ${changed}`;
+  return current?.closeCard(requestId, "superseded", reason, now, {
     pendingClose: false,
   });
 });
@@ -844,6 +940,11 @@ const turnContext = Effect.fn("WorkItems.withTurnContext")(function* (
   const extra = yield* runTurnContextCommand(threadId);
   const block = formatTurnBlock({
     open: store.list(threadId),
+    asks: new Map(
+      Object.entries(answerableView(store, yield* Clock.currentTimeMillis, threadId)).flatMap(
+        ([, entries]) => entries.map((entry) => [entry.item.id, entry.state] as const),
+      ),
+    ),
     closed: store.takeClosedSinceLastBlock(threadId, yield* Clock.currentTimeMillis),
     extra,
   });

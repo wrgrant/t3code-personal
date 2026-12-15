@@ -40,9 +40,15 @@ const toToolNote = (note: AgentNote) => ({
 });
 
 /** Open items in every thread that match `query`, each with a link to the thread that owns it. */
-const searchAcrossThreads = Effect.fn("WorkItems.searchAcrossThreads")(function* (query: string) {
+const searchAcrossThreads = Effect.fn("WorkItems.searchAcrossThreads")(function* (
+  search: { readonly query: string } | { readonly vaultRef: string },
+) {
   const { scope, threads } = yield* loadCaller();
-  const items = (yield* WorkItems.searchOpenItems(query)).slice(0, SEARCH_LIMIT);
+  const items = (
+    "query" in search
+      ? yield* WorkItems.searchOpenItems(search.query)
+      : yield* WorkItems.itemsWithVaultRef(search.vaultRef)
+  ).slice(0, SEARCH_LIMIT);
   return yield* Effect.forEach(items, (item) =>
     threads.getThreadShell(ThreadId.make(item.ownerThreadId)).pipe(
       Effect.orElseSucceed(() => null),
@@ -69,7 +75,14 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
         status: input.status,
         links: input.links,
         note: input.note,
+        blockedOn: input.blockedOn,
         wakeAt: wakeAt ?? undefined,
+        deadline: input.deadline,
+        noCheckDate: input.noCheckDate,
+        eventId: input.eventId,
+        vaultRefs: input.vaultRefs,
+        nextAction: input.nextAction,
+        strict: true,
       });
       return toToolItem(item);
     }),
@@ -78,13 +91,33 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
     Effect.gen(function* () {
       const caller = yield* callerThreadId;
       const wakeAt = yield* parseWakeAt(input.wakeAt);
-      const item = yield* WorkItems.updateItem(caller, input.item, {
-        title: input.title,
-        status: input.status,
-        links: input.links,
-        note: input.note === undefined ? undefined : input.note.trim() === "" ? null : input.note,
-        wakeAt,
-      });
+      const item = yield* WorkItems.updateItem(
+        caller,
+        input.item,
+        {
+          title: input.title,
+          status: input.status,
+          links: input.links,
+          note: input.note === undefined ? undefined : input.note.trim() === "" ? null : input.note,
+          blockedOn: input.blockedOn,
+          wakeAt,
+          ...(input.result === undefined &&
+          input.proven === undefined &&
+          input.evidence === undefined
+            ? {}
+            : {
+                result: {
+                  text: input.result ?? "",
+                  ...(input.proven === undefined ? {} : { proven: input.proven }),
+                  ...(input.evidence === undefined ? {} : { evidence: input.evidence }),
+                },
+              }),
+          ...(input.deadline === undefined ? {} : { deadline: input.deadline }),
+          ...(input.vaultRefs === undefined ? {} : { vaultRefs: input.vaultRefs }),
+          ...(input.nextAction === undefined ? {} : { nextAction: input.nextAction }),
+        },
+        { strict: true, noCheckDate: input.noCheckDate, actor: caller },
+      );
       return toToolItem(item);
     }),
   ),
@@ -173,10 +206,15 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
       }),
   ),
   t3_list_decisions: McpToolAccess.readsAsCaller((input) =>
-    Effect.map(WorkItems.listOpenCards(input.threadId), (cards) => ({ cards })),
+    WorkItems.listOpenCards(input.threadId),
   ),
   item_list: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
+      if (input.health === true) {
+        const owner =
+          input.threadId === "*" ? undefined : (input.threadId ?? (yield* callerThreadId));
+        return { items: yield* WorkItems.itemHealth(owner) };
+      }
       if (input.notes === true) {
         const named = input.threadId ?? (yield* callerThreadId);
         const resolved = yield* WorkItems.resolveThreadId(named);
@@ -186,13 +224,16 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
       if (input.query !== undefined) {
         const notes = yield* WorkItems.searchNotes(input.query);
         return {
-          items: yield* searchAcrossThreads(input.query),
+          items: yield* searchAcrossThreads({ query: input.query }),
           ...(notes.length === 0
             ? {}
             : {
                 notes: notes.map(toToolNote),
               }),
         };
+      }
+      if (input.vaultRef !== undefined) {
+        return { items: yield* searchAcrossThreads({ vaultRef: input.vaultRef }) };
       }
       const caller = yield* callerThreadId;
       const items = yield* WorkItems.listItemsFor(
