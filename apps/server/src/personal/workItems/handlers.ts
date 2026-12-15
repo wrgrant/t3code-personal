@@ -9,6 +9,7 @@ import { threadLinkFor } from "../../mcp/McpInvocationContext.ts";
 import { dispatchFailure, loadCaller, newCommandId, readThread } from "../../mcp/threadAccess.ts";
 import { resolveCardAttachment } from "./resolveCardAttachment.ts";
 import * as Rules from "./rules.ts";
+import type { AgentNote } from "./WorkItemStore.ts";
 import { decisionOpenPayload, fitDecisionInput } from "./schemas.ts";
 import { WorkItemsToolkit } from "./tools.ts";
 import * as WorkItems from "./WorkItems.ts";
@@ -28,6 +29,15 @@ const callerThreadId = McpInvocationContext.McpInvocationContext.pipe(
 );
 
 const SEARCH_LIMIT = 20;
+
+const toToolNote = (note: AgentNote) => ({
+  eventId: note.eventId,
+  threadId: note.threadId,
+  from: note.senderThreadId,
+  class: note.class,
+  text: note.text,
+  at: DateTime.formatIso(DateTime.makeUnsafe(note.createdAt)),
+});
 
 /** Open items in every thread that match `query`, each with a link to the thread that owns it. */
 const searchAcrossThreads = Effect.fn("WorkItems.searchAcrossThreads")(function* (query: string) {
@@ -167,6 +177,12 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
   ),
   item_list: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
+      if (input.notes === true) {
+        const named = input.threadId ?? (yield* callerThreadId);
+        const resolved = yield* WorkItems.resolveThreadId(named);
+        const notes = yield* WorkItems.listNotes(resolved.ok ? resolved.threadId : named);
+        return { items: [], notes: notes.map(toToolNote) };
+      }
       if (input.query !== undefined) {
         const notes = yield* WorkItems.searchNotes(input.query);
         return {
@@ -174,14 +190,7 @@ export const layer = McpToolAccess.toLayer(WorkItemsToolkit, {
           ...(notes.length === 0
             ? {}
             : {
-                notes: notes.map((note) => ({
-                  eventId: note.eventId,
-                  threadId: note.threadId,
-                  from: note.senderThreadId,
-                  class: note.class,
-                  text: note.text,
-                  at: DateTime.formatIso(DateTime.makeUnsafe(note.createdAt)),
-                })),
+                notes: notes.map(toToolNote),
               }),
         };
       }

@@ -101,11 +101,12 @@ const ItemListTool = thread(
   Tool.make("item_list", {
     ...shared,
     description:
-      "List this thread's open work items, or another thread's with `threadId`; `query` searches every thread's open items by title and note, and agent notes sent as routine or fyi. `includeClosed` adds done and dropped ones.",
+      "List this thread's open work items, or another thread's with `threadId`; `query` searches every thread's open items by title and note, and agent notes sent as routine or fyi. `includeClosed` adds done and dropped ones. `notes` lists the agent notes this thread (or `threadId`) was sent, newest first, in full.",
     parameters: Schema.Struct({
       threadId: Schema.optionalKey(Schema.String),
       query: Schema.optionalKey(Schema.String),
       includeClosed: Schema.optionalKey(Schema.Boolean),
+      notes: Schema.optionalKey(Schema.Boolean),
     }),
     success: Schema.Struct({
       items: Schema.Array(Item),

@@ -29,39 +29,66 @@ export interface SendFacts {
   readonly targetThreadId: string;
   readonly targetParentThreadId: string | null;
   readonly initiator: RunInitiator;
+  /**
+   * The recipient started the sender's thread (`t3_thread_launch`) or asked for its current run:
+   * the sender owes it a callback, as a delegated child does.
+   */
+  readonly requesterIsTarget: boolean;
   /** The recipient's SOUL.md slug, if it is an agent thread. */
   readonly targetSoul: string | undefined;
 }
 
 export const classifySend = (facts: SendFacts): DeliveryClass => {
   if (facts.requested === "now") return "now";
+  if (facts.needsTurn || facts.command) return "now";
+  // Holding a note back on the sender's own say-so is never riskier than delivering it, so an
+  // explicit routine or fyi holds from any caller, outside clients and linked peers included.
+  if (facts.requested !== undefined) return facts.requested;
   const sender = facts.senderThreadId;
   if (sender === undefined || sender === facts.targetThreadId) return "now";
-  if (facts.needsTurn || facts.command) return "now";
-  if (facts.requested !== undefined) return facts.requested;
   if (facts.explicitMode) return "now";
-  // A delegated child and its parent keep their requester contract.
+  // A delegated child, its parent and a thread the recipient launched or asked keep the
+  // requester contract.
   if (
+    facts.requesterIsTarget ||
     facts.targetParentThreadId === sender ||
     facts.senderParentThreadId === facts.targetThreadId
   ) {
     return "now";
   }
-  // A run William started is his ask, relayed; unknown origin stays visible.
+  // A run William started or spoke into is his ask, relayed; unknown origin stays visible.
   if (facts.initiator !== "agent" && facts.initiator !== "server") return "now";
   return facts.targetSoul !== undefined && ROUTINE_DEFAULT_SOULS.has(facts.targetSoul)
     ? "routine"
     : "now";
 };
 
-/** Who started a run, from its first message's trusted authorship fields. */
-export const initiatorOf = (
-  message: { readonly createdBy: string; readonly creationSource: string } | undefined,
+/** A user-role message of the sender's run, with what the fork knows about it. */
+export interface RunMessage {
+  readonly createdBy: string;
+  readonly creationSource: string;
+  /** A work-item wake digest (`personal-work-item-batch-message:`). */
+  readonly workItemWake: boolean;
+  /** A work-item wake that carries William's answer to a card. */
+  readonly answeredCard: boolean;
+}
+
+const isWilliams = (message: RunMessage) => message.createdBy === "user" || message.answeredCard;
+
+/**
+ * Who a run belongs to: William's if any of its messages is his, whatever started it (he can
+ * speak into an agent's run from the web, phone or a call). Otherwise its first message decides:
+ * an agent's send is an agent's, a work-item wake is the server's, and any other server message
+ * (a restart notice resuming someone's work, for one) is unknown.
+ */
+export const initiatorOfRun = (
+  initiating: RunMessage | undefined,
+  runMessages: ReadonlyArray<RunMessage>,
 ): RunInitiator => {
-  if (message === undefined) return "unknown";
-  if (message.createdBy === "user") return "william";
-  if (message.createdBy === "system") return "server";
-  if (message.createdBy === "agent")
-    return message.creationSource === "server" ? "server" : "agent";
-  return "unknown";
+  if (runMessages.some(isWilliams)) return "william";
+  if (initiating === undefined) return "unknown";
+  if (isWilliams(initiating)) return "william";
+  if (initiating.createdBy !== "agent") return "unknown";
+  if (initiating.creationSource !== "server") return "agent";
+  return initiating.workItemWake ? "server" : "unknown";
 };

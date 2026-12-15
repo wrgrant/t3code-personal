@@ -97,24 +97,32 @@ export const formatWakeDigest = (wakes: ReadonlyArray<Wake>): string => {
   ].join("\n");
 };
 
-/** Notes a digest shows in full; the rest are counted and stay searchable. */
+/** Notes a digest shows in full; the rest get one short line each. */
 export const NOTE_DIGEST_SHOWN = 20;
 const NOTE_CHARS = 600;
+const OVERFLOW_CHARS = 80;
 
-const noteLine = (note: AgentNote): string => {
-  const text = note.text.replace(/\s+/gu, " ").trim();
-  const cut = text.length > NOTE_CHARS ? `${text.slice(0, NOTE_CHARS - 1)}…` : text;
-  const from = note.senderThreadId === null ? "" : `[from thread ${note.senderThreadId}] `;
-  return `- ${from}${cut}`;
+const cut = (text: string, chars: number) =>
+  text.length > chars ? { text: `${text.slice(0, chars - 1)}…`, cut: true } : { text, cut: false };
+
+const noteLine = (note: AgentNote, chars: number): string => {
+  const shown = cut(note.text.replace(/\s+/gu, " ").trim(), chars);
+  const from = note.senderThreadId === null ? "" : ` from ${note.senderThreadId}`;
+  return `- ${shown.text} [${note.eventId}${from}${shown.cut ? ", cut" : ""}]`;
 };
 
-/** Routine agent notes batched into one message: the first few in full, then a count. */
+/**
+ * Routine agent notes in one message: the first few in full, the rest one short line each. Every
+ * line names its note's event id, so `item_list` (`notes`, `threadId`) finds the full text.
+ */
 export const formatNoteDigest = (notes: ReadonlyArray<AgentNote>): string => {
   const shown = notes.slice(0, NOTE_DIGEST_SHOWN);
-  const more = notes.length - shown.length;
+  const more = notes.slice(NOTE_DIGEST_SHOWN);
   return [
-    `Agent notes, batched (${notes.length}). item_list with \`query\` searches every note in full.`,
-    ...shown.map(noteLine),
-    ...(more > 0 ? [`+${more} more`] : []),
+    `Agent notes, batched (${notes.length}). Full text: item_list with \`notes: true\`.`,
+    ...shown.map((note) => noteLine(note, NOTE_CHARS)),
+    ...(more.length > 0
+      ? [`+${more.length} more:`, ...more.map((note) => noteLine(note, OVERFLOW_CHARS))]
+      : []),
   ].join("\n");
 };

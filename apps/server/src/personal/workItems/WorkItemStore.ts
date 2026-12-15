@@ -903,6 +903,38 @@ export class WorkItemStore {
     return row === undefined ? undefined : toNote(row);
   }
 
+  /** Drops notes filed before `before`, except routine notes still waiting to be delivered. */
+  pruneNotes(before: number): void {
+    this.#db
+      .prepare(
+        `DELETE FROM agent_notes WHERE created_at < ?
+         AND NOT EXISTS (SELECT 1 FROM wake_outbox WHERE wake_outbox.key = 'note:' || agent_notes.event_id)`,
+      )
+      .run(before);
+  }
+
+  /** One thread's notes, newest first. */
+  listNotes(threadId: string, limit: number): AgentNote[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT event_id, thread_id, sender_thread_id, class, text, created_at FROM agent_notes
+         WHERE thread_id = ? ORDER BY created_at DESC, event_id DESC LIMIT ?`,
+      )
+      .all(threadId, limit) as unknown as NoteRow[];
+    return rows.map(toNote);
+  }
+
+  /** Removes and returns `threadId`'s queued notes that no wake batch has claimed. */
+  takeNoteWakes(threadId: string, prefix: string): QueuedWake[] {
+    return this.transaction(() => {
+      const rows = this.queuedWakes().filter(
+        (row) => row.threadId === threadId && row.batchId === null && row.itemId.startsWith(prefix),
+      );
+      this.deleteQueuedWakes(rows.map(({ key }) => key));
+      return rows;
+    });
+  }
+
   /** Notes whose text contains every word of `query`, newest first. */
   searchNotes(query: string, limit: number): AgentNote[] {
     const words = query

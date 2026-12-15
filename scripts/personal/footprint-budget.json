@@ -10,6 +10,21 @@
     "apps/server/src/persistence/**"
   ],
   "files": {
+    "apps/server/src/cli/thread.ts": {
+      "lines": 2,
+      "feature": "agentDelivery",
+      "why": "t3_thread_send's runId is optional for a held note, so `t3 thread send --wait` waits only when the send names a run."
+    },
+    "apps/server/src/workflows/WorkflowAgentLinks.ts": {
+      "lines": 2,
+      "feature": "agentDelivery",
+      "why": "t3_thread_send's runId is optional for a held note; a workflow step's queued send always names a run, and fails plainly if it doesn't."
+    },
+    "apps/server/src/peer/RemoteDelegation.ts": {
+      "lines": 1,
+      "feature": "agentDelivery",
+      "why": "t3_thread_send's runId is optional for a held note; a remote follow-up is recorded only for a send that names a run."
+    },
     "apps/server/src/mcp/OrchestratorMcpService.ts": {
       "lines": 17,
       "feature": ["crossProjectDelegate", "agentDelivery"],
@@ -21,9 +36,9 @@
       "why": "The delegate_task wiring test needs this file's mocked service fixtures, which new fork test files may not use (the no-mock rule)."
     },
     "packages/contracts/src/orchestratorMcp.ts": {
-      "lines": 8,
+      "lines": 12,
       "feature": ["crossProjectDelegate", "agentDelivery"],
-      "why": "delegate_task's target.projectId description tells agents it now names a local project too; t3_thread_send's input and result schemas live here, so its optional `delivery` field and the `batched`/`filed` results can only be declared here."
+      "why": "delegate_task's target.projectId description tells agents it now names a local project too; t3_thread_send's input and result schemas live here, so its optional `delivery` field, the `batched`/`filed` results and the optional runId and status of a held note (which has no run) can only be declared here."
     },
     "apps/server/src/storageCleanup.ts": {
       "lines": 1,

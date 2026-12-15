@@ -207,6 +207,8 @@ export const make = Effect.gen(function* () {
         ...outputSchema,
         clientRequestId: requestId,
       });
+      if (sent.runId === undefined)
+        return yield* new WorkflowAgentError({ reason: "Held as a note" });
       return { threadId: sent.threadId, turnId: sent.runId, environment };
     }
     if (input.project === undefined) {
