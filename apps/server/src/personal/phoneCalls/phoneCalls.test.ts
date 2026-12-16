@@ -116,14 +116,18 @@ describe("rings", () => {
     createdAt: 0,
   };
 
-  it("opens with who, why and what needs deciding", () => {
+  it("opens with who, why and what needs deciding, and nothing else", () => {
     assert.strictEqual(
       openingLine(ring),
-      "David here. I'm calling because the venue needs an answer by noon. What I need from you: Book the 6 pm slot or the 7 pm?",
+      "William, this is David. The venue needs an answer by noon. Book the 6 pm slot or the 7 pm?",
     );
     assert.strictEqual(
       openingLine({ ...ring, reason: "Because the deadline moved" }),
-      "David here. I'm calling because the deadline moved. What I need from you: Book the 6 pm slot or the 7 pm?",
+      "William, this is David. The deadline moved. Book the 6 pm slot or the 7 pm?",
+    );
+    assert.strictEqual(
+      openingLine({ ...ring, reason: "I'm calling because the build broke." }),
+      "William, this is David. The build broke. Book the 6 pm slot or the 7 pm?",
     );
   });
 
@@ -355,7 +359,7 @@ describe("ringing William", () => {
     const { h } = await harness();
     await h.calls.call(input(h));
     assert.isTrue(h.calls.answer("ring-1"));
-    assert.include(h.calls.takeOpening("ring-1") ?? "", "What I need from you: 6 pm or 7 pm?");
+    assert.include(h.calls.takeOpening("ring-1") ?? "", "6 pm or 7 pm?");
     await Promise.all(h.timers.map((timer) => timer.run()));
     assert.deepStrictEqual(h.notices, []);
   });

@@ -49,12 +49,16 @@ const sentence = (text: string) => {
   return /[.!?…]$/.test(flat) ? flat : `${flat}.`;
 };
 
-/** What the call says first once he answers: who, why, and what needs deciding. */
+/**
+ * What the call says first once he answers: who, why, and what needs deciding, with no
+ * pleasantries. The lock screen already shows the call is from T3, so it doesn't say so.
+ */
 export function openingLine(ring: Pick<Ring, "caller" | "reason" | "decision">): string {
   const reason = ring.reason.trim().replace(/^(because|i'?m calling because)\s+/i, "");
   return [
-    `${ring.caller} here. I'm calling because ${sentence(reason)}`,
-    `What I need from you: ${sentence(ring.decision)}`,
+    sentence(`William, this is ${ring.caller.trim()}`),
+    sentence(`${reason.charAt(0).toUpperCase()}${reason.slice(1)}`),
+    sentence(ring.decision),
   ].join(" ");
 }
 
