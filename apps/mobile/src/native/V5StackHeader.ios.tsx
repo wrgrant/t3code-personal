@@ -11,6 +11,7 @@ import { isDuoDevice } from "../lib/device-type";
 import { useMobileNavigationTheme } from "../lib/useMobileNavigationTheme";
 import { useDeviceType, useNativeLayoutMetrics } from "./native-layout-metrics";
 import { HeaderItemsWidthContext } from "./header-items-width";
+import { opaqueBarAppearance } from "../personal/threadHeader/opaqueThreadHeader";
 import {
   SearchBar,
   Stack,
@@ -306,7 +307,7 @@ export function V5StackHeader(props: {
     );
   const titleStyle = StyleSheet.flatten(options.headerTitleStyle);
   const headerStyle = StyleSheet.flatten(options.headerStyle);
-  const appearance = {
+  const appearance = opaqueBarAppearance(options, theme, {
     // Clear colors remove UIKit material; let translucent bars supply their own blur background.
     backgroundColor: options.headerTransparent
       ? undefined
@@ -318,7 +319,7 @@ export function V5StackHeader(props: {
     titleFontColor: titleStyle?.color,
     subtitleFontSize: options.headerSubtitleStyle?.fontSize,
     subtitleFontColor: options.headerSubtitleStyle?.color,
-  };
+  });
   return (
     <HeaderItemsWidthContext value={itemsWidth}>
       <Stack.HeaderConfig

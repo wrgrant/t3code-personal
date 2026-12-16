@@ -420,6 +420,25 @@ pressure) have no phone counterpart and stay off the page.
 
 Files: `apps/mobile/src/personal/settings/`, `apps/mobile/src/personal/voiceCall/`, `apps/server/src/personal/voice/`, `apps/web/src/personal/voice/`, `packages/shared/src/personal/`, `packages/shared/package.json`, `apps/mobile/src/Stack.tsx`, `apps/mobile/src/features/settings/SettingsRouteScreen.tsx`
 
+### `mobileThreadHeader`
+
+The phone's thread page has an opaque bar with a hairline divider. Upstream's glass bar let
+messages show blurred through it and softened the text just below it with UIKit's scroll-edge
+effect, which read as a faint second line under the title. The bar now fills with the sheet color
+and draws its shadow line in the header foreground at 22% opacity (the theme's header border
+nearly vanishes on dark themes), and the thread's scroll view turns its edge effects off, so text stays sharp up
+to the divider. The bar stays transparent to layout, so the feed's insets, scroll anchoring and
+the composer are unchanged. Other pages keep the glass bar.
+
+- **Hooks:** `Stack.tsx` wraps the `Thread` route's options in `opaqueThreadHeader()`;
+  `V5StackHeader.ios.tsx` passes the bar appearance through `opaqueBarAppearance()`, which
+  changes only a route that asked for the opaque bar.
+- **Why there:** route options are set in the navigator config, and the bar's UIKit appearance is
+  built only in the header renderer.
+- **Limits:** JavaScript only; it ships in an OTA update, with no native build.
+
+Files: `apps/mobile/src/personal/threadHeader/`, `apps/mobile/src/Stack.tsx`, `apps/mobile/src/native/V5StackHeader.ios.tsx`
+
 ### `mobileVoiceCall`
 
 Voice calls from the phone, the same call as the desktop's `voiceCall`: the phone button in a
