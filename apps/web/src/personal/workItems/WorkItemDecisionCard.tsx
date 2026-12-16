@@ -12,7 +12,13 @@ import {
 } from "@t3tools/contracts";
 import { mSource, msg, useGT } from "gt-react";
 import { ChevronDownIcon, MessageCircleQuestionIcon } from "lucide-react";
-import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import ChatMarkdown from "~/components/ChatMarkdown";
 import { ComposerBanner } from "~/components/chat/ComposerBanner";
@@ -25,13 +31,17 @@ import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { useCardAttachment } from "./CardAttachment";
+import { CardPager, type Pager, pageWithArrowKeys } from "./CardPager";
 import { minimizedCardKey, setCardMinimized, useCardMinimized } from "./cardMinimize";
 import {
+  cardInView,
+  createCardPositions,
   decisionAnswers,
   decisionItemId,
   draftForCard,
   isDecisionCard,
   orphanedAnswers,
+  stepCard,
   unsentAnswerKey,
   unsentAnswers,
   withoutAttachmentCopy,
@@ -45,6 +55,9 @@ function failureOf(result: AtomResult, fallback: string) {
   if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return undefined;
   return thrownErrorMessage(squashAtomCommandFailure(result), mSource) ?? fallback;
 }
+
+/** Above the composer: which of a thread's open cards William paged to, per thread. */
+const composerPositions = createCardPositions();
 
 /**
  * The thread's open work-item decision, above the composer. It answers and dismisses through the
@@ -77,16 +90,37 @@ export function WorkItemDecisionCard({
 }) {
   const projection = useQuietThreadProjection(threadRef)?.projection ?? null;
   const pending = projection === null ? [] : derivePendingThreadRequests(projection).userInputs;
-  const decision = pending.find(
-    (input) => isDecisionCard(input) && (requestId === undefined || input.requestId === requestId),
+  const cards = pending.filter(isDecisionCard);
+  const positionKey = composerPositions.key(threadRef.environmentId, threadRef.threadId);
+  const position = useSyncExternalStore(composerPositions.subscribe, () =>
+    composerPositions.get(positionKey),
   );
-  const openCards = pending.filter(isDecisionCard).length;
+  // One named card (the Work page's) stays put; above the composer William pages through them all.
+  const inView =
+    requestId === undefined
+      ? cardInView(cards, position)
+      : (cards
+          .map((card, index) => ({ card, index }))
+          .find(({ card }) => card.requestId === requestId) ?? null);
+  const decision = inView?.card;
+  const openCards = cards.length;
+  const pager: Pager | undefined =
+    requestId === undefined && inView !== null && cards.length > 1
+      ? {
+          index: inView.index,
+          total: cards.length,
+          onStep: (delta) => {
+            const next = stepCard(cards, inView.index, delta);
+            if (next !== undefined) composerPositions.set(positionKey, next);
+          },
+        }
+      : undefined;
   const notices =
     projection === null ? null : (
       <UnsentAnswerNotices
         threadRef={threadRef}
         itemId={requestId === undefined ? undefined : decisionItemId(requestId)}
-        openRequestIds={pending.filter(isDecisionCard).map((input) => input.requestId)}
+        openRequestIds={cards.map((input) => input.requestId)}
       />
     );
   if (decision === undefined) {
@@ -111,6 +145,7 @@ export function WorkItemDecisionCard({
         onAnswered={onAnswered}
         minimizable={minimizable}
         openCards={openCards}
+        pager={pager}
       />
     </>
   );
@@ -125,9 +160,11 @@ function DecisionCard({
   onAnswered,
   minimizable,
   openCards,
+  pager,
 }: {
   minimizable: boolean;
   openCards: number;
+  pager: Pager | undefined;
   prompt: {
     readonly requestId: RuntimeRequestId;
     readonly questions: ReadonlyArray<{
@@ -175,6 +212,7 @@ function DecisionCard({
       actions={attachment.actions}
       options={question.options}
       canOperate={canOperate}
+      pager={pager}
       initialDraft={start.text}
       carried={start.carried}
       minimize={
@@ -281,6 +319,7 @@ export function DecisionCardView({
   carried = false,
   onDraftChange,
   minimize,
+  pager,
 }: {
   header: string;
   /** A short accent label in front of the question, such as "Next action". */
@@ -312,6 +351,8 @@ export function DecisionCardView({
         readonly onChange: (minimized: boolean) => void;
       }
     | undefined;
+  /** Previous and next through the thread's open cards, with "1 of N"; absent for one card. */
+  pager?: Pager | undefined;
 }) {
   const gt = useGT();
   const [draft, setDraft] = useState(initialDraft);
@@ -400,6 +441,8 @@ export function DecisionCardView({
       role="region"
       aria-label={header}
       data-decision-card="expanded"
+      tabIndex={pager === undefined ? undefined : -1}
+      onKeyDown={(event: KeyboardEvent<HTMLElement>) => pageWithArrowKeys(event, pager)}
     >
       <ComposerBanner.Row className="px-3">
         <ComposerBanner.Content>
@@ -407,6 +450,7 @@ export function DecisionCardView({
         </ComposerBanner.Content>
         <ComposerBanner.Actions>
           {actions}
+          {pager && <CardPager {...pager} />}
           {minimize && (
             <ComposerBanner.Dismiss
               aria-label={gt`Minimize card`}

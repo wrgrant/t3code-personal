@@ -6,7 +6,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { PendingUserInput } from "@t3tools/client-runtime/work-log/thread-feed";
 import { useGT } from "gt-react-native";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { Pressable, ScrollView, View, useWindowDimensions } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -19,7 +19,7 @@ import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSelectedThreadPendingRequests } from "../../state/use-thread-detail";
 import { useThreadSelection } from "../../state/use-thread-selection";
-import { decisionAnswer, openDecisionCard } from "./decisionCard.logic";
+import { cardPositions, decisionAnswer, openDecisionCard } from "./decisionCard.logic";
 
 /**
  * The thread's open work-item decision, above the composer, as on desktop
@@ -29,9 +29,76 @@ import { decisionAnswer, openDecisionCard } from "./decisionCard.logic";
  */
 export function DecisionCard() {
   const threadRef = useThreadSelection().selectedThreadDetailRef;
-  const decision = openDecisionCard(useSelectedThreadPendingRequests()?.userInputs);
-  if (threadRef === null || decision === null) return null;
-  return <DecisionCardBody key={decision.requestId} decision={decision} threadRef={threadRef} />;
+  const key =
+    threadRef === null ? "" : cardPositions.key(threadRef.environmentId, threadRef.threadId);
+  const position = useSyncExternalStore(cardPositions.subscribe, () => cardPositions.get(key));
+  const inView = openDecisionCard(useSelectedThreadPendingRequests()?.userInputs, position);
+  if (threadRef === null || inView === null) return null;
+  const pager: CardPagerProps | undefined =
+    inView.total > 1
+      ? {
+          index: inView.index,
+          total: inView.total,
+          onStep: (delta) => {
+            const next = inView.step(delta);
+            if (next !== undefined) cardPositions.set(key, next);
+          },
+        }
+      : undefined;
+  return (
+    <DecisionCardBody
+      key={inView.card.requestId}
+      decision={inView.card}
+      threadRef={threadRef}
+      pager={pager}
+    />
+  );
+}
+
+interface CardPagerProps {
+  readonly index: number;
+  readonly total: number;
+  readonly onStep: (delta: -1 | 1) => void;
+}
+
+/** "1 of N" between previous and next, in the card's title row. Changes only what's in view. */
+function CardPager({ index, total, onStep }: CardPagerProps) {
+  const gt = useGT();
+  const step = (
+    delta: -1 | 1,
+    disabled: boolean,
+    label: string,
+    symbol: "chevron.left" | "chevron.right",
+  ) => (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      hitSlop={4}
+      onPress={() => onStep(delta)}
+      className={cn(
+        "h-10 w-8 items-center justify-center active:opacity-70",
+        disabled && "opacity-30",
+      )}
+    >
+      <SymbolView
+        name={symbol}
+        size={13}
+        tintColorClassName="accent-icon-subtle"
+        type="monochrome"
+      />
+    </Pressable>
+  );
+  return (
+    <View accessibilityLabel={gt`Open cards`} className="flex-row items-center">
+      {step(-1, index === 0, gt`Previous card`, "chevron.left")}
+      <Text className="font-sans text-xs tabular-nums text-foreground-muted">
+        {gt`${{ position: index + 1 }} of ${{ total }}`}
+      </Text>
+      {step(1, index === total - 1, gt`Next card`, "chevron.right")}
+    </View>
+  );
 }
 
 /** The server's answer to a late tap on a card taken down unanswered: final, nothing to retry. */
@@ -46,8 +113,11 @@ export function DecisionCardBody({
   threadRef,
   inline = false,
   onAnswered,
+  pager,
 }: {
   decision: PendingUserInput;
+  /** Previous and next through the thread's open cards; absent for one card. */
+  pager?: CardPagerProps | undefined;
   threadRef: ScopedThreadRef;
   inline?: boolean;
   /** Called with the answer once the server took it. */
@@ -127,6 +197,7 @@ export function DecisionCardBody({
             type="monochrome"
           />
         </Pressable>
+        {pager === undefined ? null : <CardPager {...pager} />}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={gt`Dismiss without answering`}

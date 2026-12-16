@@ -42,3 +42,66 @@ export const decisionAnswers = (
     ? { [questionId]: answer }
     : { [questionId]: answer, [DECISION_CHOICE_KEY]: String(choice) };
 };
+
+/**
+ * Where William is in a thread's open cards on one surface: the card in view and its place then.
+ * Paging only moves this; it never answers, dismisses or reorders a card.
+ */
+export interface CardPosition {
+  readonly requestId: string;
+  readonly index: number;
+}
+
+/** The item a card asks about, so a revised card (a new revision of the same item) stays in view. */
+const cardItem = (requestId: string) => /^decision:([^:]+):\d+$/u.exec(requestId)?.[1];
+
+/**
+ * The card in view among a thread's open cards (oldest first, as the server keeps them): the
+ * remembered card, or its revision, while it is open; once it closes, the card that took its
+ * place, which is the next one, or the last card when it was the last. The oldest with no position.
+ */
+export function cardInView<R extends { readonly requestId: string }>(
+  cards: ReadonlyArray<R>,
+  at: CardPosition | undefined,
+): { readonly card: R; readonly index: number } | null {
+  if (cards.length === 0) return null;
+  if (at === undefined) return { card: cards[0]!, index: 0 };
+  let found = cards.findIndex((card) => card.requestId === at.requestId);
+  const item = cardItem(at.requestId);
+  if (found < 0 && item !== undefined) {
+    found = cards.findIndex((card) => cardItem(card.requestId) === item);
+  }
+  const index = found >= 0 ? found : Math.min(at.index, cards.length - 1);
+  return { card: cards[index]!, index };
+}
+
+/** The position one card back (-1) or on (+1), or undefined past either end. */
+export function stepCard<R extends { readonly requestId: string }>(
+  cards: ReadonlyArray<R>,
+  index: number,
+  delta: -1 | 1,
+): CardPosition | undefined {
+  const next = cards[index + delta];
+  return next === undefined ? undefined : { requestId: next.requestId, index: index + delta };
+}
+
+/**
+ * Each surface's position per thread (`environmentId` + `threadId`), kept in memory while the app
+ * runs, so paging survives switching threads. Subscribe-shaped for `useSyncExternalStore`.
+ */
+export function createCardPositions() {
+  const positions = new Map<string, CardPosition>();
+  const listeners = new Set<() => void>();
+  return {
+    key: (environmentId: string, threadId: string) => `${environmentId}\u0000${threadId}`,
+    get: (key: string) => positions.get(key),
+    set(key: string, position: CardPosition) {
+      positions.set(key, position);
+      for (const listener of listeners) listener();
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+  };
+}

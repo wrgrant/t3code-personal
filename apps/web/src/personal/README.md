@@ -896,6 +896,16 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
   switching threads and reloading, and a new card or revision shows expanded. The Work page's card
   doesn't fold. The phone app's card has its own tap-to-collapse header and a 40% height cap, not
   persisted (`apps/mobile/src/personal/decisionCard/DecisionCard.tsx`).
+
+  **Paging:** when a thread has more than one open card, the card above the composer shows
+  "2 of 4" between previous and next in its title row (desktop: chevrons, and the left and right
+  arrows while focus is in the card but not in its answer field; phone: chevrons). The cards stay
+  oldest first; paging only changes which one is in view, for this window, and never answers,
+  dismisses or reorders anything. The position is kept per thread in memory
+  (`createCardPositions` in `packages/shared/src/personal/decisionCards.ts`) and follows the card
+  by item, so a revision stays in view; once the card in view closes, the next one takes its place
+  (`cardInView`). The Work page's card is always the selected item's and has no pager; its list
+  already pages. `CardPager.tsx` holds the desktop control.
   `t3_list_decisions` and `bin/t3-items decisions` list open cards with their age. A withdrawal
   made outside the thread lock (the CLI, an item closing, expiry) marks the card closed in the store
   at once, so a late answer is refused from then; the five-second wake check takes the card down
@@ -953,7 +963,8 @@ every turn, with wakes, event follow-ups and decision cards. Details: Work items
   `apps/web/src/personal/workItems/decisionCards.test.ts` covers the question-panel filter and the
   copy's stripping, `DecisionCardView.browser.test.tsx` the card's failure state and each
   attachment kind, `cardMinimize.test.ts` and `DecisionCardMinimize.browser.test.tsx` minimize
-  (per revision, the kept draft, expand by key, then answer), and `decisionThreadsStore.test.ts`
+  (per revision, the kept draft, expand by key, then answer), `CardPager.browser.test.tsx` paging
+  (buttons, arrow keys, the answer field, answered moves on, one card shows none), and `decisionThreadsStore.test.ts`
   and `workIndex.test.ts` the card threads the sidebar reads.
 
 Files: `apps/server/src/personal/workItems/`, `apps/web/src/personal/workItems/`, `bin/t3-items`, `apps/server/src/server.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/mcp/toolkits/thread/handlers.ts`, `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`, `apps/server/src/orchestration-v2/Orchestrator.ts`, `apps/server/src/orchestration-v2/ThreadManagementService.ts`, `apps/server/src/orchestration-v2/EffectOutbox.ts`, `apps/server/src/orchestration-v2/EffectWorker.ts`, `apps/server/src/orchestration-v2/ProjectionStore.ts`, `packages/contracts/src/orchestrationV2.ts`, `apps/web/src/components/ChatView.tsx`, `apps/web/src/components/chat/usePendingThreadRequests.ts`

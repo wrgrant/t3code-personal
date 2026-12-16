@@ -1,5 +1,8 @@
 export {
+  cardInView,
+  createCardPositions,
   decisionAnswers,
+  stepCard,
   isDecisionCard,
   withoutDecisionCards,
 } from "@t3tools/shared/personal/decisionCards";
