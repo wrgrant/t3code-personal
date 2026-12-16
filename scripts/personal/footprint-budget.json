@@ -333,9 +333,9 @@
       "why": "Palette rows render here; the activity hint is one element per row. Upstream's inline description is removed here because it repeats a thread's project on every row."
     },
     "apps/web/src/components/CommandPaletteThreadItems.tsx": {
-      "lines": 102,
+      "lines": 130,
       "feature": ["commandPalette", "messageSearch"],
-      "why": "The palette's thread items are created here, so attention, quick-jump and recency are set as each item is built. The attention filter reads personalThreadStatus, so card threads and running workers count."
+      "why": "The palette's thread items are created here, so attention, quick-jump and recency are set as each item is built. The attention filter reads personalThreadStatus, so card threads and running workers count. The fork's rows show no provider subtitle, so upstream's provider-entry atom (#57637) is left out here."
     },
     "apps/web/src/components/ComposerPromptEditorTiptap.tsx": {
       "lines": 2,

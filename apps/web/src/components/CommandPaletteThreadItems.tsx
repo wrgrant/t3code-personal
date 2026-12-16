@@ -16,7 +16,7 @@ import { MessageSquareIcon } from "lucide-react";
 import { createContext, use, useState } from "react";
 import { useMessages } from "gt-react";
 
-import { useVisibleThreadShells } from "../state/entities";
+import { readThreadShell, usePaletteThreadShells } from "../state/entities";
 import { useEnvironments } from "../state/environments";
 import { useThreadSearch } from "../state/queries";
 import { threadEnvironment } from "../state/threads";
@@ -83,7 +83,7 @@ function useThreadActionItems(input: {
 }) {
   const { activeThread, runThread } = input;
   const messages = useMessages();
-  const threads = useVisibleThreadShells();
+  const threads = usePaletteThreadShells();
   const { environments } = useEnvironments();
   const { projectEnvironmentLocationById } = useEnvironmentLookups();
   const { projectByKey } = useProjectLookups();
@@ -152,7 +152,10 @@ export function useCommandPaletteThreadItems(input: {
         environmentId: thread.environmentId,
         input: {
           threadId: thread.id,
-          visitedAt: thread.updatedAt,
+          // The palette's rows hold `updatedAt` through streaming ticks.
+          visitedAt:
+            readThreadShell(scopeThreadRef(thread.environmentId, thread.id))?.updatedAt ??
+            thread.updatedAt,
           opened: true,
           searchQuery: pickedQuery(threadSearchQuery),
         },
