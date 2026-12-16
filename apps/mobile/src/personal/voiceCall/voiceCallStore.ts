@@ -37,9 +37,15 @@ export type PhoneCallState = VoiceCallState<ScopedThreadRef> & {
   readonly engine: VoiceCallEngine;
   /** The pause before sending, in ms (0.5–3 s). */
   readonly pauseMs: number;
+  /** Finished sentences go sooner than the pause, which stays the ceiling (the shared setting). */
+  readonly dynamicTurn: boolean;
 };
 
 const ENGINE_KEY = "t3personal.voiceCallEngine";
+const DYNAMIC_TURN_KEY = "t3personal.voiceCallDynamicTurn";
+
+/** Saved on the phone too, so a server without the shared settings keeps the choice; on by default. */
+const savedDynamicTurn = () => Settings.get(DYNAMIC_TURN_KEY) !== false;
 
 function savedEngine(): VoiceCallEngine {
   const saved: unknown = Settings.get(ENGINE_KEY);
@@ -65,6 +71,7 @@ let state: PhoneCallState = {
   route: null,
   engine: savedEngine(),
   pauseMs: pauseSetting.read(),
+  dynamicTurn: savedDynamicTurn(),
 };
 const listeners = new Set<() => void>();
 
@@ -100,6 +107,17 @@ export function setVoiceCallPause(ms: number) {
   pushVoiceSettings();
 }
 
+/** Turns dynamic end of turn on or off; it applies from the next call. */
+export function setVoiceCallDynamicTurn(enabled: boolean) {
+  saveDynamicTurn(enabled);
+  pushVoiceSettings();
+}
+
+function saveDynamicTurn(enabled: boolean) {
+  Settings.set({ [DYNAMIC_TURN_KEY]: enabled });
+  store.setState({ dynamicTurn: enabled } as Partial<PhoneCallState>);
+}
+
 export function setVoiceCallEngine(engine: VoiceCallEngine) {
   saveEngine(engine);
   pushVoiceSettings();
@@ -110,8 +128,12 @@ function saveEngine(engine: VoiceCallEngine) {
   store.setState({ engine } as Partial<PhoneCallState>);
 }
 
-/** The engine and pause, as the shared voice settings carry them. */
-export const voiceSettingsNow = () => ({ engine: state.engine, endOfTurnMs: state.pauseMs });
+/** The engine, pause and dynamic switch, as the shared voice settings carry them. */
+export const voiceSettingsNow = () => ({
+  engine: state.engine,
+  endOfTurnMs: state.pauseMs,
+  dynamicTurn: state.dynamicTurn,
+});
 
 /**
  * Turn cues on a local call: the desktop's switch, read from the server's shared settings. The
@@ -124,8 +146,11 @@ export function applyVoiceSettings(settings: {
   readonly engine: VoiceCallEngine;
   readonly endOfTurnMs: number;
   readonly turnCues?: boolean;
+  readonly dynamicTurn?: boolean;
 }) {
   if (settings.turnCues !== undefined) turnCues = settings.turnCues;
+  if (settings.dynamicTurn !== undefined && settings.dynamicTurn !== state.dynamicTurn)
+    saveDynamicTurn(settings.dynamicTurn);
   if (settings.engine !== state.engine) saveEngine(settings.engine);
   if (settings.endOfTurnMs !== state.pauseMs) pauseSetting.set(settings.endOfTurnMs);
 }
@@ -247,6 +272,7 @@ const controller = createVoiceCallController({
   engine: () => state.engine,
   endOfTurnMs: () => state.pauseMs,
   turnCues: () => turnCues,
+  dynamicTurn: () => state.dynamicTurn,
   onLive: () => {
     void nativeCall?.connected();
     store.setState({ route: nativeCall?.route() ?? null } as Partial<PhoneCallState>);

@@ -1,4 +1,5 @@
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
+import { MIC_QUIET_HANG_MS, turnWaitMs } from "@t3tools/shared/personal/voiceCall";
 
 import type { VoiceEngineEvent } from "./engine.ts";
 import {
@@ -49,6 +50,8 @@ export const PROGRESS_EVERY_MS = 90_000;
  * every second while he talks. A report not repeated within this long has lapsed (a lost client).
  */
 export const MIC_SPEAKING_TTL_MS = 2_500;
+/** Words arriving this soon after the mic heard William stop are his finished speech, transcribed late. */
+export const LATE_WORDS_MS = 1_500;
 /** A dropped voice connection nobody reconnects or switches ends the call after this long. */
 export const DROPPED_HANGUP_MS = 3 * 60_000;
 
@@ -108,6 +111,11 @@ export interface CallState {
   readonly carry: string;
   /** End-of-turn wait; 0 when the engine already waited (local finds pauses itself). */
   readonly endOfTurnMs: number;
+  /**
+   * Dynamic end of turn: finished words wait less than `endOfTurnMs`, trailing ones all of it
+   * (`turnWaitMs`). Off, every turn waits the whole window.
+   */
+  readonly dynamicTurn: boolean;
   /** Finished words waiting out the end-of-turn window; later words join them. */
   readonly settling: { readonly id: string; readonly text: string } | null;
   /** Runs William started or spoke into; their replies are his answers. */
@@ -129,6 +137,7 @@ export interface CallState {
 
 export interface CallOptions {
   readonly endOfTurnMs?: number;
+  readonly dynamicTurn?: boolean;
   readonly maxCallMs?: number | null;
   /** Words a cut-off call held, when this call continues it. */
   readonly carry?: string;
@@ -142,6 +151,7 @@ export function initialCallState(
 ): CallState {
   return {
     endOfTurnMs: options.endOfTurnMs ?? 0,
+    dynamicTurn: options.dynamicTurn ?? false,
     maxCallMs: options.maxCallMs === undefined ? MAX_CALL_MS : options.maxCallMs,
     settling: null,
     micSpeakingUntil: 0,
@@ -226,14 +236,20 @@ function finishDelegation(state: CallState, now: number): CallStep {
 const micHears = (state: CallState, now: number) => now < state.micSpeakingUntil;
 
 /**
- * How long William has been quiet. Transcript words arrive per segment and late, so their timing
- * alone can't tell a pause from a long phrase still being transcribed: while the mic hears him he
- * isn't quiet at all, and after it, silence counts from the later of his last sound and the last
- * words heard. With no mic signal (the phone, an older client) it is the transcript's timing.
+ * How long William has been quiet: none while the mic hears him, then from when it heard him stop.
+ * Words landing within `LATE_WORDS_MS` of that are his speech transcribed late; later ones are
+ * speech the mic missed, and count. With no mic (the phone) it is the transcript's timing.
  */
 function quietFor(state: CallState, now: number): number {
   if (micHears(state, now)) return 0;
-  return now - Math.max(state.lastHeardAt, state.micQuietAt);
+  const late = state.micQuietAt > 0 && state.lastHeardAt - state.micQuietAt <= LATE_WORDS_MS;
+  return now - (late ? state.micQuietAt : Math.max(state.lastHeardAt, state.micQuietAt));
+}
+
+/** How long the settling words wait: judged from the words when dynamic, else the whole window. */
+export function settleWaitMs(state: CallState): number {
+  if (!state.dynamicTurn || state.settling === null) return state.endOfTurnMs;
+  return turnWaitMs(state.settling.text, state.endOfTurnMs);
 }
 
 /** Whether William is mid-turn: words heard that haven't gone to the thread yet. */
@@ -256,7 +272,11 @@ export function onMicActivity(state: CallState, speaking: boolean, now: number):
       state: { ...state, micSpeakingUntil: now + MIC_SPEAKING_TTL_MS, lastActivityAt: now },
       outputs: [],
     };
-  return { state: { ...state, micSpeakingUntil: 0, micQuietAt: now }, outputs: [] };
+  // The mic reports quiet only after a short hang of silence; he stopped when it began.
+  return {
+    state: { ...state, micSpeakingUntil: 0, micQuietAt: now - MIC_QUIET_HANG_MS },
+    outputs: [],
+  };
 }
 
 /** Words a dropped connection left: the unsent ones and any waiting out the end-of-turn window. */
@@ -572,11 +592,11 @@ export function onTick(state: CallState, now: number): CallStep {
     );
     return { ...step, state: { ...step.state, lastUnsentSent: normalized(text) } };
   }
-  // William's turn ends once he has been quiet for the whole window.
+  // William's turn ends once he has been quiet for the window, or for what his words call for.
   if (
     state.settling !== null &&
     !(state.finalTranscripts && state.unsent.trim() !== "") &&
-    quietFor(state, now) >= state.endOfTurnMs
+    quietFor(state, now) >= settleWaitMs(state)
   ) {
     const { id, text } = state.settling;
     return actOn({ ...state, settling: null, lastActivityAt: now }, id, text, now);

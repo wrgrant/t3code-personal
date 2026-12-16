@@ -64,8 +64,8 @@ describe("call turns: the mic, not transcript timing, says when William stopped"
     state = heard(state, " check the build", 4_400);
     state = finished(state, "check the build", 4_600);
     ran = run(state, 4_250, 7_000);
-    // Silence counts from the later of his last sound and the last words heard.
-    assert.deepStrictEqual(ran.sent, [{ at: 6_000, text: "I want you to check the build" }]);
+    // Silence counts from when the mic heard him stop (3 900); the words after it are just late.
+    assert.deepStrictEqual(ran.sent, [{ at: 5_500, text: "I want you to check the build" }]);
   });
 
   it("doesn't send unfinished words as a message while the mic hears him", () => {
@@ -97,7 +97,15 @@ describe("call turns: the mic, not transcript timing, says when William stopped"
     state = mic(state, false, 1_000);
     state = heard(state, "run the tests", 1_100);
     state = finished(state, "run the tests", 1_200);
-    assert.deepStrictEqual(run(state, 1_250, 3_000).sent, [{ at: 2_750, text: "run the tests" }]);
+    assert.deepStrictEqual(run(state, 1_250, 3_000).sent, [{ at: 2_250, text: "run the tests" }]);
+  });
+
+  it("counts from words that land long after the mic went quiet: speech the mic missed", () => {
+    let state = mic(codexCall(), true, 900);
+    state = mic(state, false, 1_000);
+    state = heard(state, "run the tests", 3_000);
+    state = finished(state, "run the tests", 3_100);
+    assert.deepStrictEqual(run(state, 3_000, 5_000).sent, [{ at: 4_500, text: "run the tests" }]);
   });
 });
 
@@ -187,5 +195,58 @@ describe("call turns: a dropped voice connection", () => {
       1_000,
     );
     assert.deepStrictEqual(acts(step.outputs), ["so are you going to finish the copy"]);
+  });
+});
+
+describe("dynamic end of turn: the words say how long to wait", () => {
+  const dynamicCall = (endOfTurnMs = 1_500) =>
+    initialCallState(0, undefined, true, { endOfTurnMs, dynamicTurn: true });
+
+  it("sends a finished sentence half a second after he stops, not the whole pause", () => {
+    let state = mic(dynamicCall(), true, 900);
+    state = heard(state, "Run the tests.", 1_800);
+    // The mic says quiet 300 ms after his last sound: he stopped at 1 700.
+    state = mic(state, false, 2_000);
+    state = finished(state, "Run the tests.", 2_000);
+    const ran = run(state, 2_000, 4_000);
+    assert.deepStrictEqual(ran.sent, [{ at: 2_250, text: "Run the tests." }]);
+  });
+
+  it("waits the whole pause after trailing words, so the rest of the thought joins them", () => {
+    let state = mic(dynamicCall(), true, 900);
+    state = heard(state, "I want you to", 1_000);
+    state = finished(state, "I want you to", 1_300);
+    state = mic(state, false, 1_400);
+    // He thinks for 1.2 s: longer than a finished sentence's wait, shorter than his pause.
+    let ran = run(state, 1_500, 2_250);
+    assert.deepStrictEqual(ran.sent, [], "the half sentence isn't sent");
+    state = mic(ran.state, true, 2_300);
+    state = heard(state, " check the build.", 2_800);
+    state = mic(state, false, 3_000);
+    state = finished(state, "check the build.", 3_100);
+    ran = run(state, 2_500, 5_000);
+    // He stopped at 2 700: half a second later, at the next tick, the whole thought goes.
+    assert.deepStrictEqual(ran.sent, [{ at: 3_250, text: "I want you to check the build." }]);
+  });
+
+  it("waits a second when the words give no sign either way", () => {
+    let state = mic(dynamicCall(), true, 900);
+    state = heard(state, "run the tests", 1_000);
+    state = finished(state, "run the tests", 1_100);
+    state = mic(state, false, 1_300);
+    assert.deepStrictEqual(run(state, 1_250, 3_000).sent, [{ at: 2_000, text: "run the tests" }]);
+  });
+
+  it("never waits longer than his pause, and off it always waits the pause", () => {
+    let state = mic(dynamicCall(750), true, 900);
+    state = heard(state, "I want you to", 1_000);
+    state = finished(state, "I want you to", 1_100);
+    state = mic(state, false, 1_300);
+    assert.deepStrictEqual(run(state, 1_250, 3_000).sent, [{ at: 1_750, text: "I want you to" }]);
+    let fixed = mic(codexCall(), true, 900);
+    fixed = heard(fixed, "Run the tests.", 1_000);
+    fixed = finished(fixed, "Run the tests.", 1_100);
+    fixed = mic(fixed, false, 1_300);
+    assert.deepStrictEqual(run(fixed, 1_250, 4_000).sent, [{ at: 2_500, text: "Run the tests." }]);
   });
 });

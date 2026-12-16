@@ -420,12 +420,12 @@ Settings › Personal on the phone: the desktop page at phone width, reading and
 server's copies, so a change on either shows on both. A row at the top of the Settings list opens
 it, beside Work's row. Voice calls come first: the engine (Codex subscription and OpenAI key marked
 Cloud, On the Mac marked Local, and the section title says which is on), then upstream's Read aloud
-section, then the pause before sending. Then Memory recall (the switch; the lifts show and are set
+section, then the pause before sending and its Dynamic switch. Then Memory recall (the switch; the lifts show and are set
 on the desktop) and Default tools (a switch per server; off keeps it on for the open threads using
 it, as the desktop offers). The desktop's per-window settings (vim, dictation, wake times, watch
 pressure) have no phone counterpart and stay off the page.
 
-- **Shared voice settings:** the engine and the pause live on the fork server at
+- **Shared voice settings:** the engine, the pause and Dynamic live on the fork server at
   `/api/personal/voice/settings` (`apps/server/src/personal/voice/voiceSettings.ts`, in the voice
   layer, `<stateDir>/personal/voice-settings.json`; shape in
   `packages/shared/src/personal/voiceSettings.ts`). The desktop's `VoiceSettingsSync` (mounted by
@@ -1267,10 +1267,22 @@ option's number or label answers a question. Anything unclear is asked again, ne
     not sent to the thread.
 - **Phone-call manners** (`callSession.ts`): William's turn ends only after he has been quiet
   for the end-of-turn window (Settings › Personal › Voice calls › Pause before sending, 1.5 s by
-  default, sent with the call start). Codex realtime v3 has no turn-detection setting, so the
-  broker waits out the window after the engine's "done" and joins words that follow into one
-  message; the local engine's detector uses the same window itself. Nothing is spoken while he is
-  talking. Only replies from his own runs (started by the call's `personal-voice:` messages, or
+  default, sent with the call start). Codex realtime v3 and GPT-Live have no turn-detection
+  setting, so the broker waits out the window after the engine's "done" and joins words that
+  follow into one message; the local engine's detector uses the same window itself. Silence counts
+  from when the client's mic heard him stop; words landing within 1.5 s of that are the late
+  transcript of what he already said. Nothing is spoken while he is talking.
+- **Dynamic end of turn** (Settings › Personal › Voice calls › Dynamic, `dynamicTurn` in the
+  shared voice settings, on by default, applies from the next call): the words decide the wait,
+  and the pause is the ceiling. `turnEnd.ts` (shared) judges the transcript's tail: a finished
+  sentence or question waits 0.5 s, no clear sign 1 s, trailing words (a filler, "and", "the",
+  "I want you to", "you know", an ellipsis or comma) the whole pause. The server's call judges each
+  finished utterance (Codex, OpenAI key). The local loop sends what it heard at 0.3 s of silence
+  as a piece of the turn; the server transcribes it with fillers kept and returns `soFar`, the
+  client judges it, and the detector ends the turn once the silence reaches the judged wait (an
+  empty last piece, nothing to transcribe). Fillers leave the message itself (`clean`). A thinking
+  pause after a finished sentence longer than 0.5 s sends that sentence on its own; what follows
+  goes as the next message. Receipt: `outputs/t3-personal-dynamic-turn/` in the vault. Only replies from his own runs (started by the call's `personal-voice:` messages, or
   spoken into by him) are read out during his exchange; other agents' and workers' updates are
   held and offered once his run finishes ("Two updates came in. Want them?"; yes reads, no drops).
 - **Turn cues** (local engine only, `packages/shared/src/personal/voiceCall/turnCues.ts`; Settings ›

@@ -252,6 +252,8 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     continuesCallId?: string,
     /** What the call says first: an agent's ring William answered (README: phoneIncomingCalls). */
     opening?: string,
+    /** Dynamic end of turn: finished words wait less than the pause (`turnWaitMs`). */
+    dynamicTurn = true,
   ) {
     // One call at a time keeps the cost and the audio obvious.
     for (const call of calls.values())
@@ -289,6 +291,7 @@ export function makeVoiceBroker(deps: BrokerDeps) {
         {
           // The local engine already waited this long in the renderer before sending the words.
           endOfTurnMs: engine.endpointsItself === true ? 0 : endOfTurnMs,
+          dynamicTurn,
           // Only a billed engine has a ceiling; the idle guard ends a forgotten call.
           maxCallMs: engine.needsApiKey ? MAX_CALL_MS : null,
           carry,

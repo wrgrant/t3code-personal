@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Logger from "effect/Logger";
 
 import type { VoiceEngineEvent } from "./engine.ts";
-import { isEcho, makeLocalEngine } from "./localEngine.ts";
+import { isEcho, joinPiece, makeLocalEngine } from "./localEngine.ts";
 
 const encoder = new TextEncoder();
 
@@ -47,6 +47,59 @@ describe("local engine", () => {
 
       session.close();
       assert.isUndefined(local.session(session.id));
+    }),
+  );
+
+  it("joins a piece cut mid-sentence without its capital", () => {
+    assert.strictEqual(
+      joinPiece("I want you to", "Make the rows shorter."),
+      "I want you to make the rows shorter.",
+    );
+    assert.strictEqual(
+      joinPiece("Check the build.", "And then the rows."),
+      "Check the build. And then the rows.",
+    );
+    assert.strictEqual(joinPiece("so", "I'm thinking"), "so I'm thinking");
+    assert.strictEqual(joinPiece("", "Run it."), "Run it.");
+  });
+
+  it.effect("judges a pause by its words as heard, and sends them cleaned", () =>
+    Effect.gen(function* () {
+      const transcribed: Array<string> = [];
+      const local = makeLocalEngine({
+        transcribe: (pcm) => {
+          const text = new TextDecoder().decode(pcm);
+          transcribed.push(text);
+          return Effect.succeed(text);
+        },
+        synthesize: (text) => Effect.succeed(encoder.encode(`mp3:${text}`)),
+        clean: (text) => text.replace(/\bum,?\s*/gi, ""),
+      });
+      const session = yield* local.engine.start({ apiKey: null, sdpOffer: "", instructions: "" });
+      const events: Array<VoiceEngineEvent> = [];
+      yield* session.attach((event) => events.push(event));
+      const hear = local.session(session.id)!.hear;
+
+      // A pause piece: the client judges "…the, um" as a trailing thought.
+      const first = yield* hear(encoder.encode("Let's look at the, um"), true);
+      assert.deepStrictEqual(first, {
+        text: "Let's look at the,",
+        echo: false,
+        turn: false,
+        soFar: "Let's look at the, um",
+      });
+      const second = yield* hear(encoder.encode("sidebar rows."), true);
+      assert.strictEqual(second.soFar, "Let's look at the, um sidebar rows.");
+      // The turn's end after a judged pause is only silence: nothing is transcribed.
+      const end = yield* hear(new Uint8Array(0));
+      assert.isTrue(end.turn);
+      assert.deepStrictEqual(transcribed, ["Let's look at the, um", "sidebar rows."]);
+      assert.deepStrictEqual(events.at(-1), {
+        type: "delegation",
+        id: "utt-1",
+        offsetMs: 0,
+        text: "Let's look at the, sidebar rows.",
+      });
     }),
   );
 

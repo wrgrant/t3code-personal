@@ -196,7 +196,7 @@ describe("the call controller", () => {
     await controller.startCall(thread);
     expect(fake.calls[0]).toEqual({
       route: "/api/personal/voice/call",
-      body: { threadId: "thread-1", sdp: "offer", engine: "codex" },
+      body: { threadId: "thread-1", sdp: "offer", engine: "codex", dynamicTurn: true },
     });
     expect(store.getState()).toMatchObject({ phase: "live", callId: "call-1", threadRef: thread });
     expect(lifecycle).toEqual(["live:call-1"]);
@@ -281,6 +281,7 @@ describe("the call controller", () => {
         threadId: "thread-1",
         sdp: "",
         engine: "local",
+        dynamicTurn: true,
         continuesFrom: "codex",
         continuesCallId: "call-1",
       });
@@ -422,7 +423,12 @@ describe("the call controller", () => {
   it("mutes the microphone and keeps muted speech off the local engine", async () => {
     const { fake, controller } = setup("local");
     await controller.startCall(thread);
-    expect(fake.calls[0]?.body).toEqual({ threadId: "thread-1", sdp: "", engine: "local" });
+    expect(fake.calls[0]?.body).toEqual({
+      threadId: "thread-1",
+      sdp: "",
+      engine: "local",
+      dynamicTurn: true,
+    });
     controller.toggleMute();
     expect(fake.enabled).toEqual([false]);
     await fake.local.routes?.hear(new Float32Array(4), false);
@@ -579,6 +585,70 @@ describe("the local voice loop", () => {
     finishFirst!();
     await vi.advanceTimersByTimeAsync(0);
     expect(sent).toEqual(["piece", "end"]);
+    loop.stop();
+    vi.useRealTimers();
+  });
+
+  it("with dynamic end of turn, sends a finished sentence well before the whole pause", async () => {
+    vi.useFakeTimers();
+    const posts: Array<string> = [];
+    const loop = createLocalVoiceLoop({
+      routes: {
+        hear: async (pcm, continues) => {
+          posts.push(continues ? `piece ${pcm.length}` : `end ${pcm.length}`);
+          return continues ? { turn: false, soFar: "Run the tests." } : { turn: true };
+        },
+        speech: async () => [],
+        audio: async () => null,
+      },
+      player: { play: async () => undefined, stop: () => undefined },
+      onHeard: () => undefined,
+      onSpeaking: () => undefined,
+      endSilenceMs: 1_500,
+      dynamicTurn: true,
+    });
+    for (let index = 0; index < 10; index++) loop.push(quiet());
+    for (let index = 0; index < 10; index++) loop.push(normal());
+    for (let index = 0; index < 3; index++) loop.push(quiet());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toMatch(/^piece /);
+    // Two more quiet chunks: half a second after he stopped, the turn ends.
+    for (let index = 0; index < 2; index++) loop.push(quiet());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(posts).toEqual([posts[0], "end 0"]);
+    loop.stop();
+    vi.useRealTimers();
+  });
+
+  it("with dynamic end of turn, waits the whole pause after trailing words", async () => {
+    vi.useFakeTimers();
+    const posts: Array<string> = [];
+    const loop = createLocalVoiceLoop({
+      routes: {
+        hear: async (_pcm, continues) => {
+          posts.push(continues ? "piece" : "end");
+          return continues ? { turn: false, soFar: "I want you to, um" } : { turn: true };
+        },
+        speech: async () => [],
+        audio: async () => null,
+      },
+      player: { play: async () => undefined, stop: () => undefined },
+      onHeard: () => undefined,
+      onSpeaking: () => undefined,
+      endSilenceMs: 1_500,
+      dynamicTurn: true,
+    });
+    for (let index = 0; index < 10; index++) loop.push(quiet());
+    for (let index = 0; index < 10; index++) loop.push(normal());
+    for (let index = 0; index < 14; index++) {
+      loop.push(quiet());
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(posts).toEqual(["piece"]);
+    loop.push(quiet());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(posts).toEqual(["piece", "end"]);
     loop.stop();
     vi.useRealTimers();
   });

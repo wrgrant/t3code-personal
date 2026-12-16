@@ -180,3 +180,93 @@ describe("speech activity (Codex and OpenAI calls)", () => {
     expect(changes).toHaveLength(4);
   });
 });
+
+describe("dynamic end of turn in the detector", () => {
+  function dynamic() {
+    const events: Array<string> = [];
+    const pauses: Array<{ id: number; length: number }> = [];
+    const ends: Array<number> = [];
+    const detect = createUtteranceDetector({
+      pauseMs: 300,
+      onSpeechStart: () => events.push("start"),
+      onPause: (pcm, id) => {
+        events.push(`pause ${id}`);
+        pauses.push({ id, length: pcm.length });
+      },
+      onUtterance: (pcm, continues) => {
+        events.push(continues ? "piece" : "end");
+        ends.push(pcm.length);
+      },
+    });
+    const feed = (amplitude: number, count: number) => {
+      for (let index = 0; index < count; index++) detect.push(chunk(amplitude));
+    };
+    return { detect, events, pauses, ends, feed };
+  }
+
+  it("sends what's heard at a short pause, and ends the turn at the judged wait", () => {
+    const { detect, events, pauses, ends, feed } = dynamic();
+    feed(0.002, 10);
+    feed(0.2, 10);
+    feed(0.002, 3);
+    expect(events).toEqual(["start", "pause 1"]);
+    expect(pauses[0]!.length).toBeGreaterThanOrEqual(13 * 1_600);
+    // "Run the tests." was judged finished: half a second of quiet ends it.
+    detect.judgePause(1, 500);
+    feed(0.002, 1);
+    expect(events).toEqual(["start", "pause 1"]);
+    feed(0.002, 1);
+    // The turn's end is only silence, so it carries no audio.
+    expect(events).toEqual(["start", "pause 1", "end"]);
+    expect(ends).toEqual([0]);
+  });
+
+  it("ends at once when the words come back judged after he has already been quiet long enough", () => {
+    const { detect, events, feed } = dynamic();
+    feed(0.002, 10);
+    feed(0.2, 10);
+    feed(0.002, 7);
+    detect.judgePause(1, 500);
+    expect(events).toEqual(["start", "pause 1", "end"]);
+  });
+
+  it("keeps the turn going when he speaks again, ignoring the stale judgment", () => {
+    const { detect, events, ends, feed } = dynamic();
+    feed(0.002, 10);
+    feed(0.2, 10);
+    feed(0.002, 3);
+    feed(0.2, 10);
+    // The first pause's words ("Run the tests.") come back after he went on.
+    detect.judgePause(1, 500);
+    feed(0.002, 3);
+    expect(events).toEqual(["start", "pause 1", "pause 2"]);
+    // "…and then" trails off: the whole 1.5 s pause.
+    detect.judgePause(2, 1_500);
+    feed(0.002, 11);
+    expect(events).toEqual(["start", "pause 1", "pause 2"]);
+    feed(0.002, 1);
+    expect(events).toEqual(["start", "pause 1", "pause 2", "end"]);
+    expect(ends).toEqual([0]);
+  });
+
+  it("waits the whole pause when the words never come back judged", () => {
+    const { events, feed } = dynamic();
+    feed(0.002, 10);
+    feed(0.2, 10);
+    feed(0.002, 14);
+    expect(events).toEqual(["start", "pause 1"]);
+    feed(0.002, 1);
+    expect(events).toEqual(["start", "pause 1", "end"]);
+  });
+
+  it("never waits longer than the pause, whatever the judgment", () => {
+    const { detect, events, feed } = dynamic();
+    detect.setEndSilenceMs(800);
+    feed(0.002, 10);
+    feed(0.2, 10);
+    feed(0.002, 3);
+    detect.judgePause(1, 3_000);
+    feed(0.002, 5);
+    expect(events).toEqual(["start", "pause 1", "end"]);
+  });
+});

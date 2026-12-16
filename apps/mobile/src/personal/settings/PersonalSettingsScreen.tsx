@@ -20,7 +20,12 @@ import { SettingsSection } from "../../features/settings/components/SettingsSect
 import { SettingsSwitchRow } from "../../features/settings/components/SettingsSwitchRow";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { requestEnvironmentRoute } from "../environmentRoute";
-import { setVoiceCallEngine, setVoiceCallPause, useVoiceCall } from "../voiceCall/voiceCallStore";
+import {
+  setVoiceCallDynamicTurn,
+  setVoiceCallEngine,
+  setVoiceCallPause,
+  useVoiceCall,
+} from "../voiceCall/voiceCallStore";
 import { useVoiceSettingsShared, useVoiceSettingsSync } from "./voiceSettingsSync";
 
 const RECALL_ROUTE = "/api/personal/memory-recall";
@@ -64,6 +69,7 @@ function VoiceCallSection() {
   const gt = useGT();
   const engine = useVoiceCall((state) => state.engine);
   const pauseMs = useVoiceCall((state) => state.pauseMs);
+  const dynamicTurn = useVoiceCall((state) => state.dynamicTurn);
   const shared = useVoiceSettingsShared();
   const labels: Record<VoiceCallEngine, string> = {
     codex: gt`Codex subscription`,
@@ -99,7 +105,11 @@ function VoiceCallSection() {
       </SettingsSection>
       <SettingsSection
         title={gt`Pause before sending`}
-        footer={gt`How long you can pause before the call sends what you said.`}
+        footer={
+          dynamicTurn
+            ? gt`Dynamic sends a finished sentence after half a second and waits the whole pause when you trail off ("um", "and"). The pause is the longest it waits.`
+            : gt`How long you can pause before the call sends what you said.`
+        }
       >
         <ListRow
           label={gt`Pause`}
@@ -113,6 +123,11 @@ function VoiceCallSection() {
               })),
             )
           }
+        />
+        <SettingsSwitchRow
+          label={gt`Dynamic`}
+          value={dynamicTurn}
+          onValueChange={setVoiceCallDynamicTurn}
         />
       </SettingsSection>
     </>
