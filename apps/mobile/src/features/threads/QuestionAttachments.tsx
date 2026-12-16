@@ -30,6 +30,7 @@ import {
   removeComposerDraftAttachment,
 } from "../../state/use-composer-drafts";
 import { questionAttachmentDraftKey } from "../../state/question-attachments";
+import { useGrowingAnswerField } from "../../personal/questionCard/growingAnswerField";
 import {
   pickQuestionAttachments,
   startQuestionImagePreparation,
@@ -75,6 +76,7 @@ export function QuestionAttachments(props: {
   // iOS's pending autocorrection. The input owns its text; the only outside write is an option
   // selection clearing the draft.
   const inputRef = useRef<TextInputInstance>(null);
+  const answerField = useGrowingAnswerField();
   const [initialText] = useState(props.value);
   const nativeText = useRef(props.value);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pushes an option selection's cleared draft into the uncontrolled native input
@@ -200,8 +202,8 @@ export function QuestionAttachments(props: {
         <TextInput
           ref={inputRef}
           defaultValue={initialText}
-          multiline={props.question.initialAnswer !== undefined}
-          submitBehavior={props.question.initialAnswer !== undefined ? "newline" : undefined}
+          multiline
+          {...answerField}
           editable={!props.disabled}
           onChangeText={(text) => {
             nativeText.current = text;
@@ -216,7 +218,7 @@ export function QuestionAttachments(props: {
             onInputFocusChange?.(false);
           }}
           placeholder={gt`Or type a custom answer`}
-          className="min-h-[54px] rounded-2xl border border-input-border bg-input px-3.5 py-3 font-sans text-base text-foreground"
+          className="rounded-2xl border border-input-border bg-input px-3.5 py-3 font-sans text-base text-foreground"
         />
       </TextInputWrapper>
     </View>

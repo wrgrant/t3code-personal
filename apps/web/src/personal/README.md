@@ -353,6 +353,28 @@ desktop, and approvals still gate the turn.
 
 Files: `apps/mobile/src/personal/decisionCard/`, `packages/shared/src/personal/`, `packages/shared/package.json`, `apps/mobile/src/state/use-selected-thread-requests.ts`, `apps/mobile/src/features/threads/ThreadDetailScreen.tsx`
 
+### `questionDrafts`
+
+An answer typed on an agent's open question survives a reload, an app restart and a failed send,
+on desktop and on the phone, and clears only once the server takes the answer. Each client still
+keeps its drafts in its own in-memory map, keyed by request; `keepQuestionDrafts` mirrors that
+map into storage (localStorage on the web, a file in the phone's documents) and reads it back on
+start. The clients' own pruning still decides when a draft goes, so a sent or resolved request
+drops out of storage too. On the phone the custom answer is multiline and grows to 160 points,
+then scrolls inside, and Submit names what it waits on ("Answer question 2 to submit") instead
+of only greying out.
+
+- **Hooks:** `PersonalHost.tsx` imports `personal/questionDrafts/keepQuestionDrafts.ts`, which
+  keeps the web's `usePendingUserInputAnswers` and `usePendingUserInputQuestionIndex` stores;
+  `state/use-selected-thread-requests.ts` calls `keepQuestionDraftsAtom` on the phone's draft
+  atom; `PendingUserInputCard.tsx` takes Submit's label from `submitLabel`;
+  `QuestionAttachments.tsx` spreads `useGrowingAnswerField()` on the custom-answer field.
+- **Why there:** both clients hold drafts only in those stores, and the phone's label and field
+  are inline JSX with no slot.
+- **Shared rule:** `packages/shared/src/personal/questionDrafts.ts`.
+
+Files: `packages/shared/src/personal/questionDrafts.ts`, `packages/shared/package.json`, `apps/web/src/personal/questionDrafts/`, `apps/web/src/personal/PersonalHost.tsx`, `apps/mobile/src/personal/questionCard/`, `apps/mobile/src/state/use-selected-thread-requests.ts`, `apps/mobile/src/features/threads/PendingUserInputCard.tsx`, `apps/mobile/src/features/threads/QuestionAttachments.tsx`
+
 ### `mobileWorkPage`
 
 The phone gets the desktop Work page as a navigation tab, Work, beside Threads, Pulls, Issues and

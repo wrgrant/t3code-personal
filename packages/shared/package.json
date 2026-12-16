@@ -353,6 +353,10 @@
       "types": "./src/personal/decisionCards.ts",
       "import": "./src/personal/decisionCards.ts"
     },
+    "./personal/questionDrafts": {
+      "types": "./src/personal/questionDrafts.ts",
+      "import": "./src/personal/questionDrafts.ts"
+    },
     "./personal/forkAttribution": {
       "types": "./src/personal/forkAttribution.ts",
       "import": "./src/personal/forkAttribution.ts"

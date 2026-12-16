@@ -2,6 +2,8 @@ import { AgentNotesDialogHost } from "./agentNotes/AgentNotesDialog";
 import { AgentRolesSync } from "./agents/AgentRolesSync";
 import { SoulDialogHost } from "./agents/SoulDialog";
 import { ThreadPeekHost } from "./peek/ThreadPeekDialog";
+// Keeps typed answers to an agent's question through a reload; it installs on import.
+import "./questionDrafts/keepQuestionDrafts";
 import { QuickThreadDialogHost } from "./quickThread/QuickThreadDialog";
 import { RowPartsSync } from "./sidebar/rowParts";
 import { SettleWhenDoneSync } from "./settleWhenDone/SettleWhenDoneSync";

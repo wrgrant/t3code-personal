@@ -463,7 +463,7 @@
       "why": "McpProviderSessionTools is the one value the server hands each adapter, so the optional nativeBlocks field carries the per-thread blocks to it; CODEX_DIRECT_ONLY_T3_TOOLS is the one list that puts a T3 tool on Codex's direct registration, which is how thread_tools (and its off line) and vault_search reach a Codex model that defers MCP tools."
     },
     "packages/shared/package.json": {
-      "lines": 40,
+      "lines": 44,
       "feature": [
         "messageSearch",
         "mobileAgents",
@@ -473,14 +473,25 @@
         "callAnywhere",
         "mobileWorkPage",
         "rowParts",
-        "mobilePersonalSettings"
+        "mobilePersonalSettings",
+        "questionDrafts"
       ],
-      "why": "Exports the shared personal modules so web, server and phone import one ranking, one agent-row model, one decision-card rule, one fork attribution, one voice-call controller for desktop and phone, and one desktop call-controls model, and one work-item search for the web Work page and the phone Work tab, one row-part list and quiet preset for desktop and phone, and one voice-settings shape for both."
+      "why": "Exports the shared personal modules so web, server and phone import one ranking, one agent-row model, one decision-card rule, one fork attribution, one voice-call controller for desktop and phone, and one desktop call-controls model, and one work-item search for the web Work page and the phone Work tab, one row-part list and quiet preset for desktop and phone, and one voice-settings shape for both, and one question-draft keeper for both."
     },
     "apps/mobile/src/state/use-selected-thread-requests.ts": {
-      "lines": 5,
-      "feature": "mobileDecisionCard",
-      "why": "The phone derives the question that takes over the composer here; leaving decision cards out of its input keeps the composer free without copying the request hook."
+      "lines": 7,
+      "feature": ["mobileDecisionCard", "questionDrafts"],
+      "why": "The phone derives the question that takes over the composer here; leaving decision cards out of its input keeps the composer free without copying the request hook. The phone's answer drafts live in this file's atom, so one call after it is made keeps them on disk."
+    },
+    "apps/mobile/src/features/threads/PendingUserInputCard.tsx": {
+      "lines": 7,
+      "feature": "questionDrafts",
+      "why": "Submit's label is inline JSX in this card, so naming the question it still waits on replaces the one label prop."
+    },
+    "apps/mobile/src/features/threads/QuestionAttachments.tsx": {
+      "lines": 8,
+      "feature": "questionDrafts",
+      "why": "The custom-answer field is inline JSX here; it becomes multiline and takes its height from a personal hook, so a long answer wraps and scrolls inside the field."
     },
     "apps/mobile/src/features/threads/ThreadDetailScreen.tsx": {
       "lines": 2,

@@ -62,12 +62,14 @@ import { useThreadSelection } from "./use-thread-selection";
 import { useAtomCommand } from "./use-atom-command";
 import { readEnvironmentScope } from "./session";
 import { withoutDecisionCards } from "@t3tools/shared/personal/decisionCards";
+import { keepQuestionDraftsAtom } from "../personal/questionCard/keptQuestionDrafts";
 
 const EMPTY_PENDING_REQUESTS: PendingThreadRequests = { approvals: [], userInputs: [] };
 
 const userInputDraftsByRequestKeyAtom = Atom.make<
   Record<string, Record<string, PendingUserInputDraftAnswer>>
 >({}).pipe(Atom.keepAlive, Atom.withLabel("mobile:user-input-drafts"));
+keepQuestionDraftsAtom(userInputDraftsByRequestKeyAtom);
 
 // Writes start from the suggested answer the user was looking at.
 function seededDraft(

@@ -42,6 +42,7 @@ import {
   type PendingUserInputDraftAnswer,
 } from "@t3tools/client-runtime/state/pending-user-input";
 import type { PendingUserInput } from "@t3tools/client-runtime/work-log/thread-feed";
+import { submitBlocker, submitLabel } from "../../personal/questionCard/submitBlocker";
 
 export interface PendingUserInputCardProps {
   readonly environmentId: EnvironmentId;
@@ -383,7 +384,11 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
         />
         <View className="min-w-0 flex-1">
           <Button
-            label={gt`Submit answers`}
+            label={submitLabel(
+              gt,
+              count,
+              isResponding ? null : submitBlocker(props.pendingUserInput.questions, props.drafts),
+            )}
             fullWidth
             tone={props.answers ? "primary" : "secondary"}
             disabled={!props.canOperateThread || responseDisabled || props.answers === null}
