@@ -4993,10 +4993,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     keepFullHistory={props.keepFullHistory}
                     onToggleKeepFullHistory={props.onToggleKeepFullHistory}
                   >
-                    <ComposerSendSideControls
-                      threadRef={routeKind === "server" ? routeThreadRef : null}
-                      dictation={speechControls}
-                    />
+                    <ComposerSendSideControls dictation={speechControls} />
                     <VoiceInputSetup
                       environmentId={speechInput.transcriptionEnvironmentId}
                       open={speechInput.setup.open}

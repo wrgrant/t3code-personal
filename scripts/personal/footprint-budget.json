@@ -378,14 +378,14 @@
       "why": "Status dots render here; the fork's working and done dots sit beside upstream's. The palette's status glyph reads usePersonalRowStatus for the workers' ring and card input."
     },
     "apps/web/src/components/chat/ChatComposer.tsx": {
-      "lines": 8,
+      "lines": 5,
       "feature": "composerRow",
       "why": "Only ChatComposer owns the controls beside Send and the dictation gate its mic and shortcut share, so it swaps its mic for ComposerSendSideControls and adds the setting to dictationDisabled."
     },
     "apps/web/src/components/chat/ComposerControlsBar.tsx": {
-      "lines": 9,
-      "feature": ["personalHost", "threadTools"],
-      "why": "The model picker's bar is the only control row beside the composer, so PersonalComposerControls mounts every fork composer control there."
+      "lines": 10,
+      "feature": ["personalHost", "threadTools", "voiceCall"],
+      "why": "The model picker's bar is the only control row beside the composer, so PersonalCallControl (before the picker) and PersonalComposerControls (after it) mount every fork composer control there."
     },
     "apps/web/src/components/chat/usePendingThreadRequests.ts": {
       "lines": 3,

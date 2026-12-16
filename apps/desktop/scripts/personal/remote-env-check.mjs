@@ -975,8 +975,24 @@ child.on("exit", (code) => process.exit(code ?? 0));
       path: NodePath.join(outDir, `agent-delivery-${name}${before ? "-before" : ""}.png`),
     });
   const davidThread = startThread("David", "Good morning");
+  // A row click can land as a hover while the sidebar settles; try until the thread opens.
+  const openThreadById = async (title, id) => {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await page.getByText(title, { exact: true }).first().click({ timeout: 30_000 });
+      const hash = await waitFor(
+        async () => {
+          const current = new URL(page.url()).hash;
+          return decodeURIComponent(current).includes(id) ? current : undefined;
+        },
+        title,
+        6_000,
+      ).catch(() => undefined);
+      if (hash) return hash;
+    }
+    throw new Error(`Could not open ${title}`);
+  };
   await page.goto("t3code-dev://app/#/");
-  await page.getByText("David", { exact: true }).first().click({ timeout: 30_000 });
+  await openThreadById("David", davidThread);
   await runCommand("Make agent: Inner circle");
   await page.locator("[data-agents-shelf]").getByText("David").waitFor({ timeout: 10_000 });
   await runCommand("Agent instructions (SOUL.md)");
@@ -1084,21 +1100,78 @@ child.on("exit", (code) => process.exit(code ?? 0));
     await page.keyboard.press("Escape");
   }
 
-  // voiceCall pill (W91): a live call set on the window's call store (no microphone, no engine),
-  // seen from the call's thread and from another one. The pill sits under the thread header, and
-  // off the call's thread its time is a button back there. `T3_CHECK_BEFORE=1` only takes the
-  // screenshots, for a build without the pill.
-  const pillShot = (name) =>
-    page.screenshot({
-      path: NodePath.join(outDir, `call-pill-${name}${before ? "-before" : ""}.png`),
+  // Call unit: a call set on the store (no audio). On its thread the controls sit in one unit
+  // right before the model picker, no pill; elsewhere the pill leads back. Idle: the call button
+  // there, no mic. 1440 and 900 px. `T3_CHECK_BEFORE=1` only takes the screenshots.
+  const viewport = await page.context().newCDPSession(page);
+  const callShots = [];
+  const callShot = async (name, clip) => {
+    const file = `call-${name}${before ? "-before" : ""}`;
+    await page.screenshot({
+      path: NodePath.join(outDir, `${file}.png`),
+      ...(clip ? { clip } : {}),
     });
+    callShots.push(file);
+  };
+  const composerClip = async () => {
+    const box = await page.locator('[data-chat-composer-stack="true"]').first().boundingBox();
+    return {
+      x: Math.max(0, box.x - 16),
+      y: Math.max(0, box.y - 16),
+      width: box.width + 32,
+      height: box.height + 32,
+    };
+  };
+  // The call unit sits right before the model picker, and the row fits without overflowing.
+  const composerRowOrder = () =>
+    page
+      .locator('[data-chat-composer-footer="true"]')
+      .first()
+      .evaluate((row) => {
+        if (row.querySelector('button[aria-label="Start voice input"]'))
+          throw new Error("The dictation mic shows with its setting off");
+        const unit = row.querySelector("[data-voice-call-unit]");
+        const picker = row.querySelector('[data-chat-provider-model-picker="true"]');
+        if (!unit || !picker) throw new Error("The call unit or the model picker is missing");
+        const buttons = [...row.querySelectorAll("button")].filter(
+          (b) => b.getClientRects().length,
+        );
+        const next = buttons.find(
+          (b) =>
+            !unit.contains(b) && unit.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING,
+        );
+        if (next !== picker && !picker.contains(next))
+          throw new Error("The call unit is not right before the model picker");
+        if (row.scrollWidth > row.clientWidth + 1)
+          throw new Error(`The composer row overflows at ${window.innerWidth} px`);
+        return buttons.map((b) => b.getAttribute("aria-label") ?? b.innerText.trim()).join(" | ");
+      });
+  let composerRow = "";
+  // Composer close-ups at both widths, light and dark, and the whole window at 1440.
+  const shootComposer = async (state) => {
+    for (const width of [1440, 900]) {
+      await viewport.send("Emulation.setDeviceMetricsOverride", {
+        width,
+        height: 900,
+        deviceScaleFactor: 0,
+        mobile: false,
+      });
+      await page.mouse.move(0, 0);
+      await sleep(500);
+      if (!before) composerRow = await composerRowOrder();
+      for (const scheme of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme: scheme });
+        await sleep(300);
+        await callShot(`${state}-${width}-${scheme}`, await composerClip());
+        if (width === 1440) await callShot(`${state}-window-${scheme}`);
+      }
+      await page.emulateMedia({ colorScheme: "light" });
+    }
+    await viewport.send("Emulation.clearDeviceMetricsOverride");
+  };
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto("t3code-dev://app/#/");
-  await page.getByText("David", { exact: true }).first().click({ timeout: 30_000 });
-  const callHash = await waitFor(async () => {
-    const hash = new URL(page.url()).hash;
-    return /^#\/[^/]+\/[^/?]+/.test(hash) ? hash : undefined;
-  }, "the David thread");
+  const callHash = await openThreadById("David", davidThread);
   const [callEnvironmentId, callThreadId] = callHash
     .match(/^#\/([^/]+)\/([^/?]+)/)
     .slice(1)
@@ -1118,44 +1191,37 @@ child.on("exit", (code) => process.exit(code ?? 0));
     },
     { environmentId: callEnvironmentId, threadId: callThreadId },
   );
-  const callBar = page.locator(before ? "[data-voice-call-bar]" : "[data-voice-call-pill]");
-  await callBar.first().waitFor({ timeout: 10_000 });
-  await sleep(500);
-  // W94: during a call every call control is in the pill; the composer row keeps none, and no
-  // dictation mic repeats the pill's Mute icon.
+  await page
+    .locator(before ? "[data-voice-call-bar]" : "[data-voice-call-unit] [data-voice-call-bar]")
+    .first()
+    .waitFor({ timeout: 10_000 });
   if (!before) {
-    const stray = await page
-      .locator('[data-chat-composer-footer="true"]')
-      .first()
-      .evaluate(
-        (row) =>
-          row.querySelectorAll(
-            '[data-voice-call-button], [data-voice-call-bar], button[aria-label="Start voice input"]',
-          ).length,
-      );
-    if (stray !== 0) throw new Error(`${stray} call or mic control(s) left in the composer`);
+    if ((await page.locator("[data-voice-call-pill]").count()) !== 0)
+      throw new Error("The pill shows on the call's own thread");
+    // One set of call controls: no doubled Hang up, and one mic icon (Mute).
+    for (const control of ["Hang up", "Mute"]) {
+      const count = await page.getByRole("button", { name: control, exact: true }).count();
+      if (count !== 1) throw new Error(`${count} "${control}" buttons on the call's thread`);
+    }
   }
-  const pillShots = [];
-  for (const scheme of ["light", "dark"]) {
-    await page.emulateMedia({ colorScheme: scheme });
-    await sleep(300);
-    await pillShot(`call-thread-${scheme}`);
-    pillShots.push(`call-thread-${scheme}`);
-  }
-  await page.emulateMedia({ colorScheme: "light" });
+  await shootComposer("in-call");
   await page.getByText("Recall off", { exact: true }).first().click({ timeout: 30_000 });
   await waitFor(async () => new URL(page.url()).hash !== callHash || undefined, "another thread");
-  await callBar.first().waitFor({ timeout: 10_000 });
+  await page.locator("[data-voice-call-pill]").first().waitFor({ timeout: 10_000 });
+  await page.mouse.move(0, 0);
   await sleep(500);
   for (const scheme of ["light", "dark"]) {
     await page.emulateMedia({ colorScheme: scheme });
     await sleep(300);
-    await pillShot(`other-thread-${scheme}`);
-    pillShots.push(`other-thread-${scheme}`);
+    await callShot(`other-thread-window-${scheme}`);
   }
   await page.emulateMedia({ colorScheme: "light" });
   let backLabel = "";
   if (!before) {
+    const stray = await page
+      .locator('[data-chat-composer-footer="true"] [data-voice-call-unit]')
+      .count();
+    if (stray !== 0) throw new Error("Another thread's composer shows the call");
     const back = page.locator("[data-voice-call-back]");
     backLabel = (await back.innerText()).replace(/\s+/g, " ").trim();
     if (!/David · 3:1\d$/.test(backLabel)) throw new Error(`Call pill back button: "${backLabel}"`);
@@ -1166,55 +1232,17 @@ child.on("exit", (code) => process.exit(code ?? 0));
       async () => new URL(page.url()).hash === callHash || undefined,
       "back to the call",
     );
-    if ((await page.locator("[data-voice-call-back]").count()) !== 0)
-      throw new Error("The back button shows on the call's own thread");
+    await page.locator("[data-voice-call-unit] [data-voice-call-bar]").waitFor({ timeout: 5_000 });
+    if ((await page.locator("[data-voice-call-pill]").count()) !== 0)
+      throw new Error("The pill shows on the call's own thread after going back");
   }
   await page.evaluate(async () => {
     const { dismissCall } = await import("/src/personal/voice/voiceCallStore.ts");
     dismissCall();
   });
-
-  // Composer row (W94): the dictation mic is off by default, and the call button sits right
-  // before Send. `T3_CHECK_BEFORE=1` only takes the screenshots, for a build without the move.
   await page.locator('[data-chat-composer-footer="true"]').first().waitFor({ timeout: 10_000 });
   await page.locator("[data-voice-call-button]").first().waitFor({ timeout: 10_000 });
-  await page.mouse.move(0, 0);
-  await sleep(500);
-  const composerBox = await page.locator('[data-chat-composer-stack="true"]').first().boundingBox();
-  const composerShots = [];
-  for (const scheme of ["light", "dark"]) {
-    await page.emulateMedia({ colorScheme: scheme });
-    await sleep(300);
-    const name = `composer-${scheme}${before ? "-before" : ""}`;
-    await page.screenshot({
-      path: NodePath.join(outDir, `${name}.png`),
-      clip: {
-        x: Math.max(0, composerBox.x - 16),
-        y: Math.max(0, composerBox.y - 16),
-        width: composerBox.width + 32,
-        height: composerBox.height + 32,
-      },
-    });
-    composerShots.push(name);
-  }
-  await page.emulateMedia({ colorScheme: "light" });
-  let composerRow = "";
-  if (!before) {
-    composerRow = await page
-      .locator('[data-chat-composer-footer="true"]')
-      .first()
-      .evaluate((row) => {
-        if (row.querySelector('button[aria-label="Start voice input"]'))
-          throw new Error("The dictation mic shows with its setting off");
-        const call = row.querySelector("[data-voice-call-button]");
-        const send = row.querySelector('button[type="submit"]');
-        if (!call || !send) throw new Error("The call or Send button is missing");
-        const next = [...row.querySelectorAll("button")].filter((b) => b.getClientRects().length);
-        if (next[next.indexOf(call) + 1] !== send)
-          throw new Error("The call button is not right before Send");
-        return next.map((b) => b.getAttribute("aria-label") ?? b.innerText.trim()).join(" | ");
-      });
-  }
+  await shootComposer("idle");
 
   console.log(`Connection: ${session}`);
   console.log(`Update pill: ${await banner.innerText()}`);
@@ -1251,13 +1279,8 @@ child.on("exit", (code) => process.exit(code ?? 0));
   );
   console.log(
     before
-      ? `Call pill: before screenshots only (${pillShots.join(", ")})`
-      : `Call pill: under the header on the call's thread and on another; "${backLabel}" led back to the call (${pillShots.join(", ")})`,
-  );
-  console.log(
-    before
-      ? `Composer row: before screenshots only (${composerShots.join(", ")})`
-      : `Composer row: no mic; the call button sits right before Send (${composerRow}) (${composerShots.join(", ")})`,
+      ? `Composer call unit: before screenshots only (${callShots.join(", ")})`
+      : `Composer call unit: one shaded unit right before the model picker on the call's thread, no pill; another thread's pill led back ("${backLabel}"); idle row, no mic: ${composerRow} (${callShots.join(", ")})`,
   );
   const focus = await focusGuard.stop();
   console.log(describeFocusReport(focus));

@@ -21,13 +21,13 @@ import {
   XIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { create } from "zustand";
 
 import {
   ComposerControl,
   ComposerControlIcon,
   type ComposerControlSize,
 } from "~/components/chat/ComposerControl";
-import { Button } from "~/components/ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { cn } from "~/lib/utils";
 import { useThreadShell } from "~/state/entities";
@@ -69,7 +69,7 @@ function useNow(active: boolean, everyMs = 500) {
   return now;
 }
 
-/** Counts the pinned call pills on screen, so the host floats one only where no chat is open. */
+/** Counts the call bars in a chat on screen, so the host floats one only where no chat shows one. */
 function useRegisterInlineBar(active: boolean) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a bar's presence is its mount lifetime, which only an effect sees
   useEffect(() => {
@@ -78,6 +78,12 @@ function useRegisterInlineBar(active: boolean) {
     return () => useVoiceCallStore.setState((state) => ({ inlineBars: state.inlineBars - 1 }));
   }, [active]);
 }
+
+/** How many call pills sit under a thread header, so the update banner can sit below them. */
+const useCallPills = create<{ count: number }>(() => ({ count: 0 }));
+
+/** Whether a call pill shows under the thread header (the update banner shares that spot). */
+export const useCallPillShown = () => useCallPills((state) => state.count > 0);
 
 const STATUS_DOT: Record<CallStatus, string> = {
   connecting: "bg-muted-foreground animate-pulse",
@@ -421,59 +427,82 @@ function VoiceProblem({ message, size }: { message: string; size: ComposerContro
   );
 }
 
+/** The call unit's shading: one tinted, rounded control in the theme's muted tokens. */
+const CALL_UNIT_CLASS =
+  "flex min-w-0 shrink-0 items-center rounded-full bg-muted ring-1 ring-border/60 ring-inset dark:bg-accent/60";
+
 /**
- * The composer's call button, right beside Send where upstream's dictation mic was, styled like
- * that mic (`composerRow/ComposerSendSideControls`). While a call runs it steps aside: the call's
- * controls are on the pill under the thread header.
+ * The composer's call unit, right before the model picker (`PersonalCallControl`). Idle, it is
+ * the call button. During a call, in the call's own thread, it holds every call control as one
+ * unit (who has the floor, the time, the voice-problem note, the pause, mute and hang up), in
+ * place of the pill. In another thread it steps aside: the pill under the header leads back.
  */
-export function VoiceCallControl(props: { threadRef: ScopedThreadRef | null }) {
+export function VoiceCallComposerUnit(props: {
+  threadRef: ScopedThreadRef | null;
+  size?: ComposerControlSize;
+}) {
   const gt = useGT();
   const phase = useVoiceCallStore((state) => state.phase);
-  if (props.threadRef === null || phase !== "idle") return null;
+  const callThread = useVoiceCallStore((state) => state.threadRef);
+  const size = props.size ?? "sm";
+  const onCall = phase !== "idle" && sameThread(callThread, props.threadRef);
+  useRegisterInlineBar(onCall);
+  if (props.threadRef === null) return null;
+  if (onCall)
+    return (
+      <div className={cn(CALL_UNIT_CLASS, "px-0.5")} data-voice-call-unit>
+        <CallBar size={size} />
+      </div>
+    );
+  if (phase !== "idle") return null;
   const threadRef = props.threadRef;
   return (
-    <Button
-      type="button"
-      size="icon-sm"
-      variant="ghost"
-      className="shrink-0"
-      aria-label={gt`Call this thread`}
-      title={gt`Call this thread`}
-      onClick={() => void startCall(threadRef)}
-      data-voice-call-button
-    >
-      <PhoneIcon />
-    </Button>
+    <div className={CALL_UNIT_CLASS} data-voice-call-unit>
+      <ComposerControl
+        size={size}
+        className="rounded-full"
+        aria-label={gt`Call this thread`}
+        title={gt`Call this thread`}
+        onClick={() => void startCall(threadRef)}
+        data-voice-call-button
+      >
+        <ComposerControlIcon icon={PhoneIcon} size={size} />
+      </ComposerControl>
+    </div>
   );
 }
 
 /**
- * The call's pill, pinned under the thread header in every thread while a call runs, so it never
- * covers the composer or the messages. Off the call's thread it leads back there in one click.
- * Mounted in `ChatView` above the timeline.
+ * The call's pill, pinned under the thread header while a call runs and another thread is open,
+ * so the way back to the call is one click and never covers the composer or the messages. In the
+ * call's own thread the composer's call unit holds the controls instead. Mounted in `ChatView`
+ * above the timeline.
  */
 export function VoiceCallPill(props: { threadRef: ScopedThreadRef | null }) {
   const navigate = useNavigate();
   const phase = useVoiceCallStore((state) => state.phase);
   const callThread = useVoiceCallStore((state) => state.threadRef);
   const callTitle = useThreadShell(callThread)?.title ?? "";
-  const shown = phase !== "idle";
+  const shown = phase !== "idle" && callThread !== null && !sameThread(callThread, props.threadRef);
   useRegisterInlineBar(shown);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a pill's presence is its mount lifetime, which only an effect sees
+  useEffect(() => {
+    if (!shown) return;
+    useCallPills.setState((state) => ({ count: state.count + 1 }));
+    return () => useCallPills.setState((state) => ({ count: state.count - 1 }));
+  }, [shown]);
   if (!shown) return null;
-  const backTo =
-    callThread === null || sameThread(callThread, props.threadRef)
-      ? undefined
-      : {
-          title: callTitle,
-          open: () =>
-            void navigate({
-              to: "/$environmentId/$threadId",
-              params: { environmentId: callThread.environmentId, threadId: callThread.threadId },
-            }),
-        };
+  const backTo = {
+    title: callTitle,
+    open: () =>
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: callThread.environmentId, threadId: callThread.threadId },
+      }),
+  };
   return (
     <div className="flex shrink-0 justify-center px-3 pt-2 pb-1" data-voice-call-pill>
-      <CallBar floating side="bottom" {...(backTo === undefined ? {} : { backTo })} />
+      <CallBar floating side="bottom" backTo={backTo} />
     </div>
   );
 }

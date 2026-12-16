@@ -14,7 +14,7 @@ import {
 
 import { render } from "../../../test/render";
 import { connectCallAnywhere } from "./desktopCall";
-import { VoiceCallControl, VoiceCallHost, VoiceCallPill } from "./VoiceCall";
+import { VoiceCallComposerUnit, VoiceCallHost, VoiceCallPill } from "./VoiceCall";
 import { replaceVoiceCallTransport, useVoiceCallStore } from "./voiceCallStore";
 import { useVoiceCallSettings } from "./voiceCallSettings";
 
@@ -109,7 +109,10 @@ function Composer() {
       className="flex items-center gap-1 rounded-lg border bg-background p-2"
       data-testid="composer"
     >
-      <VoiceCallControl threadRef={threadRef} />
+      <VoiceCallComposerUnit threadRef={threadRef} />
+      <button type="button" data-chat-provider-model-picker="true">
+        Model
+      </button>
       <VoiceCallHost />
     </div>
   );
@@ -177,34 +180,38 @@ function Chat({ viewing }: { viewing: ScopedThreadRef }) {
       <VoiceCallPill threadRef={viewing} />
       <div className="flex-1" data-testid="messages" />
       <div className="flex items-center gap-1 rounded-lg border p-2" data-testid="composer">
-        <VoiceCallControl threadRef={viewing} />
+        <VoiceCallComposerUnit threadRef={viewing} />
       </div>
       <VoiceCallHost />
     </div>
   );
 }
 
-it("pins the call under the header in every thread, and leads back to the call's thread", async () => {
+it("keeps the call in its thread's composer, and pins a way back under the header elsewhere", async () => {
   using _call = fakeCall();
   await using screen = await render(<Chat viewing={threadRef} />);
   await userEvent.click(screen.getByRole("button", { name: "Call this thread" }));
   await expect.element(screen.getByRole("button", { name: "Hang up" })).toBeVisible();
 
-  // On the call's thread: the pill sits above the messages, the composer holds no call controls,
-  // nothing floats, and there is no way "back" because this is where the call is.
+  // On the call's thread: every control in the composer's unit, no pill, nothing floating, and no
+  // way "back" because this is where the call is.
+  const composer = screen.getByTestId("composer").element();
+  expect(composer.querySelector("[data-voice-call-unit] [data-voice-call-bar]")).not.toBeNull();
+  expect(screen.container.querySelector("[data-voice-call-pill]")).toBeNull();
+  expect(screen.container.querySelector("[data-voice-call-floating]")).toBeNull();
+  expect(screen.container.querySelector("[data-voice-call-back]")).toBeNull();
+  await expect.element(screen.getByRole("timer")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Hang up" }).all()).toHaveLength(1);
+
+  // In another thread: the pill under the header with the same controls, the time as the way
+  // back, and nothing in that thread's composer.
+  await screen.rerender(<Chat viewing={otherThread} />);
   const pill = screen.container.querySelector("[data-voice-call-pill]");
   const messages = screen.getByTestId("messages").element();
   expect(pill).not.toBeNull();
   expect(pill!.getBoundingClientRect().bottom).toBeLessThanOrEqual(
     messages.getBoundingClientRect().top,
   );
-  expect(screen.getByTestId("composer").element().childElementCount).toBe(0);
-  expect(screen.container.querySelector("[data-voice-call-floating]")).toBeNull();
-  expect(screen.container.querySelector("[data-voice-call-back]")).toBeNull();
-  await expect.element(screen.getByRole("timer")).toBeVisible();
-
-  // In another thread: the same controls, and the time becomes the way back.
-  await screen.rerender(<Chat viewing={otherThread} />);
   const back = screen.getByRole("button", { name: /^Back to the call in/ });
   await expect.element(back).toBeVisible();
   expect(back.element().textContent).toMatch(/· \d+:\d\d$/);
@@ -222,6 +229,20 @@ it("pins the call under the header in every thread, and leads back to the call's
     .element(screen.getByRole("button", { name: "Call this thread" }), { timeout: 6_000 })
     .toBeVisible();
   expect(screen.container.querySelector("[data-voice-call-pill]")).toBeNull();
+});
+
+it("sits right before the model picker, idle and during a call", async () => {
+  using _call = fakeCall();
+  await using screen = await render(<Composer />, { router: false });
+  const nextAfterUnit = () => {
+    const unit = screen.container.querySelector("[data-voice-call-unit]")!;
+    return unit.nextElementSibling;
+  };
+  expect(nextAfterUnit()?.hasAttribute("data-chat-provider-model-picker")).toBe(true);
+  await userEvent.click(screen.getByRole("button", { name: "Call this thread" }));
+  await expect.element(screen.getByRole("button", { name: "Hang up" })).toBeVisible();
+  expect(nextAfterUnit()?.hasAttribute("data-chat-provider-model-picker")).toBe(true);
+  await userEvent.click(screen.getByRole("button", { name: "Hang up" }));
 });
 
 it("ends the bar when the server hangs up an idle call", async () => {

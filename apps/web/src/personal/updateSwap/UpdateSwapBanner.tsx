@@ -6,7 +6,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "~/components/ui/button";
 import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "~/state/environments";
 import { personalServerCandidates } from "../environmentRequest";
-import { useVoiceCallStore } from "../voice/voiceCallStore";
+import { useCallPillShown } from "../voice/VoiceCall";
 import { RunningAgentsMenu } from "./RunningAgentsMenu";
 import {
   type BannerView,
@@ -144,7 +144,7 @@ function BannerBody({
 }) {
   const gt = useGT();
   // A call's pill holds the same spot under the thread header, so the banner sits below it.
-  const belowCallPill = useVoiceCallStore((state) => state.inlineBars > 0);
+  const belowCallPill = useCallPillShown();
   const close = (onClick: () => void) => (
     <Button size="icon-xs" variant="ghost" aria-label={gt`Hide`} onClick={onClick}>
       <XIcon />

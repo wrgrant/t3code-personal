@@ -52,9 +52,9 @@ The single mount point for every personal overlay, dialog and watcher in the web
 - **Hooks:** `routes/__root.tsx` imports and renders `<PersonalHost />` (two lines).
 - **Why there:** the root route renders in every window, so one mount reaches every screen and
   later features mount inside `PersonalHost.tsx` with no upstream edit.
-- **The composer's mount:** `chat/ComposerControlsBar.tsx` renders `<PersonalComposerControls />`
-  in the footer row beside the model picker; every fork composer control (thread tools, the call
-  button) mounts inside it.
+- **The composer's mount:** `chat/ComposerControlsBar.tsx` renders `<PersonalCallControl />`
+  just before the model picker (the call unit) and `<PersonalComposerControls />` just after it
+  (thread tools); every fork composer control mounts inside one of the two.
 
 Files: `apps/web/src/personal/PersonalHost.tsx`, `apps/web/src/personal/PersonalComposerControls.tsx`, `apps/web/src/routes/__root.tsx`, `apps/web/src/components/chat/ComposerControlsBar.tsx`
 
@@ -524,22 +524,20 @@ Files: `apps/web/src/personal/vimScroll/`
 
 ### `composerRow`
 
-The composer's bottom row has one job, sending, so the controls beside Send are few. The call
-button sits right beside Send, where upstream's dictation mic was. The mic is off by default:
-voice calls replace dictation. Settings › Personal › Composer › Show dictation button brings it
-back, left of the call button; while it is off, the dictation shortcut does nothing either. While
-a call runs, neither shows: the call's controls are all on the pill under the thread header, and
-the pill's Mute already uses the mic icon. Only the chat composer changes; other text fields keep
-their own dictation.
+The composer's bottom row has one job, sending, so nothing sits beside Send by default. The
+dictation mic is off: voice calls replace dictation. Settings › Personal › Composer › Show
+dictation button brings it back, left of Send; while it is off, the dictation shortcut does
+nothing either. While a call runs it never shows: the call holds the microphone, and the call
+unit's Mute already uses the mic icon. The call itself sits before the model picker
+(`voiceCall`). Only the chat composer changes; other text fields keep their own dictation.
 
 - **Hooks:** `ChatComposer.tsx` imports `composerRow`, reads `useShowDictationButton()` into
   `dictationDisabled` (which gates the mic, the shortcut and the speech session), and renders
-  `ComposerSendSideControls` in place of its `speechControls`, with the thread to call.
-  `PersonalComposerControls` no longer renders the call button.
+  `ComposerSendSideControls` in place of its `speechControls`.
 - **Why there:** only `ChatComposer` holds the send group's children and the dictation gate.
-- **Tests:** `composerRow/ComposerSendSideControls.browser.test.tsx` (no mic by default, the
-  call button right before Send, the mic back when switched on, nothing beside Send during a call
-  or on a draft); `remote-env-check.mjs` checks the row in William's configuration.
+- **Tests:** `composerRow/ComposerSendSideControls.browser.test.tsx` (no mic by default, the mic
+  back when switched on, nothing beside Send during a call); `remote-env-check.mjs` checks the
+  row in William's configuration.
 
 Files: `apps/web/src/personal/composerRow/`, `apps/web/src/components/chat/ChatComposer.tsx`
 
@@ -1036,22 +1034,25 @@ option's number or label answers a question. Anything unclear is asked again, ne
   hangs up, after a spoken warning 30 seconds before. Only the billed engine (OpenAI key) has a
   30-minute ceiling, also warned. The call bar shows the running minutes. Each ended call's
   transcript and reason are kept in `<stateDir>/personal/voice-calls/<callId>.json`.
-- **The call pill:** the composer's phone button, right beside Send, starts a call; while it runs, the button steps
-  aside and the call's pill sits under the thread header, in every thread, as its own row, so it
-  never covers the composer or the messages. It shows who has the floor (Listening, Speaking,
-  Agent working, Your answer when a request waits, Muted), the running time, the pause, mute and
-  hang up. The status opens the call's transcript (what you said, what the voice said, what the
-  call did). In another thread the running time becomes a button back to the call's thread
+- **The call unit and pill:** the composer's call unit, right before the model picker, is one
+  shaded, rounded control. Idle it is the phone button, which starts a call. During a call, in the
+  call's own thread, it holds every call control: who has the floor (Listening, Speaking, Agent
+  working, Your answer when a request waits, Muted), the running time, the voice-problem note,
+  the pause, mute and hang up. The status opens the call's transcript (what you said, what the
+  voice said, what the call did). In any other thread the composer offers no call, and the call's
+  pill sits under the thread header as its own row, never covering the composer or the messages,
+  with the same controls; its running time is a button back to the call's thread
   ("← David · 3:12"). What William says also lands in the thread as his own messages. The call
   lives outside React (`voiceCallStore.ts`), so it survives moving between threads; on a page with
   no chat (Settings) the bar floats at the bottom of the window. The update banner, which shares
-  that spot, sits below the pill while one shows.
+  that spot, sits below the pill while one shows (`useCallPillShown`).
 - **Hooks:** server: `apps/server/src/personal/voice/VoiceCall.ts` adds one Layer in `server.ts`
   and serves `/api/personal/voice/call` (POST start, GET state), `/api/personal/voice/hangup` and
   the local engine's `/api/personal/voice/local/*`;
   it subscribes to `streamDomainEvents` and sends `message.dispatch`, `run.interrupt` and
   `runtime-request.respond`, the commands the composer and approval cards send. Web:
-  `ComposerSendSideControls` (`composerRow`) renders `VoiceCallControl` beside Send; `ChatView` mounts `VoiceCallPill` above
+  `PersonalCallControl` renders `VoiceCallComposerUnit` before the model picker in
+  `ComposerControlsBar` (the import and the mount); `ChatView` mounts `VoiceCallPill` above
   the timeline (two lines: the import and the mount); `PersonalHost` mounts `VoiceCallHost`
   (server state every 1.5 s, the floating bar); `PersonalSettingsPanel` shows `VoiceCallSection`.
 - **Why there:** the server holds the Codex login and the key and sees every thread event, so the
@@ -1068,7 +1069,7 @@ stay until dismissed, with one tap to continue the same thread on the local engi
 first words are that the call was cut off and the thread is as he left it. A closed link reads the
 server's end reason first, so the idle hangup never shows as a cut-off.
 
-Files: `apps/server/src/personal/voice/`, `apps/web/src/personal/voice/`, `apps/server/src/server.ts`, `apps/web/src/components/ChatView.tsx`
+Files: `apps/server/src/personal/voice/`, `apps/web/src/personal/voice/`, `apps/server/src/server.ts`, `apps/web/src/components/ChatView.tsx`, `apps/web/src/components/chat/ComposerControlsBar.tsx`
 
 ### `callAnywhere`
 
@@ -1742,8 +1743,10 @@ palette survives a reload, that the palette's "Default tools…" opens Settings 
 server's defaults listed, that an agent's SOUL.md dialog reads the paired server and the ACP agent is
 sent the committed soul, that first-message recall (switched on in Settings › Personal, against this Mac's
 vault-search) shows "Recalled 1 note" for a call-audio message and nothing for its follow-up or
-"gift ideas" notes, that a call set on the call store (no audio) shows its pill under the header
-on the call's thread and on another, whose "← David · 3:12" leads back, saves screenshots, and
+"gift ideas" notes, that a call set on the call store (no audio) sits in the composer as one unit
+right before the model picker on the call's thread (no pill, one Hang up and one Mute, no row
+overflow at 1440 and 900 px) and as a pill on another thread, whose "← David · 3:12" leads back,
+that the idle row keeps the call button before the picker and no mic, saves screenshots, and
 stops everything. Extend its checks when a new feature calls a
 fork route. It launches Electron directly: `dev-electron.mjs` would take over `t3code-dev://`
 links from the live window. It runs quiet (`quietChecks`): Electron never activates or shows in front, the
