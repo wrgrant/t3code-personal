@@ -17,32 +17,62 @@ export interface ApnsConfig {
   readonly keyPath: string;
 }
 
+export type ApsEnvironment = PhoneDevice["apsEnvironment"];
+
+/**
+ * `apns.json`: the team and a key per APNs environment. Apple's keys can be limited to sandbox or
+ * production, so each environment names its own (`{"teamId", "production": {"keyId", "keyPath"},
+ * "sandbox": {…}}`); a flat `keyId`/`keyPath` is one key for both.
+ */
+export type ApnsKeys = Partial<Record<ApsEnvironment, ApnsConfig>>;
+
 export const apnsConfigPath = (stateDir: string) =>
   NodePath.join(stateDir, "personal", "phone-calls", "apns.json");
 
 const TEAM_ID = /^[A-Z0-9]{10}$/;
 
-/** `apns.json` checked; a string says what William still has to set up. */
-export async function loadApnsConfig(path: string): Promise<ApnsConfig | string> {
-  const text = await NodeFSP.readFile(path, "utf8").catch(() => null);
-  const setUp = `Phone calls need an APNs auth key: put {"teamId", "keyId", "keyPath"} in ${path}.`;
-  if (text === null) return setUp;
-  let parsed: Partial<Record<keyof ApnsConfig, unknown>>;
-  try {
-    parsed = JSON.parse(text) as typeof parsed;
-  } catch {
-    return `${path} isn't valid JSON. ${setUp}`;
-  }
-  const { teamId, keyId, keyPath } = parsed;
-  if (typeof teamId !== "string" || !TEAM_ID.test(teamId)) return `${path}: teamId is missing.`;
-  if (typeof keyId !== "string" || !TEAM_ID.test(keyId)) return `${path}: keyId is missing.`;
-  if (typeof keyPath !== "string" || keyPath.trim() === "") return `${path}: keyPath is missing.`;
+const checkKey = async (
+  path: string,
+  teamId: string,
+  entry: unknown,
+  name: string,
+): Promise<ApnsConfig | string> => {
+  const { keyId, keyPath } = (entry ?? {}) as Partial<Record<"keyId" | "keyPath", unknown>>;
+  if (typeof keyId !== "string" || !TEAM_ID.test(keyId)) return `${path}: ${name}keyId is missing.`;
+  if (typeof keyPath !== "string" || keyPath.trim() === "")
+    return `${path}: ${name}keyPath is missing.`;
   const exists = await NodeFSP.access(keyPath).then(
     () => true,
     () => false,
   );
-  if (!exists) return `${path}: no key file at ${keyPath}.`;
-  return { teamId, keyId, keyPath };
+  return exists ? { teamId, keyId, keyPath } : `${path}: no key file at ${keyPath}.`;
+};
+
+/** `apns.json` checked; a string says what William still has to set up. */
+export async function loadApnsConfig(path: string): Promise<ApnsKeys | string> {
+  const text = await NodeFSP.readFile(path, "utf8").catch(() => null);
+  const setUp = `Phone calls need an APNs auth key: put {"teamId", "production": {"keyId", "keyPath"}} in ${path}.`;
+  if (text === null) return setUp;
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    return `${path} isn't valid JSON. ${setUp}`;
+  }
+  const { teamId } = parsed;
+  if (typeof teamId !== "string" || !TEAM_ID.test(teamId)) return `${path}: teamId is missing.`;
+  if (parsed.production === undefined && parsed.sandbox === undefined) {
+    const key = await checkKey(path, teamId, parsed, "");
+    return typeof key === "string" ? key : { production: key, sandbox: key };
+  }
+  const keys: { -readonly [K in ApsEnvironment]?: ApnsConfig } = {};
+  for (const environment of ["production", "sandbox"] as const) {
+    if (parsed[environment] === undefined) continue;
+    const key = await checkKey(path, teamId, parsed[environment], `${environment}.`);
+    if (typeof key === "string") return key;
+    keys[environment] = key;
+  }
+  return keys;
 }
 
 const base64url = (input: string | Buffer) => Buffer.from(input).toString("base64url");
@@ -182,6 +212,38 @@ export class ApnsSender {
     if (response.status === 403) this.cached = null;
     return response;
   }
+}
+
+/** What a ring sends through: one sender per environment's key. */
+export interface PushSender {
+  readonly send: (
+    device: PhoneDevice,
+    payload: Readonly<Record<string, unknown>>,
+    id: string,
+  ) => Promise<PushResponse>;
+}
+
+/** Sends each push with the key for the device's APNs environment. */
+export function keyedSender(
+  keys: ApnsKeys,
+  makeSender: (config: ApnsConfig) => PushSender = (config) => new ApnsSender(config),
+): PushSender {
+  const senders = new Map<string, PushSender>();
+  return {
+    send: async (device, payload, id) => {
+      const config = keys[device.apsEnvironment];
+      if (config === undefined)
+        return { status: 0, reason: `no APNs key for ${device.apsEnvironment} in apns.json` };
+      // A key used for both environments keeps one cached provider token.
+      const cacheKey = `${config.keyId}/${config.keyPath}`;
+      let sender = senders.get(cacheKey);
+      if (sender === undefined) {
+        sender = makeSender(config);
+        senders.set(cacheKey, sender);
+      }
+      return sender.send(device, payload, id);
+    },
+  };
 }
 
 /**

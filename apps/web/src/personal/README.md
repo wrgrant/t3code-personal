@@ -459,9 +459,11 @@ agent's own rule (David's interruption ladder), not this tool's.
 - **Push:** upstream's relay pushes only to T3's own bundle id, so the fork server sends VoIP
   pushes to Apple itself (`apps/server/src/personal/phoneCalls/apns.ts`: HTTP/2, an ES256 token
   from an APNs auth key of the app's team, topic `<bundle id>.voip`, expiration 0 so a late push
-  never rings). The key's location is in `<state dir>/personal/phone-calls/apns.json`
-  (`{"teamId","keyId","keyPath"}`); the key itself never leaves its file, and `apns.json` is read
-  per ring, so adding a key needs no restart. Without it the tool says what is missing.
+  never rings). `<state dir>/personal/phone-calls/apns.json` names the team and a key per APNs
+  environment (`{"teamId", "production": {"keyId", "keyPath"}, "sandbox": {…}}`), since Apple's
+  keys can be limited to one; TestFlight builds use production, development builds sandbox. The
+  key never leaves its file, and `apns.json` is read per ring, so a new key needs no restart.
+  Without one the tool says what is missing.
 - **Phone:** `PersonalVoip.swift` starts PushKit at launch (an Expo app-delegate subscriber), so
   a push that wakes a killed app is reported to CallKit before any JS runs, as iOS requires for
   every VoIP push. `PersonalCallKit` shows the ring, answers it (configuring the call's audio),

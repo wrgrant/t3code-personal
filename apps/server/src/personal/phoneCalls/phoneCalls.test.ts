@@ -9,6 +9,7 @@ import { afterEach, assert, beforeEach, describe, it } from "@effect/vitest";
 import {
   ApnsSender,
   apnsHost,
+  keyedSender,
   loadApnsConfig,
   providerToken,
   type PushRequest,
@@ -231,11 +232,34 @@ describe("APNs", () => {
     );
     assert.match(await loadApnsConfig(path).then(String), /no key file/);
     await NodeFSP.writeFile(keyPath, pem);
-    assert.deepStrictEqual(await loadApnsConfig(path), {
-      teamId: "67QG5TRJ5V",
-      keyId: "ABCDE12345",
-      keyPath,
-    });
+    const key = { teamId: "67QG5TRJ5V", keyId: "ABCDE12345", keyPath };
+    // A flat key serves both environments.
+    assert.deepStrictEqual(await loadApnsConfig(path), { production: key, sandbox: key });
+    await NodeFSP.writeFile(
+      path,
+      JSON.stringify({ teamId: "67QG5TRJ5V", production: { keyId: "ABCDE12345", keyPath } }),
+    );
+    assert.deepStrictEqual(await loadApnsConfig(path), { production: key });
+    await NodeFSP.writeFile(
+      path,
+      JSON.stringify({ teamId: "67QG5TRJ5V", sandbox: { keyId: "nope", keyPath } }),
+    );
+    assert.match(await loadApnsConfig(path).then(String), /sandbox\.keyId/);
+  });
+
+  it("sends with the key for the phone's APNs environment, and says when there is none", async () => {
+    const used: string[] = [];
+    const key = (keyId: string) => ({ teamId: "67QG5TRJ5V", keyId, keyPath: "/unused" });
+    const sender = keyedSender({ production: key("PROD000001") }, (config) => ({
+      send: async () => {
+        used.push(config.keyId);
+        return { status: 200, reason: null };
+      },
+    }));
+    assert.strictEqual((await sender.send(device(), {}, "a")).status, 200);
+    assert.deepStrictEqual(used, ["PROD000001"]);
+    const none = await sender.send(device({ apsEnvironment: "sandbox" }), {}, "b");
+    assert.deepStrictEqual(none, { status: 0, reason: "no APNs key for sandbox in apns.json" });
   });
 });
 
@@ -263,7 +287,7 @@ describe("ringing William", () => {
         h.pushes.push({ token: target.token, payload });
         return { status: h.status, reason: h.status === 200 ? null : "Unregistered" };
       },
-    } as unknown as ApnsSender;
+    };
     (h as { calls: PhoneCalls }).calls = new PhoneCalls({
       devicesPath: path,
       apns: async () => sender,

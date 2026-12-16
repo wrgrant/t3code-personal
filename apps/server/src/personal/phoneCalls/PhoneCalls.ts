@@ -1,7 +1,7 @@
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
-import { type ApnsSender, type PushResponse, tokenIsGone } from "./apns.ts";
+import { type PushResponse, type PushSender, tokenIsGone } from "./apns.ts";
 import {
   checkDevice,
   type PhoneDevice,
@@ -51,7 +51,7 @@ export interface RingResult {
 export interface PhoneCallsDeps {
   readonly devicesPath: string;
   /** The APNs sender, or what William still has to set up. */
-  readonly apns: () => Promise<ApnsSender | string>;
+  readonly apns: () => Promise<PushSender | string>;
   /** The clock, in ms. */
   readonly now: () => number;
   /** Runs `run` after `ms` (the missed-ring timeout). */

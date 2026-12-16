@@ -7,7 +7,7 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import * as ServerConfig from "../../config.ts";
 import { authenticateRawRouteWithScope } from "../../http.ts";
-import { ApnsSender, apnsConfigPath, loadApnsConfig, newRingId } from "./apns.ts";
+import { apnsConfigPath, keyedSender, loadApnsConfig, newRingId, type PushSender } from "./apns.ts";
 import { devicesPath } from "./deviceStore.ts";
 import { PhoneCalls, setCurrentPhoneCalls } from "./PhoneCalls.ts";
 
@@ -33,15 +33,16 @@ export const make = Effect.gen(function* () {
   const run = Effect.runForkWith(services);
   const runSync = Effect.runSyncWith(services);
   const configPath = apnsConfigPath(config.stateDir);
-  let sender: { readonly key: string; readonly sender: ApnsSender } | null = null;
+  let sender: { readonly key: string; readonly sender: PushSender } | null = null;
   const phoneCalls = new PhoneCalls({
     devicesPath: devicesPath(config.stateDir),
     // Read per ring, so a key William adds works without a restart.
     apns: async () => {
       const loaded = await loadApnsConfig(configPath);
       if (typeof loaded === "string") return loaded;
-      const key = `${loaded.teamId}/${loaded.keyId}/${loaded.keyPath}`;
-      if (sender?.key !== key) sender = { key, sender: new ApnsSender(loaded) };
+      // A changed apns.json gets new senders; an unchanged one keeps their provider tokens.
+      const key = JSON.stringify(loaded);
+      if (sender?.key !== key) sender = { key, sender: keyedSender(loaded) };
       return sender.sender;
     },
     now: () => runSync(Clock.currentTimeMillis),
