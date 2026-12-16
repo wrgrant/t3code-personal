@@ -113,11 +113,19 @@ function saveEngine(engine: VoiceCallEngine) {
 /** The engine and pause, as the shared voice settings carry them. */
 export const voiceSettingsNow = () => ({ engine: state.engine, endOfTurnMs: state.pauseMs });
 
+/**
+ * Turn cues on a local call: the desktop's switch, read from the server's shared settings. The
+ * phone never sends it back, so the desktop's choice stands.
+ */
+let turnCues = true;
+
 /** Takes the server's shared copy without sending it back. */
 export function applyVoiceSettings(settings: {
   readonly engine: VoiceCallEngine;
   readonly endOfTurnMs: number;
+  readonly turnCues?: boolean;
 }) {
+  if (settings.turnCues !== undefined) turnCues = settings.turnCues;
   if (settings.engine !== state.engine) saveEngine(settings.engine);
   if (settings.endOfTurnMs !== state.pauseMs) pauseSetting.set(settings.endOfTurnMs);
 }
@@ -214,6 +222,7 @@ function phonePlatform(
           loop.stop();
         },
         setEndSilenceMs: loop.setEndSilenceMs,
+        quietCues: loop.quietCues,
       };
     },
   };
@@ -237,6 +246,7 @@ const controller = createVoiceCallController({
   platform: () => phonePlatform(state.callEngine ?? state.engine, callTitle, callRingId),
   engine: () => state.engine,
   endOfTurnMs: () => state.pauseMs,
+  turnCues: () => turnCues,
   onLive: () => {
     void nativeCall?.connected();
     store.setState({ route: nativeCall?.route() ?? null } as Partial<PhoneCallState>);

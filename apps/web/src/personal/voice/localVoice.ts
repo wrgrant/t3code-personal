@@ -2,7 +2,11 @@ import {
   createLocalVoiceLoop,
   type VoicePlayer,
 } from "@t3tools/shared/personal/voiceCall/localVoiceLoop";
-import { createSpeechActivity, type LocalVoiceRoutes } from "@t3tools/shared/personal/voiceCall";
+import {
+  createSpeechActivity,
+  type LocalTurnCueOptions,
+  type LocalVoiceRoutes,
+} from "@t3tools/shared/personal/voiceCall";
 import workletUrl from "~/speech/pcmWorklet.ts?worker&url";
 
 /**
@@ -14,6 +18,7 @@ import workletUrl from "~/speech/pcmWorklet.ts?worker&url";
 export interface LocalVoice {
   readonly stop: () => void;
   readonly setEndSilenceMs: (ms: number) => void;
+  readonly quietCues: () => void;
 }
 
 function audioElementPlayer(): VoicePlayer {
@@ -50,6 +55,7 @@ export async function startLocalVoice(input: {
   readonly onSpeaking: () => void;
   readonly onError: (message: string) => void;
   readonly endSilenceMs?: number | undefined;
+  readonly cues?: LocalTurnCueOptions | undefined;
 }): Promise<LocalVoice> {
   const context = new AudioContext();
   await context.audioWorklet.addModule(workletUrl);
@@ -63,6 +69,7 @@ export async function startLocalVoice(input: {
     onSpeaking: input.onSpeaking,
     onError: input.onError,
     endSilenceMs: input.endSilenceMs,
+    cues: input.cues,
   });
   node.port.onmessage = ({ data }: MessageEvent<Float32Array | number | string>) => {
     if (data instanceof Float32Array) loop.push(data);
@@ -72,6 +79,7 @@ export async function startLocalVoice(input: {
 
   return {
     setEndSilenceMs: loop.setEndSilenceMs,
+    quietCues: loop.quietCues,
     stop: () => {
       loop.stop();
       // oxlint-disable-next-line unicorn/require-post-message-target-origin -- AudioWorklet MessagePorts do not accept a target origin

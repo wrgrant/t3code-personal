@@ -9,8 +9,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "~/components/ui/select";
+import { Switch } from "~/components/ui/switch";
 import {
   DEFAULT_END_OF_TURN_MS,
+  DEFAULT_TURN_CUES,
   END_OF_TURN_CHOICES_MS,
   type VoiceCallEngine,
   VOICE_CALL_ENGINES,
@@ -25,6 +27,7 @@ export function VoiceCallSection() {
   const endOfTurnMs = useVoiceCallSettings(
     (settings) => settings.endOfTurnMs ?? DEFAULT_END_OF_TURN_MS,
   );
+  const turnCues = useVoiceCallSettings((settings) => settings.turnCues ?? DEFAULT_TURN_CUES);
   const labels: Record<VoiceCallEngine, string> = {
     codex: gt`Codex subscription`,
     local: gt`On this computer`,
@@ -84,6 +87,18 @@ export function VoiceCallSection() {
               ))}
             </SelectPopup>
           </Select>
+        }
+      />
+      <SettingsRow
+        id="personal-voice-call-turn-cues"
+        title={gt`Turn cues`}
+        description={gt`Experimental, local voice only. A short "Got it" when your turn is taken and no reply has started, and one "One moment" after ten quiet seconds while the agent works. Real replies cut them off. Shared with the phone.`}
+        control={
+          <Switch
+            checked={turnCues}
+            aria-label={gt`Turn cues`}
+            onCheckedChange={(enabled) => useVoiceCallSettings.setState({ turnCues: enabled })}
+          />
         }
       />
     </SettingsSection>

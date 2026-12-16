@@ -3,6 +3,7 @@
  * controller over the fork's routes (apps/server/src/personal/voice/). Each client supplies a
  * `CallPlatform`: route request, microphone, audio link. No credential reaches a client.
  */
+import type { TurnCueEvent, TurnCueKind } from "./turnCues.ts";
 
 /** Which voice layer a call uses, in the order both clients offer them. */
 export const VOICE_CALL_ENGINES = ["codex", "local", "openai"] as const;
@@ -23,6 +24,25 @@ export const PHONE_DEVICE_ROUTE = "/api/personal/phone/device";
 export const PHONE_RING_ROUTE = "/api/personal/phone/ring";
 
 export { createSpeechActivity } from "./utteranceDetector.ts";
+export {
+  CUE_ECHO_WINDOW_MS,
+  isTurnCueText,
+  RECEIVED_GRACE_MS,
+  TURN_CUE_KINDS,
+  TURN_CUES,
+  WAITING_AFTER_MS,
+  type TurnCueEvent,
+  type TurnCueKind,
+} from "./turnCues.ts";
+
+/** What the local loop needs to play turn cues (`turnCues.ts`). */
+export interface LocalTurnCueOptions {
+  /** The setting, and not muted; read whenever a cue would play. */
+  readonly enabled: () => boolean;
+  /** Whether the agent is still working on a reply. */
+  readonly replyPending: () => boolean;
+  readonly onEvent?: (event: TurnCueEvent) => void;
+}
 /** How often a client reads the server's view of a live call. */
 export const VOICE_CALL_REFRESH_MS = 1_500;
 /** Speech heard or said within this long counts as "now" for the call bar. */
@@ -215,11 +235,26 @@ export interface PeerLink {
 
 /** The local engine's routes, as the platform's audio loop calls them. */
 export interface LocalVoiceRoutes {
-  /** `continues`: a piece of a turn still going; the server holds it until the turn's end. */
-  readonly hear: (pcm: Float32Array, continues: boolean) => Promise<void>;
+  /**
+   * `continues`: a piece of a turn still going; the server holds it until the turn's end.
+   * `alsoSaid`: turn cues just played, so their echo isn't taken as William. Resolves whether
+   * the server accepted a turn.
+   */
+  readonly hear: (
+    pcm: Float32Array,
+    continues: boolean,
+    alsoSaid?: ReadonlyArray<string>,
+  ) => Promise<LocalHearResult | void>;
+  /** One turn cue's clip in the call's voice (MP3, base64); null when it can't be rendered. */
+  readonly cue?: (kind: TurnCueKind, index: number) => Promise<string | null>;
   readonly speech: (after: number) => Promise<ReadonlyArray<LocalSpeechItem>>;
   /** MP3, base64. */
   readonly audio: (id: number) => Promise<string | null>;
+}
+
+export interface LocalHearResult {
+  /** The server accepted a final turn and sent it on. */
+  readonly turn: boolean;
 }
 
 /** The local engine's running audio loop. */
@@ -227,6 +262,8 @@ export interface LocalVoiceHandle {
   readonly stop: () => void;
   /** Changes the pause that ends an utterance, from the next one. */
   readonly setEndSilenceMs?: (ms: number) => void;
+  /** Stops any turn cue now (mute). */
+  readonly quietCues?: () => void;
 }
 
 export interface LocalSpeechItem {
@@ -252,6 +289,8 @@ export interface CallPlatform<Microphone, EnvironmentId extends string = string>
       readonly onSpeaking: () => void;
       /** The pause that ends an utterance; omitted, the detector's default. */
       readonly endSilenceMs?: number | undefined;
+      /** Turn cues; omitted, none play. */
+      readonly cues?: LocalTurnCueOptions | undefined;
     },
   ) => Promise<LocalVoiceHandle>;
   /**
@@ -358,6 +397,8 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
   readonly engine: () => VoiceCallEngine;
   /** The pause, in ms, that ends William's turn; omitted, the server's default applies. */
   readonly endOfTurnMs?: () => number | undefined;
+  /** Whether the local engine plays turn cues (the shared `turnCues` setting); omitted, none. */
+  readonly turnCues?: () => boolean;
   /** The wall clock, for the call bar's times. */
   readonly now: () => number;
   readonly onLive?: (callId: string) => void;
@@ -370,6 +411,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     readonly environmentId: Ref["environmentId"];
     stop: () => void;
     setEndSilenceMs: (ms: number) => void;
+    quietCues?: (() => void) | undefined;
     /** Pause changes go to the server one after another, so the last one wins. */
     pauseSent: Promise<void>;
     /** Stops watching the mic for speech (Codex and OpenAI calls). */
@@ -563,14 +605,32 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     const voice = await platform.openLocal(
       current.microphone,
       {
-        hear: async (pcm, continues) => {
-          if (store.getState().muted) return;
-          await platform.request(environmentId, `${VOICE_LOCAL_ROUTE}/hear?${call}`, {
-            method: "POST",
-            body: JSON.stringify({ callId: answer.callId, pcm: pcmToBase64(pcm), continues }),
-            timeoutMs: 30_000,
-          });
+        hear: async (pcm, continues, alsoSaid) => {
+          if (store.getState().muted) return { turn: false };
+          const heard = (await platform.request(
+            environmentId,
+            `${VOICE_LOCAL_ROUTE}/hear?${call}`,
+            {
+              method: "POST",
+              body: JSON.stringify({
+                callId: answer.callId,
+                pcm: pcmToBase64(pcm),
+                continues,
+                ...(alsoSaid === undefined ? {} : { alsoSaid }),
+              }),
+              timeoutMs: 30_000,
+            },
+          )) as { turn?: boolean } | null;
+          return { turn: heard?.turn === true };
         },
+        cue: async (kind, index) =>
+          (
+            (await platform.request(
+              environmentId,
+              `${VOICE_LOCAL_ROUTE}/cue?${call}&kind=${kind}&index=${index}`,
+              { timeoutMs: 30_000 },
+            )) as { mp3?: string } | null
+          )?.mp3 ?? null,
         speech: async (after) =>
           (
             (await platform.request(
@@ -589,6 +649,13 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         onHeard: () => store.setState({ heardAt: input.now() }),
         onSpeaking: () => store.setState({ voiceAt: input.now() }),
         endSilenceMs: input.endOfTurnMs?.(),
+        cues:
+          input.turnCues === undefined
+            ? undefined
+            : {
+                enabled: () => input.turnCues?.() === true && !store.getState().muted,
+                replyPending: () => store.getState().working,
+              },
       },
     );
     if (connection !== current) {
@@ -597,6 +664,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     }
     current.stop = voice.stop;
     current.setEndSilenceMs = (ms) => voice.setEndSilenceMs?.(ms);
+    current.quietCues = voice.quietCues;
     live(answer.callId);
   };
 
@@ -658,8 +726,10 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
   };
 
   const setMuted = (muted: boolean) => {
-    if (connection !== null)
+    if (connection !== null) {
       connection.platform.setMicrophoneEnabled(connection.microphone, !muted);
+      if (muted) connection.quietCues?.();
+    }
     store.setState({ muted });
   };
 

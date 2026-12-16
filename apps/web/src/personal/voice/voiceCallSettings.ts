@@ -17,16 +17,27 @@ export { VOICE_CALL_ENGINES, type VoiceCallEngine };
 /** How long a silence ends William's turn: the choices Settings offers, and the default. */
 export const END_OF_TURN_CHOICES_MS = PAUSE_CHOICES_MS;
 export const DEFAULT_END_OF_TURN_MS = DEFAULT_PAUSE_MS;
+/** Turn cues on a local call ("Got it", "One moment"), an experiment that starts on. */
+export const DEFAULT_TURN_CUES = true;
 
 export interface VoiceCallSettings {
   readonly engine: VoiceCallEngine;
   /** Silence that ends his turn, for every engine; older saved settings lack it. */
   readonly endOfTurnMs?: number;
+  /** Short spoken cues on a local call; older saved settings lack it. */
+  readonly turnCues?: boolean;
 }
 
 export const useVoiceCallSettings = create<VoiceCallSettings>()(
-  persist((): VoiceCallSettings => ({ engine: "codex", endOfTurnMs: DEFAULT_END_OF_TURN_MS }), {
-    name: "t3-personal:voice-call-settings",
-    storage: createJSONStorage(() => localStorage),
-  }),
+  persist(
+    (): VoiceCallSettings => ({
+      engine: "codex",
+      endOfTurnMs: DEFAULT_END_OF_TURN_MS,
+      turnCues: DEFAULT_TURN_CUES,
+    }),
+    {
+      name: "t3-personal:voice-call-settings",
+      storage: createJSONStorage(() => localStorage),
+    },
+  ),
 );

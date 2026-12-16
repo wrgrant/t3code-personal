@@ -1,11 +1,12 @@
+import { createTurnCues, type TurnCues } from "./turnCues.ts";
 import { createUtteranceDetector } from "./utteranceDetector.ts";
-import type { LocalSpeechItem, LocalVoiceRoutes } from "./voiceCall.ts";
+import type { LocalSpeechItem, LocalTurnCueOptions, LocalVoiceRoutes } from "./voiceCall.ts";
 
 /**
  * The local engine's client loop, shared by the web app and the phone: finds William's utterances
- * in 100 ms chunks of 16 kHz microphone PCM, posts each for the server to transcribe (Parakeet),
- * and plays what the voice says (Kokoro MP3), stopping the moment he talks over it (barge-in).
- * Each client feeds `push` from its own capture and supplies a `VoicePlayer`.
+ * in 16 kHz mic PCM and posts each for Parakeet, plays what the voice says (Kokoro MP3) until he
+ * talks over it (barge-in), and with `cues` plays turn cues. Each client feeds `push` from its
+ * own capture and supplies a `VoicePlayer`.
  */
 
 export interface VoicePlayer {
@@ -20,6 +21,8 @@ export interface LocalVoiceLoop {
   readonly stop: () => void;
   /** Changes the silence that ends an utterance, from now on. */
   readonly setEndSilenceMs: (ms: number) => void;
+  /** Stops any turn cue now and forgets the turn (mute). */
+  readonly quietCues: () => void;
 }
 
 const POLL_MS = 400;
@@ -38,6 +41,10 @@ export function createLocalVoiceLoop(input: {
   /** Silence that ends an utterance; omitted, the detector's default. */
   readonly endSilenceMs?: number | undefined;
   readonly pollMs?: number;
+  /** Turn cues; omitted, none play. */
+  readonly cues?: LocalTurnCueOptions | undefined;
+  /** The clock turn cues read; defaults to `Date.now`. */
+  readonly now?: () => number;
   /** The client's timers; polling is a plain loop outside Effect. */
   readonly timers?: {
     readonly setTimeout: (run: () => void, ms: number) => unknown;
@@ -59,31 +66,81 @@ export function createLocalVoiceLoop(input: {
   let timer: unknown;
   let hearing: Promise<void> = Promise.resolve();
   let inFlight = 0;
+  // Real reply audio is in the player (not a cue).
+  let realPlaying = false;
+  let detectorRef: { setPlaying: (playing: boolean) => void } | null = null;
+  const cueOptions = input.cues;
+  const cues: TurnCues | null =
+    cueOptions === undefined
+      ? null
+      : createTurnCues({
+          player,
+          timers,
+          now: input.now ?? Date.now,
+          enabled: cueOptions.enabled,
+          replyPending: cueOptions.replyPending,
+          realAudioPlaying: () => realPlaying,
+          onCueAudio: (playing) => {
+            if (!realPlaying) detectorRef?.setPlaying(playing);
+          },
+          ...(cueOptions.onEvent === undefined ? {} : { onEvent: cueOptions.onEvent }),
+        });
+  let cueLoading = false;
+  /** Loads one missing cue clip at a time, only while nothing real is playing or being fetched. */
+  const loadCue = () => {
+    if (cues === null || cueLoading || stopped || routes.cue === undefined) return;
+    if (playingItem !== null || queue.length > 0 || inFlight > 0) return;
+    if (!cueOptions!.enabled()) return;
+    const next = cues.nextMissing();
+    if (next === null) return;
+    cueLoading = true;
+    void routes
+      .cue(next.kind, next.index)
+      .catch(() => null)
+      .then((mp3) => {
+        cueLoading = false;
+        // A clip that can't be rendered is marked so, and not asked for again this call.
+        cues.add({ ...next, mp3: mp3 ?? "" });
+      });
+  };
 
   const detector = createUtteranceDetector({
     endSilenceMs: input.endSilenceMs,
     onSpeechStart: () => {
+      cues?.userSpeechStarted();
       input.onHeard();
       // Barge-in: William talking stops the voice and drops what it had queued.
       skipThrough = Math.max(lastSeen, playingItem ?? 0);
       queue = [];
       playingItem = null;
+      realPlaying = false;
       detector.setPlaying(false);
       player.stop();
     },
+    onSpeechEnd: () => cues?.userSpeechEnded(),
     onUtterance: (pcm, continues) => {
       input.onHeard();
+      const alsoSaid = cues?.recentTexts() ?? [];
       // One at a time, in order: the server joins a long turn's pieces as they arrive.
       const send = () =>
-        routes.hear(pcm, continues).catch((error: unknown) => {
-          input.onError?.(error instanceof Error ? error.message : String(error));
-        });
+        routes.hear(pcm, continues, alsoSaid.length > 0 ? alsoSaid : undefined).then(
+          (result) => {
+            if (continues || stopped) return;
+            if (result?.turn === true) cues?.turnAccepted();
+            else cues?.turnRejected();
+          },
+          (error: unknown) => {
+            cues?.cancel("error");
+            input.onError?.(error instanceof Error ? error.message : String(error));
+          },
+        );
       inFlight++;
       hearing = (inFlight === 1 ? send() : hearing.then(send)).finally(() => {
         inFlight--;
       });
     },
   });
+  detectorRef = detector;
 
   const playNext = async (): Promise<void> => {
     if (stopped || playingItem !== null) return;
@@ -97,20 +154,27 @@ export function createLocalVoiceLoop(input: {
       playingItem = null;
       return playNext();
     }
+    // Real audio preempts a cue: the cue stops before the reply starts.
+    cues?.realAudioStarting();
+    realPlaying = true;
     detector.setPlaying(true);
     input.onSpeaking();
     const guard = timers.setTimeout(() => {
       if (playingItem !== item.id) return;
       playingItem = null;
+      realPlaying = false;
       detector.setPlaying(false);
       player.stop();
+      cues?.realAudioEnded();
       void playNext();
     }, PLAYBACK_GUARD_MS);
     await player.play(mp3).catch(() => undefined);
     timers.clearTimeout(guard as never);
     if (playingItem !== item.id) return;
     playingItem = null;
+    realPlaying = false;
     detector.setPlaying(false);
+    if (queue.length === 0) cues?.realAudioEnded();
     return playNext();
   };
 
@@ -123,6 +187,7 @@ export function createLocalVoiceLoop(input: {
     }
     if (playingItem !== null) input.onSpeaking();
     void playNext();
+    loadCue();
     if (!stopped) timer = timers.setTimeout(() => void poll(), input.pollMs ?? POLL_MS);
   };
   void poll();
@@ -132,7 +197,9 @@ export function createLocalVoiceLoop(input: {
       if (!stopped) detector.push(chunk);
     },
     setEndSilenceMs: detector.setEndSilenceMs,
+    quietCues: () => cues?.cancel("muted"),
     stop: () => {
+      cues?.cancel("hung-up");
       stopped = true;
       if (timer !== undefined) timers.clearTimeout(timer as never);
       playingItem = null;

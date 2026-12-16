@@ -9,7 +9,11 @@ import {
   requestEnvironmentRoute,
   requestFirstAnswering,
 } from "../environmentRequest";
-import { DEFAULT_END_OF_TURN_MS, useVoiceCallSettings } from "./voiceCallSettings";
+import {
+  DEFAULT_END_OF_TURN_MS,
+  DEFAULT_TURN_CUES,
+  useVoiceCallSettings,
+} from "./voiceCallSettings";
 
 let server: EnvironmentId | null = null;
 let applying = false;
@@ -17,9 +21,18 @@ let applying = false;
 function apply(body: unknown) {
   const settings = readVoiceSettings(body);
   const current = useVoiceCallSettings.getState();
-  if (current.engine === settings.engine && current.endOfTurnMs === settings.endOfTurnMs) return;
+  if (
+    current.engine === settings.engine &&
+    current.endOfTurnMs === settings.endOfTurnMs &&
+    current.turnCues === settings.turnCues
+  )
+    return;
   applying = true;
-  useVoiceCallSettings.setState({ engine: settings.engine, endOfTurnMs: settings.endOfTurnMs });
+  useVoiceCallSettings.setState({
+    engine: settings.engine,
+    endOfTurnMs: settings.endOfTurnMs,
+    turnCues: settings.turnCues,
+  });
   applying = false;
 }
 
@@ -49,12 +62,18 @@ export function VoiceSettingsSync() {
     document.addEventListener("visibilitychange", onVisible);
     const unsubscribe = useVoiceCallSettings.subscribe((next, previous) => {
       if (applying || server === null) return;
-      if (next.engine === previous.engine && next.endOfTurnMs === previous.endOfTurnMs) return;
+      if (
+        next.engine === previous.engine &&
+        next.endOfTurnMs === previous.endOfTurnMs &&
+        next.turnCues === previous.turnCues
+      )
+        return;
       void requestEnvironmentRoute(server, VOICE_SETTINGS_ROUTE, {
         method: "POST",
         body: JSON.stringify({
           engine: next.engine,
           endOfTurnMs: next.endOfTurnMs ?? DEFAULT_END_OF_TURN_MS,
+          turnCues: next.turnCues ?? DEFAULT_TURN_CUES,
         }),
       }).catch(() => undefined);
     });

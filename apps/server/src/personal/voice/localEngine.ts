@@ -1,3 +1,4 @@
+import { isTurnCueText, TURN_CUES, type TurnCueKind } from "@t3tools/shared/personal/voiceCall";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 
@@ -16,15 +17,32 @@ export interface LocalSpeechItem {
   readonly text: string;
 }
 
+/** What one heard utterance came to. */
+export interface LocalHeard {
+  /** The words heard; "" for echo or nothing. */
+  readonly text: string;
+  /** The words were the voice's own (or a turn cue's) echo. */
+  readonly echo: boolean;
+  /** A final turn went to the call (the client's "received" cue waits on this). */
+  readonly turn: boolean;
+}
+
 export interface LocalVoiceSession extends VoiceEngineSession {
   /**
-   * Transcribes one utterance and hands it to the call; null when it was the voice's own echo.
+   * Transcribes one utterance and hands it to the call.
    * `continues`: a 30 s piece of a turn still going, held and joined to the turn's end.
+   * `alsoSaid`: turn cues the client just played; only known cue phrases count as echo.
    */
   readonly hear: (
     pcm: Uint8Array,
     continues?: boolean,
-  ) => Effect.Effect<string | null, LocalVoiceError>;
+    alsoSaid?: ReadonlyArray<string>,
+  ) => Effect.Effect<LocalHeard, LocalVoiceError>;
+  /** One turn cue's clip in the call's voice, rendered once and cached; null for no such cue. */
+  readonly cue: (
+    kind: TurnCueKind,
+    index: number,
+  ) => Effect.Effect<Uint8Array | null, LocalVoiceError>;
   /** What the voice has said after `after`, oldest first. */
   readonly speech: (after: number) => ReadonlyArray<LocalSpeechItem>;
   /** One item's audio as MP3. */
@@ -66,6 +84,8 @@ export function isEcho(heard: string, recent: ReadonlyArray<string>): boolean {
 
 export function makeLocalEngine(deps: LocalEngineDeps) {
   const sessions = new Map<string, LocalVoiceSession>();
+  // Turn cue clips by phrase, rendered once per server run and shared by every call.
+  const cueClips = new Map<string, Uint8Array>();
   let started = 0;
   const engine: VoiceEngine = {
     name: LOCAL_VOICE_NAME,
@@ -114,11 +134,14 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
           onEvent = null;
           sessions.delete(id);
         },
-        hear: (pcm, continues = false) =>
+        hear: (pcm, continues = false, alsoSaid = []) =>
           deps.transcribe(pcm).pipe(
-            Effect.map((text) => {
+            Effect.map((text): LocalHeard => {
               const raw = text.trim();
-              const recent = items.slice(-ECHO_WINDOW_ITEMS).map((item) => item.text);
+              const recent = [
+                ...items.slice(-ECHO_WINDOW_ITEMS).map((item) => item.text),
+                ...alsoSaid.filter(isTurnCueText),
+              ];
               const echo = raw !== "" && isEcho(raw, recent);
               const heard = echo ? "" : raw;
               if (heard !== "")
@@ -128,7 +151,7 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
                 );
               if (continues) {
                 held = `${held} ${heard}`.trim();
-                return echo ? null : heard;
+                return { text: heard, echo, turn: false };
               }
               const turn = `${held} ${heard}`.trim();
               held = "";
@@ -137,9 +160,18 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
                   { type: "delegation", id: `utt-${++utterances}`, offsetMs: 0, text: turn },
                   undefined,
                 );
-              return echo ? null : heard;
+              return { text: heard, echo, turn: turn !== "" };
             }),
           ),
+        cue: (kind, index) => {
+          const text = TURN_CUES[kind]?.[index];
+          if (text === undefined) return Effect.succeed(null);
+          const cached = cueClips.get(text);
+          if (cached !== undefined) return Effect.succeed(cached);
+          return deps
+            .synthesize(text)
+            .pipe(Effect.tap((mp3) => Effect.sync(() => cueClips.set(text, mp3))));
+        },
         speech: (after) => items.filter((item) => item.id > after),
         audio: (itemId) => {
           const item = items.find((entry) => entry.id === itemId);

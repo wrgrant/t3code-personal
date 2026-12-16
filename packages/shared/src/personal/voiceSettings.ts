@@ -15,13 +15,19 @@ export const VOICE_SETTINGS_ROUTE = "/api/personal/voice/settings";
 export interface VoiceSettings {
   readonly engine: VoiceCallEngine;
   readonly endOfTurnMs: number;
-  /** When either changed, so a client knows the server's copy is newer than its own. */
+  /**
+   * Short spoken turn cues on a local call ("Got it" once a turn is accepted, "One moment" after a
+   * long wait). An experiment: on by default, one switch turns it off on the desktop and phone.
+   */
+  readonly turnCues: boolean;
+  /** When any changed, so a client knows the server's copy is newer than its own. */
   readonly updatedAt: string;
 }
 
 export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   engine: "codex",
   endOfTurnMs: DEFAULT_PAUSE_MS,
+  turnCues: true,
   updatedAt: "",
 };
 
@@ -31,6 +37,7 @@ export function readVoiceSettings(raw: unknown, base: VoiceSettings = DEFAULT_VO
   return {
     engine: VOICE_CALL_ENGINES.find((engine) => engine === value.engine) ?? base.engine,
     endOfTurnMs: value.endOfTurnMs === undefined ? base.endOfTurnMs : clampPause(value.endOfTurnMs),
+    turnCues: typeof value.turnCues === "boolean" ? value.turnCues : base.turnCues,
     updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : base.updatedAt,
   } satisfies VoiceSettings;
 }

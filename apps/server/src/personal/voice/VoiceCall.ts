@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { TURN_CUE_KINDS } from "@t3tools/shared/personal/voiceCall";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -48,6 +49,8 @@ const MIC_ROUTE = "/api/personal/voice/mic";
 const LOCAL_HEAR_ROUTE = "/api/personal/voice/local/hear";
 const LOCAL_SPEECH_ROUTE = "/api/personal/voice/local/speech";
 const LOCAL_AUDIO_ROUTE = "/api/personal/voice/local/audio";
+/** A turn cue's clip in the call's voice (`turnCues.ts`): no transcript, no message. */
+const LOCAL_CUE_ROUTE = "/api/personal/voice/local/cue";
 /** The local voice: Kokoro when installed, else the first installed local read-aloud model. */
 const LOCAL_VOICE_MODEL = "kokoro-82m";
 const LOCAL_VOICE = "af_heart";
@@ -81,6 +84,8 @@ const HearBody = Schema.Struct({
   pcm: Schema.String,
   /** A piece of a turn still going (older clients leave it out: each piece is a turn). */
   continues: Schema.optional(Schema.Boolean),
+  /** Turn cues the client just played, so their echo isn't taken as William. */
+  alsoSaid: Schema.optional(Schema.Array(Schema.String)),
 });
 
 const make = Effect.gen(function* () {
@@ -279,14 +284,12 @@ const localRoutes = (localSession: (callId: string) => LocalVoiceSession | undef
             .hear(
               Uint8Array.from(Buffer.from(body.value.pcm, "base64")),
               body.value.continues ?? false,
+              body.value.alsoSaid ?? [],
             )
             .pipe(Effect.result);
           if (heard._tag === "Failure")
             return HttpServerResponse.jsonUnsafe({ error: heard.failure.message }, { status: 502 });
-          return HttpServerResponse.jsonUnsafe({
-            text: heard.success ?? "",
-            echo: heard.success === null,
-          });
+          return HttpServerResponse.jsonUnsafe(heard.success);
         }),
     ),
     localRoute(
@@ -300,6 +303,29 @@ const localRoutes = (localSession: (callId: string) => LocalVoiceSession | undef
             items: session.speech(Number(searchParam(request.url, "after")) || 0),
           }),
         ),
+    ),
+    localRoute(
+      localSession,
+      "GET",
+      LOCAL_CUE_ROUTE,
+      AuthOrchestrationReadScope,
+      (session, request) => {
+        const kind = TURN_CUE_KINDS.find((entry) => entry === searchParam(request.url, "kind"));
+        if (kind === undefined)
+          return Effect.succeed(HttpServerResponse.text("Not Found", { status: 404 }));
+        return session.cue(kind, Number(searchParam(request.url, "index"))).pipe(
+          Effect.map((mp3) =>
+            mp3 === null
+              ? HttpServerResponse.text("Not Found", { status: 404 })
+              : HttpServerResponse.jsonUnsafe({ mp3: Buffer.from(mp3).toString("base64") }),
+          ),
+          Effect.catch((error) =>
+            Effect.succeed(
+              HttpServerResponse.jsonUnsafe({ error: error.message }, { status: 502 }),
+            ),
+          ),
+        );
+      },
     ),
     localRoute(
       localSession,

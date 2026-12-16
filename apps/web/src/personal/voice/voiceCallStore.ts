@@ -11,7 +11,7 @@ import { create } from "zustand";
 import { requestEnvironmentRoute } from "../environmentRequest";
 import { requestMicrophone } from "~/speech/requestMicrophone";
 import { startLocalVoice, watchSpeech } from "./localVoice";
-import { useVoiceCallSettings } from "./voiceCallSettings";
+import { DEFAULT_TURN_CUES, useVoiceCallSettings } from "./voiceCallSettings";
 
 /**
  * The renderer's platform for the shared voice call (`packages/shared/src/personal/voiceCall/`):
@@ -137,6 +137,7 @@ const controller = createVoiceCallController({
   platform: browserPlatform,
   engine: () => useVoiceCallSettings.getState().engine,
   endOfTurnMs: () => useVoiceCallSettings.getState().endOfTurnMs,
+  turnCues: () => useVoiceCallSettings.getState().turnCues ?? DEFAULT_TURN_CUES,
 });
 
 export const {

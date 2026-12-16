@@ -117,6 +117,8 @@ export function createUtteranceDetector(handlers: {
   readonly onUtterance: (pcm: Float32Array, continues: boolean) => void;
   /** This much silence ends an utterance; a mid-thought pause shorter than it doesn't. */
   readonly endSilenceMs?: number | undefined;
+  /** Speech ended, whether or not it was long enough to send. */
+  readonly onSpeechEnd?: () => void;
 }): UtteranceDetector {
   const chunksFor = (ms: number) => Math.max(1, Math.round(ms / CHUNK_MS));
   let endChunks = chunksFor(handlers.endSilenceMs ?? DEFAULT_END_SILENCE_MS);
@@ -154,8 +156,8 @@ export function createUtteranceDetector(handlers: {
     continued = false;
     pieces = 0;
     lastBreath = -1;
-    if (spoken < MIN_SPEECH_CHUNKS && !ends) return;
-    send(chunks, false);
+    if (spoken >= MIN_SPEECH_CHUNKS || ends) send(chunks, false);
+    handlers.onSpeechEnd?.();
   };
 
   // A turn past 30 s: send what's heard so far and keep listening for its end.

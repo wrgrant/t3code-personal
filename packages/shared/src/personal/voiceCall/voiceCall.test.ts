@@ -58,6 +58,9 @@ interface Fake {
   readonly local: { routes: Parameters<CallPlatform<string>["openLocal"]>[1] | null };
   /** The local detector's pause: where it started and each change. */
   readonly silences: Array<number | undefined>;
+  /** The turn-cue options the local loop was given, and how often cues were quieted. */
+  cues: Parameters<CallPlatform<string>["openLocal"]>[2]["cues"] | null;
+  quieted: number;
 }
 
 function fakePlatform(options: { deny?: boolean; refuse?: string } = {}) {
@@ -76,6 +79,8 @@ function fakePlatform(options: { deny?: boolean; refuse?: string } = {}) {
     enabled: [],
     local: { routes: null },
     silences: [],
+    cues: null,
+    quieted: 0,
   };
   const platform: CallPlatform<string> = {
     request: async (_env, route, init) => {
@@ -94,6 +99,8 @@ function fakePlatform(options: { deny?: boolean; refuse?: string } = {}) {
           transcript: [{ at: 1, speaker: "you", text: "hi" }],
         };
       if (route.includes("/local/speech")) return { items: [] };
+      if (route.includes("/local/hear")) return { text: "run it", echo: false, turn: true };
+      if (route.includes("/local/cue")) return { mp3: "cue-mp3" };
       if (route === "/api/personal/voice/reconnect") {
         if (fake.refuseReconnect) throw { body: { error: "Codex voice sent no answer" } };
         return { sdp: "answer-2" };
@@ -127,7 +134,12 @@ function fakePlatform(options: { deny?: boolean; refuse?: string } = {}) {
     openLocal: async (_mic, routes, handlers) => {
       fake.local.routes = routes;
       fake.silences.push(handlers.endSilenceMs);
-      return { stop: () => undefined, setEndSilenceMs: (ms) => void fake.silences.push(ms) };
+      fake.cues = handlers.cues ?? null;
+      return {
+        stop: () => undefined,
+        setEndSilenceMs: (ms) => void fake.silences.push(ms),
+        quietCues: () => void fake.quieted++,
+      };
     },
   };
   return { fake, platform };
@@ -135,7 +147,7 @@ function fakePlatform(options: { deny?: boolean; refuse?: string } = {}) {
 
 function setup(
   engine: "codex" | "local" = "codex",
-  options: { deny?: boolean; refuse?: string; pause?: () => number } = {},
+  options: { deny?: boolean; refuse?: string; pause?: () => number; cues?: () => boolean } = {},
 ) {
   const store = memoryStore();
   const { fake, platform } = fakePlatform(options);
@@ -145,6 +157,7 @@ function setup(
     platform: () => platform,
     engine: () => engine,
     ...(options.pause === undefined ? {} : { endOfTurnMs: options.pause }),
+    ...(options.cues === undefined ? {} : { turnCues: options.cues }),
     now: () => 50_000,
     onLive: (callId) => lifecycle.push(`live:${callId}`),
     onEnd: (reason) => lifecycle.push(`end:${reason}`),
@@ -417,6 +430,43 @@ describe("the call controller", () => {
     controller.setMuted(false);
     await fake.local.routes?.hear(new Float32Array(4), false);
     expect(fake.calls.at(-1)?.route).toBe("/api/personal/voice/local/hear?callId=call-1");
+  });
+});
+
+describe("turn cues on a local call", () => {
+  it("follow the setting and mute, report accepted turns and fetch clips by kind", async () => {
+    let setting = true;
+    const { fake, controller, store } = setup("local", { cues: () => setting });
+    await controller.startCall(thread);
+    expect(fake.cues?.enabled()).toBe(true);
+    // "Waiting" only while the agent works.
+    expect(fake.cues?.replyPending()).toBe(false);
+    store.setState({ working: true });
+    expect(fake.cues?.replyPending()).toBe(true);
+    // The server's answer says whether a turn went on; cue echoes ride along.
+    expect(await fake.local.routes?.hear(new Float32Array(4), false, ["Got it."])).toEqual({
+      turn: true,
+    });
+    expect(fake.calls.at(-1)?.body).toMatchObject({ alsoSaid: ["Got it."] });
+    expect(await fake.local.routes?.cue?.("waiting", 2)).toBe("cue-mp3");
+    expect(fake.calls.at(-1)?.route).toBe(
+      "/api/personal/voice/local/cue?callId=call-1&kind=waiting&index=2",
+    );
+    // Mute stops a cue at once, and none plays while muted.
+    controller.setMuted(true);
+    expect(fake.quieted).toBe(1);
+    expect(fake.cues?.enabled()).toBe(false);
+    expect(await fake.local.routes?.hear(new Float32Array(4), false)).toEqual({ turn: false });
+    controller.setMuted(false);
+    // One switch turns them off, mid-call too.
+    setting = false;
+    expect(fake.cues?.enabled()).toBe(false);
+  });
+
+  it("are not offered to the loop when the client has no setting", async () => {
+    const { fake, controller } = setup("local");
+    await controller.startCall(thread);
+    expect(fake.cues).toBeNull();
   });
 });
 

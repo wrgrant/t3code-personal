@@ -1212,6 +1212,17 @@ option's number or label answers a question. Anything unclear is asked again, ne
   talking. Only replies from his own runs (started by the call's `personal-voice:` messages, or
   spoken into by him) are read out during his exchange; other agents' and workers' updates are
   held and offered once his run finishes ("Two updates came in. Want them?"; yes reads, no drops).
+- **Turn cues** (local engine only, `packages/shared/src/personal/voiceCall/turnCues.ts`; Settings ›
+  Personal › Voice calls › Turn cues, `turnCues` in the shared voice settings, on by default, one
+  switch for the desktop and phone): short clips in the call's own voice. "Received" ("Got it",
+  "Mm-hm") plays 0.6 s after the server accepts a final turn (`hear` answers `turn: true`) if no
+  real reply audio has started; "waiting" ("One moment", "Still here") plays once after 10 s of
+  silence while the agent works, then stays quiet. Phrases never claim progress or agreement. The
+  server renders each phrase once with the call's voice and caches it (`/local/cue`); the client
+  loads the clips one at a time while nothing real plays, shuffles them and never repeats one back
+  to back. A cue makes no message, transcript line, wake or "Speaking" state; real audio, William's
+  speech, mute, an error, a newer turn or hang-up stops it at once, and the next utterance sends
+  the cue's words (`alsoSaid`) so the server drops their echo.
 - **Cost guard:** one call at a time; three minutes with no speech either way and no agent at work
   hangs up, after a spoken warning 30 seconds before. Only the billed engine (OpenAI key) has a
   30-minute ceiling, also warned. The call bar shows the running minutes. Each ended call's
