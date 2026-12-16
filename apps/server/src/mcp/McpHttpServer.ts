@@ -131,6 +131,7 @@ import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolki
 import * as WorkItemsHandlers from "../personal/workItems/handlers.ts";
 import { WorkItemsToolkit } from "../personal/workItems/tools.ts";
 import * as VaultSearchTool from "../personal/memoryRecall/vaultSearchTool.ts";
+import * as PhoneCallsTool from "../personal/phoneCalls/tool.ts";
 import { MCP_HTTP_PATH } from "../httpCors.ts";
 import { requestUrl } from "../requestUrl.ts";
 import { routineSpan } from "@t3tools/shared/observability";
@@ -2010,5 +2011,6 @@ export const layer = layerMcpTransport(
     // Fork-only, outside layerTools so upstream's agent-context budget still measures upstream.
     toolkitRegistration(WorkItemsToolkit, WorkItemsHandlers.layer),
     toolkitRegistration(VaultSearchTool.VaultSearchToolkit, VaultSearchTool.handlers),
+    toolkitRegistration(PhoneCallsTool.PhoneCallsToolkit, PhoneCallsTool.handlers),
   ).pipe(Layer.provide([ToolFailures.layer, HtmlRender.layer])),
 );

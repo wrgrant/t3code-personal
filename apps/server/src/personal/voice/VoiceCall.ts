@@ -29,6 +29,8 @@ import { initialRelayState, type RelayState } from "./relay.ts";
 import { type LocalVoiceSession, makeLocalEngine } from "./localEngine.ts";
 import * as LocalSpeechSynthesis from "../../speech/LocalSpeechSynthesis.ts";
 import * as SpeechService from "../../speech/SpeechService.ts";
+import type { PhoneCalls } from "../phoneCalls/PhoneCalls.ts";
+import * as PhoneCallsHttp from "../phoneCalls/http.ts";
 
 /**
  * Voice call mode's server: the broker with real dependencies and its routes. The OpenAI key is
@@ -59,6 +61,8 @@ const StartBody = Schema.Struct({
   continuesFrom: Schema.optional(Schema.Literals(VOICE_ENGINES)),
   /** That call's id: the words it held open this call's first turn. */
   continuesCallId: Schema.optional(Schema.String),
+  /** The agent's ring this call answers: the call opens with its reason and decision. */
+  ringId: Schema.optional(Schema.String),
 });
 const ReconnectBody = Schema.Struct({ callId: Schema.String, sdp: Schema.String });
 const MicBody = Schema.Struct({ callId: Schema.String, speaking: Schema.Boolean });
@@ -317,7 +321,7 @@ const localRoutes = (localSession: (callId: string) => LocalVoiceSession | undef
     ),
   );
 
-const routes = (broker: VoiceBroker) =>
+const routes = (broker: VoiceBroker, phoneCalls: PhoneCalls) =>
   Layer.mergeAll(
     HttpRouter.add(
       "POST",
@@ -338,6 +342,9 @@ const routes = (broker: VoiceBroker) =>
             clampEndOfTurn(body.value.endOfTurnMs),
             body.value.continuesFrom,
             body.value.continuesCallId,
+            body.value.ringId === undefined
+              ? undefined
+              : (phoneCalls.takeOpening(body.value.ringId) ?? undefined),
           )
           .pipe(Effect.result);
         if (started._tag === "Failure") return failure(started.failure);
@@ -436,6 +443,11 @@ export const layer = Layer.unwrap(
   Effect.gen(function* () {
     const { broker, localSession } = yield* make;
     yield* Effect.addFinalizer(() => broker.hangupAll);
-    return Layer.merge(routes(broker), localRoutes(localSession));
+    const phoneCalls = yield* PhoneCallsHttp.make;
+    return Layer.mergeAll(
+      routes(broker, phoneCalls),
+      localRoutes(localSession),
+      PhoneCallsHttp.routes(phoneCalls),
+    );
   }),
 ).pipe(Layer.provide(ProjectionStore.layer));

@@ -250,6 +250,8 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     continuesFrom?: VoiceEngineName,
     /** The cut-off call's id: the words it held open this call's first turn. */
     continuesCallId?: string,
+    /** What the call says first: an agent's ring William answered (README: phoneIncomingCalls). */
+    opening?: string,
   ) {
     // One call at a time keeps the cost and the audio obvious.
     for (const call of calls.values())
@@ -414,6 +416,8 @@ export function makeVoiceBroker(deps: BrokerDeps) {
       yield* Queue.offer(inputs, { type: "hangup", reason: "attach-failed" });
       return yield* Effect.fail<VoiceCallError>({ reason: "engine", message: "attach failed" });
     }
+    // An answered ring says who is calling, why, and what needs deciding, before anything else.
+    if (opening !== undefined && opening !== "") session.say(opening, null);
     // A call that picks up after a cut-off says so before anything else.
     if (continuesFrom !== undefined && continuesFrom !== engine.name)
       session.say(continuedLine(continuesFrom), null);

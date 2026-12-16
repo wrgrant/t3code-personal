@@ -15,24 +15,46 @@ import CallKit
  - `endedBySystem`: the car, the lock screen, a headset button, or another call ended it.
  - `muted`: mute from the system call UI.
 
- Incoming calls (W73, David calling William) reuse this as is: add `reportIncoming` that calls
- `provider.reportNewIncomingCall`, and a `CXAnswerCallAction` handler that calls `configureAudio`
- and fulfils. Everything after answering is the same as an outgoing call. CallKit needs the
- `voip` background mode in Info.plist for either direction (phoneConfig.ts adds it); without it
- every transaction fails as unentitled.
+ Incoming calls (an agent ringing William, README: phoneIncomingCalls): `PersonalVoip` reports
+ each VoIP push here with `reportIncoming`. Answering configures the call's audio, keeps the ring
+ in `answeredRing` until the app's voice call adopts it (`PersonalCall.begin` with its ring id),
+ and tells `incoming.answered`; declining or 40 s without an answer tells `incoming.ended`. From
+ then on an answered call is the same as an outgoing one. CallKit needs the `voip` background
+ mode in Info.plist for either direction (phoneConfig.ts adds it); without it every transaction
+ fails as unentitled.
  */
 final class PersonalCallKit: NSObject, CXProviderDelegate {
   struct Handlers {
-    var configureAudio: () -> Void = {}
+    var configureAudio: () -> Void = { PersonalCallKit.configureCallAudio() }
     var didActivate: (AVAudioSession) -> Void = { _ in }
     var didDeactivate: (AVAudioSession) -> Void = { _ in }
     var endedBySystem: (UUID) -> Void = { _ in }
     var muted: (UUID, Bool) -> Void = { _, _ in }
   }
 
+  /// What became of incoming rings: answered (the app starts the voice call), or "declined" / "missed".
+  struct IncomingHandlers {
+    var answered: (IncomingRing) -> Void = { _ in }
+    var ended: (IncomingRing, String) -> Void = { _, _ in }
+    /// False until the app's module listens; ends before then wait in `unreportedEnds`.
+    var isListening = false
+  }
+
+  /// How long an incoming ring rings before it counts as missed (the server waits a little longer).
+  static let ringSeconds: TimeInterval = 40
+
   static let shared = PersonalCallKit()
 
   var handlers = Handlers()
+  var incoming = IncomingHandlers()
+  /// An answered ring the app's voice call hasn't adopted yet (the app may still be launching).
+  private(set) var answeredRing: IncomingRing?
+  /// Ring ends the app wasn't running to hear; it reports them to the server when it starts.
+  private(set) var unreportedEnds: [(IncomingRing, String)] = []
+  /// Whether CallKit's audio session is active now, for a call adopted after activation.
+  private(set) var audioActive = false
+  private var ringing: [UUID: IncomingRing] = [:]
+  private var incomingCalls = Set<UUID>()
   private let provider: CXProvider
   private let controller = CXCallController()
   /// Calls this app asked CallKit to end; any other end came from the system.
@@ -78,9 +100,78 @@ final class PersonalCallKit: NSObject, CXProviderDelegate {
     }
   }
 
-  /// The call's media connected: the system UI starts its timer.
+  /// The call's media connected: the system UI starts its timer (an answered call's already runs).
   func reportConnected(_ id: UUID) {
+    guard !incomingCalls.contains(id) else { return }
     provider.reportOutgoingCall(with: id, connectedAt: Date())
+  }
+
+  // MARK: Incoming calls
+
+  /// Shows `ring` as an incoming call. iOS requires one per VoIP push, so this always reports,
+  /// then calls `done` (PushKit's completion).
+  func reportIncoming(_ ring: IncomingRing, done: @escaping () -> Void) {
+    let update = CXCallUpdate()
+    update.remoteHandle = CXHandle(type: .generic, value: ring.caller)
+    update.localizedCallerName = ring.caller
+    update.hasVideo = false
+    update.supportsHolding = false
+    update.supportsDTMF = false
+    update.supportsGrouping = false
+    update.supportsUngrouping = false
+    provider.reportNewIncomingCall(with: ring.id, update: update) { [weak self] error in
+      DispatchQueue.main.async {
+        defer { done() }
+        guard let self else { return }
+        if let error {
+          // Do Not Disturb, a blocked caller, or another call: the system didn't ring.
+          NSLog("[T3PersonalCall] incoming call not shown: %@", PersonalCallKit.describe(error))
+          if ring.valid { self.ringEnded(ring, "missed") }
+          return
+        }
+        guard ring.valid else {
+          // A push we can't answer still had to show a call; end it at once.
+          self.provider.reportCall(with: ring.id, endedAt: Date(), reason: .failed)
+          return
+        }
+        self.ringing[ring.id] = ring
+        self.activeCalls.insert(ring.id)
+        self.incomingCalls.insert(ring.id)
+        DispatchQueue.main.asyncAfter(deadline: .now() + PersonalCallKit.ringSeconds) {
+          [weak self] in
+          guard let self, self.ringing.removeValue(forKey: ring.id) != nil else { return }
+          self.activeCalls.remove(ring.id)
+          self.incomingCalls.remove(ring.id)
+          self.provider.reportCall(with: ring.id, endedAt: Date(), reason: .unanswered)
+          self.ringEnded(ring, "missed")
+        }
+      }
+    }
+  }
+
+  /// The answered ring whose id is `ringId`, handed to the voice call that answers it, once.
+  func takeAnswered(ringId: String) -> IncomingRing? {
+    guard let ring = answeredRing, ring.ringId == ringId else { return nil }
+    answeredRing = nil
+    return ring
+  }
+
+  /// Hangs up an answered ring whose voice call never started (no connection to its server).
+  func endAnswered(ringId: String) {
+    guard let ring = takeAnswered(ringId: ringId) else { return }
+    end(ring.id) {}
+  }
+
+  /// The answered ring still waiting for its voice call (the app launched to answer it).
+  var pendingAnswered: IncomingRing? { answeredRing }
+
+  func takeUnreportedEnds() -> [(IncomingRing, String)] {
+    defer { unreportedEnds = [] }
+    return unreportedEnds
+  }
+
+  private func ringEnded(_ ring: IncomingRing, _ reason: String) {
+    if incoming.isListening { incoming.ended(ring, reason) } else { unreportedEnds.append((ring, reason)) }
   }
 
   /// Ends a call from the app; `failed` runs if CallKit refuses (the call is already gone).
@@ -129,6 +220,10 @@ final class PersonalCallKit: NSObject, CXProviderDelegate {
     let ended = activeCalls.subtracting(endingFromApp)
     activeCalls.removeAll()
     endingFromApp.removeAll()
+    for ring in ringing.values { ringEnded(ring, "missed") }
+    ringing.removeAll()
+    incomingCalls.removeAll()
+    answeredRing = nil
     for id in ended { handlers.endedBySystem(id) }
   }
 
@@ -138,7 +233,28 @@ final class PersonalCallKit: NSObject, CXProviderDelegate {
     action.fulfill()
   }
 
+  func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
+    guard let ring = ringing.removeValue(forKey: action.callUUID) else {
+      action.fail()
+      return
+    }
+    handlers.configureAudio()
+    answeredRing = ring
+    action.fulfill()
+    incoming.answered(ring)
+  }
+
   func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
+    if let ring = ringing.removeValue(forKey: action.callUUID) {
+      // Declined from the incoming call screen.
+      activeCalls.remove(action.callUUID)
+      incomingCalls.remove(action.callUUID)
+      action.fulfill()
+      ringEnded(ring, "declined")
+      return
+    }
+    if answeredRing?.id == action.callUUID { answeredRing = nil }
+    incomingCalls.remove(action.callUUID)
     let fromApp = endingFromApp.remove(action.callUUID) != nil
     activeCalls.remove(action.callUUID)
     action.fulfill()
@@ -157,10 +273,51 @@ final class PersonalCallKit: NSObject, CXProviderDelegate {
   }
 
   func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
+    audioActive = true
     handlers.didActivate(audioSession)
   }
 
   func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
+    audioActive = false
     handlers.didDeactivate(audioSession)
+  }
+
+  /// The audio session a call runs in, set while CallKit starts or answers it; CallKit activates it.
+  static func configureCallAudio() {
+    try? AVAudioSession.sharedInstance().setCategory(
+      .playAndRecord, mode: .voiceChat, options: [.allowBluetooth, .defaultToSpeaker])
+  }
+}
+
+/// An agent's ring, from its VoIP push (apps/server/src/personal/phoneCalls/PhoneCalls.ts).
+struct IncomingRing {
+  let id: UUID
+  let ringId: String
+  let threadId: String
+  let environmentId: String
+  let caller: String
+  let reason: String
+  let decision: String
+
+  /// A push without a ring id and thread can't be answered; it still has to show (and end) a call.
+  var valid: Bool { !ringId.isEmpty && !threadId.isEmpty && !environmentId.isEmpty }
+
+  init(payload: [AnyHashable: Any]) {
+    func text(_ key: String) -> String { (payload[key] as? String) ?? "" }
+    id = UUID()
+    ringId = text("ringId")
+    threadId = text("threadId")
+    environmentId = text("environmentId")
+    let caller = text("caller")
+    self.caller = caller.isEmpty ? "T3 Personal" : caller
+    reason = text("reason")
+    decision = text("decision")
+  }
+
+  var body: [String: Any] {
+    [
+      "ringId": ringId, "threadId": threadId, "environmentId": environmentId, "caller": caller,
+      "reason": reason, "decision": decision,
+    ]
   }
 }

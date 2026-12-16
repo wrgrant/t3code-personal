@@ -343,8 +343,8 @@ voice and the idle timeout are the desktop's; the server is unchanged.
   the module runs the session itself, the call goes on without the system UI, and the transcript
   sheet says why. `PersonalCallKit.swift` owns the provider and knows calls, not audio: the
   outgoing call passes it handlers for configuring and activating audio, system ends and mute.
-  The incoming call (David calling William) reuses it by adding `reportIncoming` and an answer
-  action.
+  Incoming calls (agents ringing William) add `reportIncoming` and an answer action to it; see
+  `phoneIncomingCalls`.
   CallKit needs no CarPlay entitlement and routes the call's audio to the car; whether the car's
   screen shows the call is unconfirmed until a drive test (a developer reports an outgoing CallKit
   call on iOS 27.2 beta did not). A CarPlay app of its own needs an Apple CarPlay entitlement
@@ -445,6 +445,46 @@ files, terminal and git pill, which William never uses on the phone.
 - **Tests:** `apps/mobile/src/personal/threadBar/runningChildren.test.ts`.
 
 Files: `apps/mobile/src/personal/threadBar/`, `apps/mobile/src/features/threads/ThreadHeader.tsx`
+
+### `phoneIncomingCalls`
+
+Agents ring William's iPhone like a phone call. The `t3_call_william` MCP tool takes a reason and
+the decision needed (and optionally the thread the call opens in, default the caller's). The
+phone rings on the lock screen as an incoming call from the agent; answering opens a voice call in
+that thread whose first words are "<caller> here. I'm calling because <reason>. What I need from
+you: <decision>." A decline, or 40 s with no answer, wakes the agent that rang with a system note
+to leave the decision as a `t3_request_decision` card instead. When an agent may ring is the
+agent's own rule (David's interruption ladder), not this tool's.
+
+- **Push:** upstream's relay pushes only to T3's own bundle id, so the fork server sends VoIP
+  pushes to Apple itself (`apps/server/src/personal/phoneCalls/apns.ts`: HTTP/2, an ES256 token
+  from an APNs auth key of the app's team, topic `<bundle id>.voip`, expiration 0 so a late push
+  never rings). The key's location is in `<state dir>/personal/phone-calls/apns.json`
+  (`{"teamId","keyId","keyPath"}`); the key itself never leaves its file, and `apns.json` is read
+  per ring, so adding a key needs no restart. Without it the tool says what is missing.
+- **Phone:** `PersonalVoip.swift` starts PushKit at launch (an Expo app-delegate subscriber), so
+  a push that wakes a killed app is reported to CallKit before any JS runs, as iOS requires for
+  every VoIP push. `PersonalCallKit` shows the ring, answers it (configuring the call's audio),
+  and ends it as declined or, after 40 s, missed. JS (`apps/mobile/src/personal/incomingCall/`)
+  registers the VoIP token with every connected server (`/api/personal/phone/device`, with the
+  environment id the phone knows that server by, which the push carries back), opens the ring's
+  thread and starts the voice call with the ring's id, which adopts the answered CallKit call
+  instead of starting an outgoing one, and reports declines and misses
+  (`/api/personal/phone/ring`).
+- **Server:** `PhoneCalls` keeps the registered phones (`phone-calls/devices.json`, owner-only)
+  and the rings. A voice call started with `ringId` takes the ring's opening line once
+  (`VoiceCall.ts` passes it to the broker, which says it before anything else); a ring still
+  unanswered after 60 s counts as missed, so a phone that never reports still wakes the agent.
+- **Providers:** the tool is in the fork's own toolkit, so every provider that gets fork tools
+  has it; Qwen's slim set doesn't, and its agents can't ring.
+- **Hooks:** `McpHttpServer.ts` registers the toolkit beside the other fork toolkits (two lines);
+  `App.tsx` installs the phone side with the app's other services (two lines). The routes mount
+  inside the voice call's layer, so `server.ts` is unchanged.
+- **Tests:** `apps/server/src/personal/phoneCalls/phoneCalls.test.ts` (the token store, the ring's
+  states and opening line, the APNs token and request, the ring path end to end with a fake APNs)
+  and `apps/mobile/src/personal/incomingCall/ring.test.ts`.
+
+Files: `apps/server/src/personal/phoneCalls/`, `apps/mobile/src/personal/incomingCall/`, `apps/mobile/modules/t3-personal-call/`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/mobile/src/App.tsx`
 
 ### `agentSoul`
 

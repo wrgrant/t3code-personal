@@ -119,6 +119,7 @@ const MICROPHONE_DENIED = Symbol("microphone-denied");
 function phonePlatform(
   engine: VoiceCallEngine,
   title: string,
+  ringId: string | null,
 ): CallPlatform<PhoneMicrophone, ScopedThreadRef["environmentId"]> {
   return {
     request: requestEnvironmentRoute,
@@ -126,7 +127,7 @@ function phonePlatform(
       const permission = await AudioModule.requestRecordingPermissionsAsync();
       if (!permission.granted) throw MICROPHONE_DENIED;
       // The system call first: its audio session is the one the call's audio runs in.
-      const begun = await nativeCall?.begin(title, engine === "local" ? "local" : "webrtc");
+      const begun = await nativeCall?.begin(title, engine === "local" ? "local" : "webrtc", ringId);
       store.setState({
         callKit: begun?.callKit === true,
         callKitError: begun?.callKitError ?? null,
@@ -195,12 +196,14 @@ function phonePlatform(
 }
 
 let callTitle = "";
+/** The agent's ring the starting call answers; its CallKit call is already up. */
+let callRingId: string | null = null;
 
 const controller = createVoiceCallController({
   store,
   now: Date.now,
   // The call's own engine: a call continued after a cut-off runs local whatever the default.
-  platform: () => phonePlatform(state.callEngine ?? state.engine, callTitle),
+  platform: () => phonePlatform(state.callEngine ?? state.engine, callTitle, callRingId),
   engine: () => state.engine,
   endOfTurnMs: () => state.pauseMs,
   onLive: () => {
@@ -221,13 +224,29 @@ nativeCall?.addListener("onAudioActive", ({ route }) =>
   store.setState({ route } as Partial<PhoneCallState>),
 );
 
-/** Starts a call on a thread; `title` names it in CallKit (the lock screen, CarPlay). */
-export function startCall(threadRef: ScopedThreadRef, title: string): Promise<void> {
+/**
+ * Starts a call on a thread; `title` names it in CallKit (the lock screen, CarPlay). `ringId`
+ * answers an agent's ring: the call adopts the answered CallKit call and opens with the ring's
+ * reason (README: phoneIncomingCalls).
+ */
+export async function startCall(
+  threadRef: ScopedThreadRef,
+  title: string,
+  ringId?: string,
+): Promise<void> {
   callTitle = title;
-  return controller.startCall(threadRef);
+  callRingId = ringId ?? null;
+  try {
+    await controller.startCall(threadRef, { ringId });
+  } finally {
+    callRingId = null;
+  }
 }
 
 export const { hangUp, dismissCall, continueOnLocal, reconnect } = controller;
+
+/** The call's phase now, for code outside React (an answered ring checks its call went live). */
+export const voiceCallPhase = () => state.phase;
 
 /** Mute from the app; CallKit is told so the car and lock screen agree. */
 export function toggleMute() {

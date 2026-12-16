@@ -17,6 +17,10 @@ export const VOICE_PAUSE_ROUTE = "/api/personal/voice/pause";
 export const VOICE_RECONNECT_ROUTE = "/api/personal/voice/reconnect";
 /** The mic's word on whether William is speaking, for Codex and OpenAI calls. */
 export const VOICE_MIC_ROUTE = "/api/personal/voice/mic";
+/** The phone's VoIP push token, so agents can ring it (README: phoneIncomingCalls). */
+export const PHONE_DEVICE_ROUTE = "/api/personal/phone/device";
+/** What became of a ring on the phone: answered, declined or missed. */
+export const PHONE_RING_ROUTE = "/api/personal/phone/ring";
 
 export { createSpeechActivity } from "./utteranceDetector.ts";
 /** How often a client reads the server's view of a live call. */
@@ -317,8 +321,11 @@ export function base64ToPcm(base64: string): Float32Array {
 }
 
 export interface VoiceCallController<Ref extends CallThreadRef> {
-  /** Starts a call on a thread. Resolves once the call is live or has failed. */
-  readonly startCall: (threadRef: Ref) => Promise<void>;
+  /**
+   * Starts a call on a thread. Resolves once the call is live or has failed. `ringId` answers an
+   * agent's ring: the server opens the call with the ring's reason and decision.
+   */
+  readonly startCall: (threadRef: Ref, options?: { readonly ringId?: string }) => Promise<void>;
   /**
    * After a cut-off, or while a dropped call waits, starts the same thread's call again on the
    * local engine; the words the cut-off call held open its first turn.
@@ -369,6 +376,8 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     stopWatch: () => void;
     /** Whether this drop already had its automatic reconnect. */
     retried: boolean;
+    /** The agent's ring this call answers, if any. */
+    readonly ringId: string | undefined;
   }
   let connection: Connection | null = null;
   const idle = idleVoiceCall as VoiceCallState<Ref>;
@@ -486,6 +495,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     engine: VoiceCallEngine,
     sdp: string,
     continues?: { readonly from: VoiceCallEngine; readonly callId: string | null },
+    ringId?: string,
   ) =>
     platform.request(threadRef.environmentId, VOICE_CALL_ROUTE, {
       method: "POST",
@@ -496,6 +506,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         endOfTurnMs: input.endOfTurnMs?.(),
         continuesFrom: continues?.from,
         continuesCallId: continues?.callId ?? undefined,
+        ringId,
       }),
       timeoutMs: 20_000,
     }) as Promise<StartedCall>;
@@ -526,7 +537,14 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
   const startPeerCall = async (current: Connection, threadRef: Ref, engine: VoiceCallEngine) => {
     const link = openLink(current);
     const offer = await link.offer();
-    const answer = await requestStart(current.platform, threadRef, engine, offer);
+    const answer = await requestStart(
+      current.platform,
+      threadRef,
+      engine,
+      offer,
+      undefined,
+      current.ringId,
+    );
     if (connection !== current) return;
     await link.accept(answer.sdp);
     live(answer.callId);
@@ -539,7 +557,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     continues?: { readonly from: VoiceCallEngine; readonly callId: string | null },
   ) => {
     const { platform, environmentId } = current;
-    const answer = await requestStart(platform, threadRef, "local", "", continues);
+    const answer = await requestStart(platform, threadRef, "local", "", continues, current.ringId);
     if (connection !== current) return;
     const call = `callId=${encodeURIComponent(answer.callId)}`;
     const voice = await platform.openLocal(
@@ -598,8 +616,9 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
   const startCall = async (
     threadRef: Ref,
     options?: {
-      readonly engine: VoiceCallEngine;
-      readonly continues: { readonly from: VoiceCallEngine; readonly callId: string | null };
+      readonly engine?: VoiceCallEngine;
+      readonly continues?: { readonly from: VoiceCallEngine; readonly callId: string | null };
+      readonly ringId?: string;
     },
   ) => {
     if (store.getState().phase === "connecting") return;
@@ -620,6 +639,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         pauseSent: Promise.resolve(),
         stopWatch: () => undefined,
         retried: false,
+        ringId: options?.ringId,
       };
       connection = current;
       if (engine === "local") await startLocalCall(current, threadRef, options?.continues);
@@ -670,7 +690,8 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
   };
 
   return {
-    startCall: (threadRef) => startCall(threadRef),
+    startCall: (threadRef, options) =>
+      startCall(threadRef, options?.ringId === undefined ? undefined : { ringId: options.ringId }),
     setPause,
     continueOnLocal: async () => {
       const state = store.getState();

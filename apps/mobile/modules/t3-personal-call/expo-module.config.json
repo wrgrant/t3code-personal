@@ -2,6 +2,7 @@
   "platforms": ["apple"],
   "apple": {
     "modules": ["T3PersonalCallModule"],
-    "podspecPath": "ios/T3PersonalCall.podspec"
+    "podspecPath": "ios/T3PersonalCall.podspec",
+    "appDelegateSubscribers": ["PersonalVoipAppDelegate"]
   }
 }

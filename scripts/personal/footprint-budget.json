@@ -166,8 +166,8 @@
       "why": "Exports authenticateRawRouteWithScope so every /api/personal route reuses upstream's cookie, bearer and DPoP auth instead of copying it."
     },
     "apps/server/src/mcp/McpHttpServer.ts": {
-      "lines": 34,
-      "feature": ["workItems", "threadTools", "memoryRecall"],
+      "lines": 36,
+      "feature": ["workItems", "threadTools", "memoryRecall", "phoneIncomingCalls"],
       "why": "The agent MCP server is assembled here; the fork's toolkits register beside layerTools so upstream's context budget still measures only upstream's tools, and thread_tools' per-session listing (a tool source plus a list-only visibility on its registration) sits here because no-raw-mcp-registration allows Effect's McpServer only in this file."
     },
     "vite.config.ts": {
@@ -543,6 +543,11 @@
       "lines": 6,
       "feature": "mobileModelPicker",
       "why": "The model sheet's picker stack and session context are private to this file, so the quick list's route registers there behind QUICK_MODEL_PICKER."
+    },
+    "apps/mobile/src/App.tsx": {
+      "lines": 2,
+      "feature": "phoneIncomingCalls",
+      "why": "The app's services install at launch in one list here; incoming calls must listen from launch, because a ring can launch the app to answer it."
     },
     "apps/mobile/src/features/threads/ThreadComposer.tsx": {
       "lines": 10,
