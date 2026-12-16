@@ -191,9 +191,14 @@
       "why": "t3_pending_request answers questions here, so one line refuses a decision card, which only the user answers from the card."
     },
     "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts": {
-      "lines": 23,
+      "lines": 20,
       "feature": ["threadTools", "agentSoul"],
-      "why": "Claude's query options, its init message and its live query exist only inside the adapter, so the deny rules, the reported server list and Claude's per-tool token counts (getContextUsage, exposed as the query session's optional contextUsage) go through one call each into personal/threadTools/providerHooks.ts. The thread's soul joins the system-prompt append where the adapter builds it at process open, and the query's reopen key, since that prompt is fixed for the life of the process."
+      "why": "Claude's query options, its init message and its live query exist only inside the adapter, so the deny rules, the reported server list and Claude's per-tool token counts (getContextUsage, exposed as the query session's optional contextUsage, declared in ClaudeAdapterSupport.ts) go through one call each into personal/threadTools/providerHooks.ts. The thread's soul joins the system-prompt append where the adapter builds it at process open, and the query's reopen key, since that prompt is fixed for the life of the process."
+    },
+    "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterSupport.ts": {
+      "lines": 3,
+      "feature": "threadTools",
+      "why": "The query session's interface lives here, so Claude's per-tool token counts are one optional contextUsage field on it, typed by an import from personal/threadTools/providerHooks.ts; ClaudeAdapter.ts fills it from getContextUsage."
     },
     "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts": {
       "lines": 12,
@@ -201,9 +206,9 @@
       "why": "Codex's session config, its config/read of MCP servers and its mcpServer startup notifications exist only inside the adapter: one spread adds the fork's disabled servers, one call wrapping the `{ stdio, all }` names its config/read returns records every config server (HTTP too) so they can be switched, and one call on a server's ready lists its tools for a size estimate. The thread's soul joins the turn's additionalContext as numbered application entries where the params are assembled."
     },
     "apps/server/src/orchestration-v2/EffectOutbox.ts": {
-      "lines": 3,
+      "lines": 4,
       "feature": "workItems",
-      "why": "Closing a decision's item revision must commit with the answer, so the fork's decision.close request joins upstream's durable effect union (and its replay-safe list) instead of a fork-side write a restart could lose."
+      "why": "Closing a decision's item revision must commit with the answer, so the fork's decision.close request joins upstream's durable effect union (its replay-safe list and its lane table, on the control lane beside the other quick answers) instead of a fork-side write a restart could lose."
     },
     "apps/server/src/orchestration-v2/ProjectionStore.ts": {
       "lines": 5,
@@ -266,7 +271,7 @@
       "why": "Upstream's two find-stepping tests (#54799) press Ctrl+G, which is Mod only off a Mac, so they fail on William's Mac; the fork pins navigator.platform to Linux in those two tests, the way upstream's Sidebar tests do. Upstream candidate."
     },
     "apps/server/src/assets/AssetAccess.test.ts": {
-      "lines": 5,
+      "lines": 4,
       "feature": "maintenance",
       "why": "The deep-folder test builds a 3200-byte path, past macOS's 1024-byte PATH_MAX; hostSkips skips it on macOS. Upstream candidate."
     },
@@ -578,7 +583,7 @@
       "why": "The phone holds the Codex and OpenAI voice WebRTC link itself, which needs react-native-webrtc."
     },
     "pnpm-lock.yaml": {
-      "lines": 40,
+      "lines": 36,
       "feature": "mobileVoiceCall",
       "why": "The lockfile entries for react-native-webrtc."
     },
