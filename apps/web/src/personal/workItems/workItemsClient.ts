@@ -1,50 +1,15 @@
 import type { EnvironmentId } from "@t3tools/contracts";
+import type { WorkItem, WorkItemStatus } from "@t3tools/shared/personal/workSearch";
 
 import { requestEnvironmentRoute } from "../environmentRequest";
 
-/** Mirrors the server's `presentItem`; the route is fork-only, so its shape lives here. */
-export interface WorkItem {
-  readonly id: string;
-  readonly ref: string;
-  readonly ownerThreadId: string;
-  readonly requester: string;
-  readonly title: string;
-  readonly status: WorkItemStatus;
-  readonly links: {
-    readonly prUrl?: string;
-    readonly workerThreadId?: string;
-    readonly urls?: ReadonlyArray<string>;
-  };
-  readonly note?: string;
-  readonly wakeAt?: string;
-  readonly updatedAt: string;
-  /** While waiting on William: what his card asks of him, and by when (an ISO date). */
-  readonly needs?: WorkItemNeeds;
-  readonly due?: string;
-  /** The item's current decision card, in the Work index only. */
-  readonly card?: WorkItemCardSummary;
-  /**
-   * In the Work index, for a waiting or asked item: William can answer it now, a future wake
-   * defers it, or it awaits its agent's repair (no current card). `rank` is the order to answer in.
-   */
-  readonly ask?: "answerable" | "deferred" | "repair";
-  readonly rank?: number;
-  /** Open items an answer moves on. */
-  readonly unblocks?: number;
-}
-
-export const WORK_ITEM_NEEDS = ["input", "review", "go", "do"] as const;
-export type WorkItemNeeds = (typeof WORK_ITEM_NEEDS)[number];
-
-/** An open card as the Work index lists it: its question is William's next action. */
-export interface WorkItemCardSummary {
-  readonly requestId: string;
-  readonly question: string;
-  /** The card carries a page, image, text or open links. */
-  readonly attached: boolean;
-}
-
-export type WorkItemStatus = "worker on it" | "waiting on William" | "blocked" | "done" | "dropped";
+export {
+  WORK_ITEM_NEEDS,
+  type WorkItem,
+  type WorkItemCardSummary,
+  type WorkItemNeeds,
+  type WorkItemStatus,
+} from "@t3tools/shared/personal/workSearch";
 
 const ROUTE = "/api/personal/work-items";
 

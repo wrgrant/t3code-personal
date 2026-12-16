@@ -5,21 +5,21 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 
 import {
-  WORK_ITEM_NEEDS,
-  type WorkItem,
-  type WorkItemNeeds,
-  type WorkItemStatus,
-} from "../workItems/workItemsClient";
+  byStatusThenRecent,
+  isClosedStatus as isClosed,
+  matchesStatus,
+  matchScore,
+  STATUS_FILTERS,
+  type StatusFilter,
+  type WorkThread,
+} from "@t3tools/shared/personal/workSearch";
+import { WORK_ITEM_NEEDS, type WorkItem, type WorkItemNeeds } from "../workItems/workItemsClient";
+
+export { matchesStatus, matchScore, STATUS_FILTERS, type StatusFilter, type WorkThread };
 
 /** A work item with the environment (server) that holds it, so its threads can be opened. */
 export interface IndexedWorkItem extends WorkItem {
   readonly environmentId: EnvironmentId;
-}
-
-/** A thread an item names, as the server's projection knows it. */
-export interface WorkThread {
-  readonly title: string;
-  readonly archived: boolean;
 }
 
 /** One server's answer to `/api/personal/work-items/all`. */
@@ -35,9 +35,6 @@ export const WORK_PATH = "/work";
 /** The Work page is a utility page: the sidebar shows Back, and leaving returns to the thread. */
 export const isWorkPage = (pathname: string) => pathname === WORK_PATH;
 
-export const STATUS_FILTERS = ["open", "waiting", "working", "blocked", "closed"] as const;
-export type StatusFilter = (typeof STATUS_FILTERS)[number];
-
 export interface WorkFilters {
   readonly q: string;
   readonly status: StatusFilter;
@@ -50,66 +47,6 @@ export interface WorkFilters {
 }
 
 export const WILLIAM = "william";
-
-/** Waiting on William first: it is the one status he acts on. */
-const STATUS_ORDER: Record<WorkItemStatus, number> = {
-  "waiting on William": 0,
-  blocked: 1,
-  "worker on it": 2,
-  done: 3,
-  dropped: 3,
-};
-
-const isClosed = (status: WorkItemStatus) => status === "done" || status === "dropped";
-
-export function matchesStatus(status: WorkItemStatus, filter: StatusFilter): boolean {
-  switch (filter) {
-    case "open":
-      return !isClosed(status);
-    case "waiting":
-      return status === "waiting on William";
-    case "working":
-      return status === "worker on it";
-    case "blocked":
-      return status === "blocked";
-    case "closed":
-      return isClosed(status);
-  }
-}
-
-const REF = /^w\d+$/i;
-
-/**
- * How well an item matches a query, 0 for no match. Every word must appear in the ref, title or
- * note; a word shaped like a ref (`w12`) must be the ref itself, so W1 doesn't find W10. A ref
- * match ranks first, then a title match, then a note-only match.
- */
-export function matchScore(item: Pick<WorkItem, "ref" | "title" | "note">, query: string): number {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return 1;
-  const ref = item.ref.toLowerCase();
-  const title = item.title.toLowerCase();
-  const note = (item.note ?? "").toLowerCase();
-  let refHit = false;
-  let inNoteOnly = false;
-  for (const word of words) {
-    if (REF.test(word)) {
-      if (word !== ref) return 0;
-      refHit = true;
-      continue;
-    }
-    if (title.includes(word)) continue;
-    if (note.includes(word)) {
-      inNoteOnly = true;
-      continue;
-    }
-    return 0;
-  }
-  return refHit ? 3 : inNoteOnly ? 1 : 2;
-}
-
-const byStatusThenRecent = (a: WorkItem, b: WorkItem) =>
-  STATUS_ORDER[a.status] - STATUS_ORDER[b.status] || b.updatedAt.localeCompare(a.updatedAt);
 
 /** Every server's items as one list. */
 export function indexedItems(indexes: ReadonlyArray<WorkIndex>): IndexedWorkItem[] {

@@ -293,7 +293,8 @@ desktop, and approvals still gate the turn.
 - **Hooks:** `state/use-selected-thread-requests.ts` passes the thread's pending questions through
   `withoutDecisionCards` before it picks the one that owns the composer, as the web's
   `usePendingThreadRequests.ts` does; `features/threads/ThreadDetailScreen.tsx` renders
-  `<DecisionCard />` beside the child-approval cards.
+  `<ThreadWorkPanel />` (`mobileWorkPage`: the work-items strip, then `<DecisionCard />`) beside
+  the child-approval cards.
 - **Why there:** the phone picks the composer-owning question in that hook and nowhere else, and
   the panels above the composer are inline JSX in the screen.
 - **Shared rule:** `packages/shared/src/personal/decisionCards.ts` (`isDecisionCard`,
@@ -301,6 +302,44 @@ desktop, and approvals still gate the turn.
   phone card shows the question text whole; the desktop's attachment preview is not on the phone.
 
 Files: `apps/mobile/src/personal/decisionCard/`, `packages/shared/src/personal/`, `packages/shared/package.json`, `apps/mobile/src/state/use-selected-thread-requests.ts`, `apps/mobile/src/features/threads/ThreadDetailScreen.tsx`
+
+### `mobileWorkPage`
+
+The phone gets the desktop Work page as a navigation tab, Work, beside Threads, Pulls, Issues and
+Usage. It is listed in Settings → Navigation tabs and is shown and hidden there like upstream's
+tabs. The tab searches every server's work items by ref, title and note, filters Open, Waiting on
+you and Closed, and lists waiting on William first, then the most recently updated. A row shows
+its ref, title, status, owner thread and age, and a waiting row shows its card's question. A tap
+opens the row in place: the card, answered right there through the owner thread's
+runtime-request commands, as the desktop Work page answers it; then the note, the requester and
+Open thread. The thread screen also gets the desktop strip above the composer: "N open" and the
+first item's title, which expand to rows ("W1 · worker on it · Check the export"), and a row
+expands to its note. The thread's decision card follows the strip.
+
+- **Hooks:** `navigation-tab-order.ts` spreads `PERSONAL_TABS` and `PERSONAL_TAB_LABELS`
+  (`apps/mobile/src/personal/work/tab.ts`) into upstream's tab list and labels, and
+  `navigation-tabs.ts` spreads in the icon. `WorkspaceExtraTab.tsx` renders `<WorkTab />` beside
+  Usage and Workflows. Every per-tab record (`workspace-tabs-state.ts`,
+  `WorkspaceTabsContext.tsx`, `WorkspaceToolbar.tsx`) takes a `work` entry, and the single-page
+  checks (`workspaceUsesColumns`, and Android's two pane switches) name it.
+  `SettingsNavigationRouteScreen.tsx` imports the optional-entries list from `tab.ts`, which adds
+  Work to upstream's. `ThreadDetailScreen.tsx` mounts `<ThreadWorkPanel />` (the strip, then
+  `<DecisionCard />`) where the decision card mounted.
+- **Why there:** upstream's mobile tabs are a closed `as const` list with records keyed by tab and
+  no registry, so a new tab costs one entry in each, as Usage does.
+- **Data:** no new server routes. The tab reads `/api/personal/work-items/all?closed=1` from every
+  connected server (`workIndexStore.ts`), every 15 s while it shows and on foreground. The strip
+  reads `/api/personal/work-items?threadId=` every 8 s while the thread shows. Both go over the
+  phone's own connection (`environmentRoute.ts`). A card is the owner thread's pending request
+  (`pendingRequestsAtom`), answered by the same `DecisionCardBody` as above the composer, with
+  `inline` set. The search and order rules are `packages/shared/src/personal/workSearch.ts`
+  (also the `WorkItem` types), which the web's `workSearch.ts` and `workItemsClient.ts`
+  re-export.
+- **Tests:** `apps/mobile/src/personal/work/work.logic.test.ts` covers the tab's registration,
+  hiding and showing it, search, filters and the strip's order; `workSearch.test.ts` in shared
+  covers matching and order.
+
+Files: `apps/mobile/src/personal/work/`, `apps/mobile/src/personal/decisionCard/`, `packages/shared/src/personal/`, `packages/shared/package.json`, `apps/mobile/src/features/layout/workspace/navigation-tab-order.ts`, `apps/mobile/src/features/layout/workspace/navigation-tab-order.test.ts`, `apps/mobile/src/features/layout/workspace/navigation-tabs.ts`, `apps/mobile/src/features/layout/workspace/WorkspaceExtraTab.tsx`, `apps/mobile/src/features/layout/workspace/workspace-tabs-state.ts`, `apps/mobile/src/features/layout/workspace/WorkspaceTabsContext.tsx`, `apps/mobile/src/features/layout/workspace/WorkspaceToolbar.tsx`, `apps/mobile/src/features/layout/workspace/WorkspaceRootScreen.android.tsx`, `apps/mobile/src/features/layout/workspace/AndroidWorkspaceSidebar.android.tsx`, `apps/mobile/src/features/settings/SettingsNavigationRouteScreen.tsx`, `apps/mobile/src/features/threads/ThreadDetailScreen.tsx`
 
 ### `mobileVoiceCall`
 

@@ -3,10 +3,11 @@ import { useEffect } from "react";
 import { create } from "zustand";
 
 import { useConnectedEnvironmentIds } from "~/state/environments";
+import { WORK_INDEX_ROUTE as ROUTE } from "@t3tools/shared/personal/workSearch";
+
 import { requestEnvironmentRoute } from "../environmentRequest";
 import type { WorkIndex } from "./workSearch";
 
-const ROUTE = "/api/personal/work-items/all?closed=1";
 const POLL_MS = 15_000;
 
 interface WorkIndexState {

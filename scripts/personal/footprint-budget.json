@@ -458,16 +458,17 @@
       "why": "McpProviderSessionTools is the one value the server hands each adapter, so the optional nativeBlocks field carries the per-thread blocks to it; CODEX_DIRECT_ONLY_T3_TOOLS is the one list that puts a T3 tool on Codex's direct registration, which is how thread_tools (and its off line) and vault_search reach a Codex model that defers MCP tools."
     },
     "packages/shared/package.json": {
-      "lines": 28,
+      "lines": 32,
       "feature": [
         "messageSearch",
         "mobileAgents",
         "mobileDecisionCard",
         "forkAttribution",
         "mobileVoiceCall",
-        "callAnywhere"
+        "callAnywhere",
+        "mobileWorkPage"
       ],
-      "why": "Exports the shared personal modules so web, server and phone import one ranking, one agent-row model, one decision-card rule, one fork attribution, one voice-call controller for desktop and phone, and one desktop call-controls model."
+      "why": "Exports the shared personal modules so web, server and phone import one ranking, one agent-row model, one decision-card rule, one fork attribution, one voice-call controller for desktop and phone, and one desktop call-controls model, and one work-item search for the web Work page and the phone Work tab."
     },
     "apps/mobile/src/state/use-selected-thread-requests.ts": {
       "lines": 5,
@@ -476,8 +477,8 @@
     },
     "apps/mobile/src/features/threads/ThreadDetailScreen.tsx": {
       "lines": 2,
-      "feature": "mobileDecisionCard",
-      "why": "The panels above the composer are inline JSX in this screen, so the decision card mounts beside the child-approval cards with one element."
+      "feature": ["mobileDecisionCard", "mobileWorkPage"],
+      "why": "The panels above the composer are inline JSX in this screen, so the thread's work panel (its open items, then its decision card) mounts beside the child-approval cards with one element."
     },
     "apps/server/src/scheduledTasks/ScheduledTaskService.ts": {
       "lines": 2,
@@ -593,6 +594,56 @@
       "lines": 3,
       "feature": "agentDelivery",
       "why": "A notification row is inline JSX with no slot; one wrapper (PersonalWorkEntryLines) mounts the agent-notes line under a work-item wake that took notes along."
+    },
+    "apps/mobile/src/features/layout/workspace/navigation-tab-order.ts": {
+      "lines": 5,
+      "feature": "mobileWorkPage",
+      "why": "Upstream's navigation tabs are a closed list here, so the fork's Work tab and its label spread into it, and it is shown, hidden and ordered like the built-in tabs."
+    },
+    "apps/mobile/src/features/layout/workspace/navigation-tab-order.test.ts": {
+      "lines": 7,
+      "feature": "mobileWorkPage",
+      "why": "Upstream's test pins the exact tab lists, which now end with the fork's Work tab."
+    },
+    "apps/mobile/src/features/layout/workspace/navigation-tabs.ts": {
+      "lines": 2,
+      "feature": "mobileWorkPage",
+      "why": "Each tab's icon lives in this one record, so the Work tab's icon spreads into it."
+    },
+    "apps/mobile/src/features/layout/workspace/WorkspaceExtraTab.tsx": {
+      "lines": 7,
+      "feature": "mobileWorkPage",
+      "why": "Single-page tabs (Usage, Workflows) render through this switch, so the Work tab renders its page here."
+    },
+    "apps/mobile/src/features/layout/workspace/workspace-tabs-state.ts": {
+      "lines": 3,
+      "feature": "mobileWorkPage",
+      "why": "The tab state keeps a record per tab and names the single-page tabs here, so Work gets its entry and is marked as one page, without a list and detail column."
+    },
+    "apps/mobile/src/features/layout/workspace/WorkspaceTabsContext.tsx": {
+      "lines": 1,
+      "feature": "mobileWorkPage",
+      "why": "The per-tab scroll-offset record is typed over every tab, so Work needs its entry."
+    },
+    "apps/mobile/src/features/layout/workspace/WorkspaceToolbar.tsx": {
+      "lines": 1,
+      "feature": "mobileWorkPage",
+      "why": "The search-label record is indexed by the selected tab, so Work needs an entry to typecheck; the Work tab draws its own search."
+    },
+    "apps/mobile/src/features/layout/workspace/WorkspaceRootScreen.android.tsx": {
+      "lines": 2,
+      "feature": "mobileWorkPage",
+      "why": "Android's pane switch names the single-page tabs inline, so Work joins them instead of falling into the pull-request pane."
+    },
+    "apps/mobile/src/features/layout/workspace/AndroidWorkspaceSidebar.android.tsx": {
+      "lines": 2,
+      "feature": "mobileWorkPage",
+      "why": "Android's sidebar switch names the single-page tabs inline, so Work joins them instead of falling into the pull-request list."
+    },
+    "apps/mobile/src/features/settings/SettingsNavigationRouteScreen.tsx": {
+      "lines": 2,
+      "feature": "mobileWorkPage",
+      "why": "Settings → Navigation tabs lists only upstream's optional entries, so it reads the fork's list, which adds Work, and Work is shown and hidden there like the others."
     }
   }
 }

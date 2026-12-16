@@ -29,6 +29,7 @@ const SEARCH_LABELS = {
   threads: msg("Search threads"),
   pullRequests: msg("Search pull requests"),
   issues: msg("Search issues"),
+  work: msg("Search threads"),
   settings: msg("Search settings"),
 } as const;
 

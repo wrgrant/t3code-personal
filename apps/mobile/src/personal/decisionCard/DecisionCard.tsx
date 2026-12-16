@@ -37,12 +37,21 @@ export function DecisionCard() {
 /** The server's answer to a late tap on a card taken down unanswered: final, nothing to retry. */
 const WITHDRAWN = "This card was withdrawn";
 
-function DecisionCardBody({
+/**
+ * One open card, answered through its thread's runtime-request commands. Above the composer it
+ * caps its height; on the Work tab (`inline`) it grows with the page.
+ */
+export function DecisionCardBody({
   decision,
   threadRef,
+  inline = false,
+  onAnswered,
 }: {
   decision: PendingUserInput;
   threadRef: ScopedThreadRef;
+  inline?: boolean;
+  /** Called with the answer once the server took it. */
+  onAnswered?: (text: string) => void;
 }) {
   const gt = useGT();
   const markdownStyles = useMarkdownPreviewStyles();
@@ -63,13 +72,18 @@ function DecisionCardBody({
   const { environmentId, threadId } = threadRef;
   const { requestId } = decision;
 
-  async function run(action: () => Promise<AtomCommandResult<unknown, unknown>>) {
+  async function run(
+    action: () => Promise<AtomCommandResult<unknown, unknown>>,
+    answered?: string,
+  ) {
     setResponding(true);
     setFailure(undefined);
     const result = await action();
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       setFailure(error instanceof Error ? error.message : gt`Not sent`);
+    } else if (result._tag !== "Failure" && answered !== undefined) {
+      onAnswered?.(answered);
     }
     setResponding(false);
   }
@@ -78,13 +92,19 @@ function DecisionCardBody({
     const answers = decisionAnswer(question!.id, text, choice);
     if (disabled || answers === null) return;
     setChosen(choice === undefined ? undefined : text.trim());
-    void run(() => respond({ environmentId, input: { threadId, requestId, answers } }));
+    void run(
+      () => respond({ environmentId, input: { threadId, requestId, answers } }),
+      text.trim(),
+    );
   }
 
   return (
     <View
-      style={{ maxHeight }}
-      className="mx-4 mb-2 overflow-hidden rounded-[20px] border border-border bg-card-alt"
+      style={inline ? undefined : { maxHeight }}
+      className={cn(
+        "overflow-hidden rounded-[20px] border border-border bg-card-alt",
+        !inline && "mx-4 mb-2",
+      )}
     >
       <View className="flex-row items-center gap-1 py-1 pl-4 pr-1.5">
         <Pressable
