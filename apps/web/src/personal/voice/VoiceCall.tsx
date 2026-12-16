@@ -429,7 +429,7 @@ function VoiceProblem({ message, size }: { message: string; size: ComposerContro
 
 /** The call unit's shading: one tinted, rounded control in the theme's muted tokens. */
 const CALL_UNIT_CLASS =
-  "flex min-w-0 shrink-0 items-center rounded-full bg-muted ring-1 ring-border/60 ring-inset dark:bg-accent/60";
+  "flex min-w-0 shrink-0 items-center rounded-full bg-muted ring-1 ring-border/60 ring-inset dark:bg-white/10 dark:ring-white/15";
 
 /**
  * The composer's call unit, right before the model picker (`PersonalCallControl`). Idle, it is
