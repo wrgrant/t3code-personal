@@ -379,11 +379,8 @@ Files: `packages/shared/src/personal/questionDrafts.ts`, `packages/shared/packag
 
 The phone gets the desktop Work page as a navigation tab, Work, beside Threads, Pulls, Issues and
 Usage. It is listed in Settings → Navigation tabs and is shown and hidden there like upstream's
-tabs. The iPhone's floating dock is native (`T3SidebarTabBarView.swift`) and draws only the tab ids
-it knows, so Work takes upstream's overflow path (`drawsInTabBar` in `tab.ts`, applied in
-`visibleNavigationTabs` and `overflowNavigationTabs`): a row at the top of Settings that opens the
-tab in the Settings slot. Teaching the dock `work` (its label and symbol maps) is a native change
-for the next TestFlight build, after which `drawsInTabBar` goes. The tab searches every server's work items by ref, title and note, filters Open, Waiting on
+tabs. The iPhone's floating dock is native (`T3SidebarTabBarView.swift`); its label and symbol maps carry
+`work`, so Work is a dock tab like the others. The tab searches every server's work items by ref, title and note, filters Open, Waiting on
 you and Closed, and lists waiting on William first, then the most recently updated. A row shows
 its ref, title, status, owner thread and age, and a waiting row shows its card's question. A tap
 opens the row in place: the card, answered right there through the owner thread's
@@ -415,7 +412,7 @@ expands to its note. The thread's decision card follows the strip.
   hiding and showing it, search, filters and the strip's order; `workSearch.test.ts` in shared
   covers matching and order.
 
-Files: `apps/mobile/src/personal/work/`, `apps/mobile/src/personal/decisionCard/`, `packages/shared/src/personal/`, `packages/shared/package.json`, `apps/mobile/src/features/layout/workspace/navigation-tab-order.ts`, `apps/mobile/src/features/layout/workspace/navigation-tabs.ts`, `apps/mobile/src/features/layout/workspace/WorkspaceExtraTab.tsx`, `apps/mobile/src/features/layout/workspace/workspace-tabs-state.ts`, `apps/mobile/src/features/layout/workspace/WorkspaceTabsContext.tsx`, `apps/mobile/src/features/layout/workspace/WorkspaceToolbar.tsx`, `apps/mobile/src/features/layout/workspace/WorkspaceRootScreen.android.tsx`, `apps/mobile/src/features/layout/workspace/AndroidWorkspaceSidebar.android.tsx`, `apps/mobile/src/features/settings/SettingsNavigationRouteScreen.tsx`, `apps/mobile/src/features/threads/ThreadDetailScreen.tsx`
+Files: `apps/mobile/src/personal/work/`, `apps/mobile/src/personal/decisionCard/`, `packages/shared/src/personal/`, `packages/shared/package.json`, `apps/mobile/src/features/layout/workspace/navigation-tab-order.ts`, `apps/mobile/src/features/layout/workspace/navigation-tabs.ts`, `apps/mobile/src/features/layout/workspace/WorkspaceExtraTab.tsx`, `apps/mobile/src/features/layout/workspace/workspace-tabs-state.ts`, `apps/mobile/src/features/layout/workspace/WorkspaceTabsContext.tsx`, `apps/mobile/src/features/layout/workspace/WorkspaceToolbar.tsx`, `apps/mobile/src/features/layout/workspace/WorkspaceRootScreen.android.tsx`, `apps/mobile/src/features/layout/workspace/AndroidWorkspaceSidebar.android.tsx`, `apps/mobile/src/features/settings/SettingsNavigationRouteScreen.tsx`, `apps/mobile/src/features/threads/ThreadDetailScreen.tsx`, `apps/mobile/modules/t3-native-controls/ios/T3SidebarTabBarView.swift`
 
 ### `mobilePersonalSettings`
 

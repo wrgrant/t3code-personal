@@ -10,6 +10,11 @@
     "apps/server/src/persistence/**"
   ],
   "files": {
+    "apps/mobile/modules/t3-native-controls/ios/T3SidebarTabBarView.swift": {
+      "lines": 4,
+      "feature": "mobileWorkPage",
+      "why": "The native iPhone dock builds its items from this fixed label and symbol map, so the fork's Work page needs its own entry here to show as a dock tab."
+    },
     "apps/web/src/components/sidebar/sidebarRowLayout.ts": {
       "lines": 2,
       "feature": "sidebar",

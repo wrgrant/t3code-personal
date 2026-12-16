@@ -18,11 +18,10 @@ export const PERSONAL_TAB_ICONS = {
 
 /**
  * Whether the phone's tab bar can draw a tab. The iPhone dock is native
- * (`modules/t3-native-controls/ios/T3SidebarTabBarView.swift`) and draws only the ids it knows,
- * so fork tabs take upstream's overflow path instead: a row at the top of Settings, which opens
- * the tab in the Settings slot. A native build that teaches the dock `work` can drop this.
+ * (`modules/t3-native-controls/ios/T3SidebarTabBarView.swift`) and knows `work` from TestFlight
+ * build 6 on; this JS runs only on that runtime, so every tab draws.
  */
-export const drawsInTabBar = (tab: string) => !PERSONAL_TABS.some((personal) => personal === tab);
+export const drawsInTabBar = (_tab: string) => true;
 
 /** The enabled tabs past the bar's four slots, then every tab the bar can't draw. */
 export const barOverflow = <T extends string>(enabled: ReadonlyArray<T>): T[] => [
