@@ -190,8 +190,12 @@ function phonePlatform(
           // A malformed event changes nothing on the call bar.
         }
       };
+      const linkUp = new Set<() => void>();
       peer.onconnectionstatechange = () => {
         if (peer.connectionState === "failed") handlers.onFailed();
+        if (peer.connectionState !== "connected") return;
+        for (const resolve of linkUp) resolve();
+        linkUp.clear();
       };
       return {
         offer: async () => {
@@ -200,6 +204,11 @@ function phonePlatform(
           return peer.localDescription?.sdp ?? "";
         },
         accept: (sdp) => peer.setRemoteDescription({ type: "answer", sdp }),
+        // The audio session is already active (`begin` waits for it), so a connected link plays.
+        connected: () =>
+          peer.connectionState === "connected"
+            ? Promise.resolve()
+            : new Promise<void>((resolve) => linkUp.add(resolve)),
         stop: () => peer.close(),
       };
     },

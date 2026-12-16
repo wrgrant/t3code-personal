@@ -118,6 +118,17 @@ function browserPlatform(): CallPlatform<MediaStream, ScopedThreadRef["environme
           return peer.localDescription?.sdp ?? "";
         },
         accept: (sdp) => peer.setRemoteDescription({ type: "answer", sdp }),
+        connected: () =>
+          peer.connectionState === "connected"
+            ? Promise.resolve()
+            : new Promise<void>((resolve) => {
+                const onChange = () => {
+                  if (peer.connectionState !== "connected") return;
+                  peer.removeEventListener("connectionstatechange", onChange);
+                  resolve();
+                };
+                peer.addEventListener("connectionstatechange", onChange);
+              }),
         stop: () => {
           peer.close();
           audio.srcObject = null;

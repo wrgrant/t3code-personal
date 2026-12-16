@@ -628,8 +628,9 @@ Files: `apps/mobile/src/personal/voiceCall/`, `apps/mobile/src/features/layout/w
 Agents ring William's iPhone like a phone call. The `t3_call_william` MCP tool takes a reason and
 the decision needed (and optionally the thread the call opens in, default the caller's). The
 phone rings on the lock screen as an incoming call from the agent; answering opens a voice call in
-that thread whose first words are "<caller> here. I'm calling because <reason>. What I need from
-you: <decision>." A decline, or 40 s with no answer, wakes the agent that rang with a system note
+that thread whose first words, as soon as the phone's audio is up and without waiting for a hello,
+are "William, this is <caller>. <Reason>. <Decision>", with no pleasantries (the lock screen
+already shows the call is from T3). A decline, or 40 s with no answer, wakes the agent that rang with a system note
 to leave the decision as a `t3_request_decision` card instead. When an agent may ring is the
 agent's own rule (David's interruption ladder), not this tool's.
 
@@ -661,7 +662,12 @@ agent's own rule (David's interruption ladder), not this tool's.
   with the phone locked. Clerk's own cache already uses that setting.
 - **Server:** `PhoneCalls` keeps the registered phones (`phone-calls/devices.json`, owner-only)
   and the rings. A voice call started with `ringId` takes the ring's opening line once
-  (`VoiceCall.ts` passes it to the broker, which says it before anything else); a ring still
+  (`VoiceCall.ts` passes it to the broker, which says it before anything else). Words the Codex
+  voice gets before the client's WebRTC link is up go unsaid, so on a peer call a client
+  that starts with `reportsReady` has its first words (and anything said meanwhile) held until it
+  posts `/api/personal/voice/ready` once its peer connects (`PeerLink.connected`; 10 s at most),
+  then said 300 ms later; the server says them at 15 s regardless. A local call's client fetches
+  its speech itself, so it needs no hold. A ring still
   unanswered after 60 s counts as missed, so a phone that never reports still wakes the agent.
   An `answering` report holds that for 90 s from the pick-up, and a pick-up that still fails wakes
   the agent with "William picked up, but the call couldn't start". An answered ring never wakes it.
@@ -671,7 +677,9 @@ agent's own rule (David's interruption ladder), not this tool's.
   `App.tsx` installs the phone side with the app's other services (two lines). The routes mount
   inside the voice call's layer, so `server.ts` is unchanged.
 - **Tests:** `apps/server/src/personal/phoneCalls/phoneCalls.test.ts` (the token store, the ring's
-  states and opening line, the APNs token and request, the ring path end to end with a fake APNs)
+  states and opening line, the APNs token and request, the ring path end to end with a fake APNs),
+  `apps/server/src/personal/voice/broker.test.ts` and `packages/shared/src/personal/voiceCall/`
+  (the opening held until the link is up, its fallback, and older clients said to at once)
   and `apps/mobile/src/personal/incomingCall/` (`ring`, `answer`: the deadline and every way a
   start can fail; `lockedKeychain`: the re-save, and that upstream still uses each key).
 

@@ -45,6 +45,16 @@ import type { RelayState, VoiceAction } from "./relay.ts";
 
 const TICK = "250 millis";
 
+/**
+ * A peer call's first words wait for the client's audio link: words the Codex voice is given
+ * before the client's WebRTC link is up go unsaid, and it says a short "I hear you" as the link
+ * comes up instead (README: phoneIncomingCalls). The client reports the link up on `/ready`;
+ * the words go this long after, so the voice has the link too.
+ */
+export const READY_SETTLE_MS = 300;
+/** A client that said it would report its link but never did: the first words go anyway. */
+export const READY_FALLBACK_MS = 15_000;
+
 export type VoiceCallError =
   | { readonly reason: "no-thread" }
   | { readonly reason: "no-key" }
@@ -123,6 +133,8 @@ type Input =
     }
   | { readonly type: "mic"; readonly speaking: boolean }
   | { readonly type: "reconnected" }
+  /** The client's audio link is up: the held first words can be said. */
+  | { readonly type: "ready" }
   | { readonly type: "thread"; readonly event: OrchestrationV2DomainEvent }
   | { readonly type: "tick" }
   | { readonly type: "pause"; readonly ms: number }
@@ -205,6 +217,10 @@ interface LiveCall {
   pauseMs: number;
   endReason: string | null;
   fiber: Fiber.Fiber<void> | null;
+  /** What the voice is to say while the client's audio link isn't up yet; null once it is. */
+  heldSays: Array<{ readonly text: string; readonly delegationId: string | null }> | null;
+  /** When the held words go: the fallback, or just after the client reports its link up. */
+  sayAt: number;
 }
 
 export function makeVoiceBroker(deps: BrokerDeps) {
@@ -252,6 +268,8 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     continuesCallId?: string,
     /** What the call says first: an agent's ring William answered (README: phoneIncomingCalls). */
     opening?: string,
+    /** The client reports its audio link up (`ready`); until then the voice says nothing. */
+    waitsForLink = false,
   ) {
     // One call at a time keeps the cost and the audio obvious.
     for (const call of calls.values())
@@ -272,6 +290,7 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     const inputs = yield* Queue.unbounded<Input>();
     const previous = continuesCallId === undefined ? undefined : calls.get(continuesCallId);
     const carry = previous === undefined ? "" : heldWords(previous.state);
+    const startedAt = yield* Clock.currentTimeMillis;
     const call: LiveCall = {
       callId,
       threadId,
@@ -282,30 +301,44 @@ export function makeVoiceBroker(deps: BrokerDeps) {
       generation: 0,
       reconnecting: false,
       lastError: null,
-      state: initialCallState(
-        yield* Clock.currentTimeMillis,
-        relay,
-        engine.finalTranscripts === true,
-        {
-          // The local engine already waited this long in the renderer before sending the words.
-          endOfTurnMs: engine.endpointsItself === true ? 0 : endOfTurnMs,
-          // Only a billed engine has a ceiling; the idle guard ends a forgotten call.
-          maxCallMs: engine.needsApiKey ? MAX_CALL_MS : null,
-          carry,
-        },
-      ),
+      state: initialCallState(startedAt, relay, engine.finalTranscripts === true, {
+        // The local engine already waited this long in the renderer before sending the words.
+        endOfTurnMs: engine.endpointsItself === true ? 0 : endOfTurnMs,
+        // Only a billed engine has a ceiling; the idle guard ends a forgotten call.
+        maxCallMs: engine.needsApiKey ? MAX_CALL_MS : null,
+        carry,
+      }),
       pauseMs: endOfTurnMs,
       endReason: null,
       fiber: null,
+      heldSays: waitsForLink ? [] : null,
+      sayAt: startedAt + READY_FALLBACK_MS,
     };
     calls.set(callId, call);
+
+    /** Says it now, or holds it until the client's audio link is up. */
+    const say = (text: string, delegationId: string | null) => {
+      if (call.heldSays === null) call.session.say(text, delegationId);
+      else call.heldSays.push({ text, delegationId });
+    };
+    const sayHeld = Effect.fnUntraced(function* (now: number) {
+      const held = call.heldSays;
+      if (held === null || now < call.sayAt) return;
+      call.heldSays = null;
+      yield* Effect.logInfo("Voice call link is up; saying the first words", {
+        callId,
+        waitedMs: now - startedAt,
+        held: held.length,
+      });
+      for (const { text, delegationId } of held) call.session.say(text, delegationId);
+    });
     yield* Effect.logInfo("Voice call started", { callId, threadId, engine: engine.name });
 
     const perform = Effect.fnUntraced(function* (output: CallOutput) {
       switch (output.type) {
         case "say":
           yield* Effect.logInfo("Voice call says", { callId, text: output.text });
-          call.session.say(output.text, output.delegationId);
+          say(output.text, output.delegationId);
           return;
         case "instruct":
           call.session.instruct(output.text);
@@ -330,11 +363,11 @@ export function makeVoiceBroker(deps: BrokerDeps) {
               commandFor(callId, threadId, output.delegationId, action),
             );
             if (!sent) {
-              call.session.say("That didn't reach the agent.", output.delegationId);
+              say("That didn't reach the agent.", output.delegationId);
               return;
             }
           }
-          call.session.say(confirmation(action), output.delegationId);
+          say(confirmation(action), output.delegationId);
           return;
         }
         case "hangup":
@@ -351,6 +384,11 @@ export function makeVoiceBroker(deps: BrokerDeps) {
           call.endReason = input.reason;
           call.state = { ...call.state, ended: true };
           break;
+        }
+        if (input.type === "ready") {
+          if (call.heldSays !== null) call.sayAt = Math.min(call.sayAt, now + READY_SETTLE_MS);
+          yield* sayHeld(now);
+          continue;
         }
         if (input.type === "pause") {
           // Words already waiting out the old window are judged by the new one from the next tick.
@@ -381,6 +419,7 @@ export function makeVoiceBroker(deps: BrokerDeps) {
                   ? onReconnected(call.state, now)
                   : onTick(call.state, now);
         call.state = step.state;
+        yield* sayHeld(now);
         for (const output of step.outputs) yield* perform(output);
       }
     });
@@ -417,13 +456,13 @@ export function makeVoiceBroker(deps: BrokerDeps) {
       return yield* Effect.fail<VoiceCallError>({ reason: "engine", message: "attach failed" });
     }
     // An answered ring says who is calling, why, and what needs deciding, before anything else.
-    if (opening !== undefined && opening !== "") session.say(opening, null);
+    if (opening !== undefined && opening !== "") say(opening, null);
     // A call that picks up after a cut-off says so before anything else.
     if (continuesFrom !== undefined && continuesFrom !== engine.name)
-      session.say(continuedLine(continuesFrom), null);
+      say(continuedLine(continuesFrom), null);
     // A request already waiting when the call starts is the first thing said.
     if (relay.pending?.kind === "approval")
-      session.say(`The agent needs approval: ${relay.pending.prompt}. Approve or deny?`, null);
+      say(`The agent needs approval: ${relay.pending.prompt}. Approve or deny?`, null);
     return { callId, sdpAnswer: session.sdpAnswer };
   });
 
@@ -490,6 +529,14 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     return true;
   });
 
+  /** The client's audio link is up; false when there's no such live call. */
+  const ready = Effect.fnUntraced(function* (callId: string) {
+    const call = calls.get(callId);
+    if (call === undefined || call.endReason !== null) return false;
+    yield* Queue.offer(call.inputs, { type: "ready" });
+    return true;
+  });
+
   /** Changes a live call's pause before sending; false when there's no such live call. */
   const setPause = Effect.fnUntraced(function* (callId: string, ms: number) {
     const call = calls.get(callId);
@@ -505,7 +552,7 @@ export function makeVoiceBroker(deps: BrokerDeps) {
 
   const hangupAll = Effect.forEach([...calls.keys()], hangup, { discard: true });
 
-  return { start, hangup, reconnect, micActivity, setPause, get, hangupAll };
+  return { start, hangup, reconnect, micActivity, ready, setPause, get, hangupAll };
 }
 
 export type VoiceBroker = ReturnType<typeof makeVoiceBroker>;

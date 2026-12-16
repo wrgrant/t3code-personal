@@ -18,6 +18,13 @@ export const VOICE_PAUSE_ROUTE = "/api/personal/voice/pause";
 export const VOICE_RECONNECT_ROUTE = "/api/personal/voice/reconnect";
 /** The mic's word on whether William is speaking, for Codex and OpenAI calls. */
 export const VOICE_MIC_ROUTE = "/api/personal/voice/mic";
+/**
+ * The call's audio link is up. A Codex or OpenAI call's first words (an answered ring's opening)
+ * wait for it: words the voice gets before the link is up go unsaid.
+ */
+export const VOICE_READY_ROUTE = "/api/personal/voice/ready";
+/** How long a client waits for its audio link before reporting it up anyway. */
+export const LINK_UP_WAIT_MS = 10_000;
 /** The phone's VoIP push token, so agents can ring it (README: phoneIncomingCalls). */
 export const PHONE_DEVICE_ROUTE = "/api/personal/phone/device";
 /** What became of a ring on the phone: answered, declined or missed. */
@@ -230,6 +237,8 @@ export interface PeerLink {
   /** The local offer, with its ICE candidates gathered. */
   readonly offer: () => Promise<string>;
   readonly accept: (answerSdp: string) => Promise<void>;
+  /** Resolves once the audio link is connected (ICE and DTLS); omitted, the answer counts. */
+  readonly connected?: () => Promise<void>;
   readonly stop: () => void;
 }
 
@@ -531,6 +540,30 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     input.onLive?.(callId);
   };
 
+  /**
+   * Tells the server the audio link is up, so the call's first words are heard: once the link
+   * connects, or after `LINK_UP_WAIT_MS` (the server says them by then anyway).
+   */
+  const reportLinkUp = async (current: Connection, link: PeerLink, callId: string) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      (link.connected?.() ?? Promise.resolve()).catch(() => undefined),
+      new Promise<void>((resolve) => {
+        // oxlint-disable-next-line effecttsgo/global-timers -- A plain-promise controller on React clients, outside any fiber.
+        timer = setTimeout(resolve, LINK_UP_WAIT_MS);
+      }),
+    ]);
+    clearTimeout(timer);
+    if (connection !== current || store.getState().callId !== callId) return;
+    await current.platform
+      .request(current.environmentId, VOICE_READY_ROUTE, {
+        method: "POST",
+        body: JSON.stringify({ callId }),
+        timeoutMs: 5_000,
+      })
+      .catch(() => undefined);
+  };
+
   const requestStart = (
     platform: CallPlatform<Microphone, Ref["environmentId"]>,
     threadRef: Ref,
@@ -549,6 +582,8 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         continuesFrom: continues?.from,
         continuesCallId: continues?.callId ?? undefined,
         ringId,
+        // A peer call reports its audio link up; the local engine's client fetches its speech.
+        reportsReady: engine === "local" ? undefined : true,
       }),
       timeoutMs: 20_000,
     }) as Promise<StartedCall>;
@@ -590,6 +625,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     if (connection !== current) return;
     await link.accept(answer.sdp);
     live(answer.callId);
+    void reportLinkUp(current, link, answer.callId);
     await startWatch(current);
   };
 

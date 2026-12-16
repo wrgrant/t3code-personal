@@ -15,6 +15,7 @@ import {
   formatCallTime,
   formatPause,
   idleVoiceCall,
+  LINK_UP_WAIT_MS,
   PAUSE_CHOICES_MS,
   pcmToBase64,
   stepPause,
@@ -61,9 +62,11 @@ interface Fake {
   /** The turn-cue options the local loop was given, and how often cues were quieted. */
   cues: Parameters<CallPlatform<string>["openLocal"]>[2]["cues"] | null;
   quieted: number;
+  /** Connects the newest peer's audio link, when the fake holds it (`holdLink`). */
+  linkUp: (() => void) | null;
 }
 
-function fakePlatform(options: { deny?: boolean; refuse?: string } = {}) {
+function fakePlatform(options: { deny?: boolean; refuse?: string; holdLink?: boolean } = {}) {
   const fake: Fake = {
     calls: [],
     server: { live: true, endReason: null, working: false },
@@ -81,6 +84,7 @@ function fakePlatform(options: { deny?: boolean; refuse?: string } = {}) {
     silences: [],
     cues: null,
     quieted: 0,
+    linkUp: null,
   };
   const platform: CallPlatform<string> = {
     request: async (_env, route, init) => {
@@ -123,6 +127,9 @@ function fakePlatform(options: { deny?: boolean; refuse?: string } = {}) {
       return {
         offer: async () => (index === 0 ? "offer" : `offer-${index + 1}`),
         accept: async () => undefined,
+        ...(options.holdLink === true
+          ? { connected: () => new Promise<void>((resolve) => (fake.linkUp = resolve)) }
+          : {}),
         stop: () => void (fake.stopped[index] = true),
       };
     },
@@ -147,7 +154,13 @@ function fakePlatform(options: { deny?: boolean; refuse?: string } = {}) {
 
 function setup(
   engine: "codex" | "local" = "codex",
-  options: { deny?: boolean; refuse?: string; pause?: () => number; cues?: () => boolean } = {},
+  options: {
+    deny?: boolean;
+    refuse?: string;
+    holdLink?: boolean;
+    pause?: () => number;
+    cues?: () => boolean;
+  } = {},
 ) {
   const store = memoryStore();
   const { fake, platform } = fakePlatform(options);
@@ -196,12 +209,48 @@ describe("the call controller", () => {
     await controller.startCall(thread);
     expect(fake.calls[0]).toEqual({
       route: "/api/personal/voice/call",
-      body: { threadId: "thread-1", sdp: "offer", engine: "codex" },
+      body: { threadId: "thread-1", sdp: "offer", engine: "codex", reportsReady: true },
     });
     expect(store.getState()).toMatchObject({ phase: "live", callId: "call-1", threadRef: thread });
     expect(lifecycle).toEqual(["live:call-1"]);
     fake.events?.({ type: "turn.delta" });
     expect(callStatus(store.getState(), 50_500)).toBe("speaking");
+  });
+
+  it("reports the audio link up once it connects, so the first words are heard", async () => {
+    const { fake, controller } = setup("codex", { holdLink: true });
+    await controller.startCall(thread, { ringId: "ring-1" });
+    const ready = () => fake.calls.filter((call) => call.route === "/api/personal/voice/ready");
+    // Live on the answer, but the link isn't up: the server still holds the opening.
+    expect(ready()).toEqual([]);
+    fake.linkUp?.();
+    await vi.waitFor(() =>
+      expect(ready()).toEqual([{ route: "/api/personal/voice/ready", body: { callId: "call-1" } }]),
+    );
+  });
+
+  it("reports the link up after a while even if it never says it connected", async () => {
+    vi.useFakeTimers();
+    try {
+      const { fake, controller } = setup("codex", { holdLink: true });
+      await controller.startCall(thread);
+      const ready = () => fake.calls.filter((call) => call.route === "/api/personal/voice/ready");
+      await vi.advanceTimersByTimeAsync(LINK_UP_WAIT_MS - 1);
+      expect(ready()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ready()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a hung-up call never reports its link up", async () => {
+    const { fake, controller } = setup("codex", { holdLink: true });
+    await controller.startCall(thread);
+    await controller.hangUp();
+    fake.linkUp?.();
+    for (let turn = 0; turn < 10; turn++) await Promise.resolve();
+    expect(fake.calls.some((call) => call.route === "/api/personal/voice/ready")).toBe(false);
   });
 
   it("hangs up: posts the hang-up, releases the mic, reports the end once", async () => {

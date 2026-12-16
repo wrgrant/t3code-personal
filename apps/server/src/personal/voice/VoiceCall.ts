@@ -46,6 +46,8 @@ const PAUSE_ROUTE = "/api/personal/voice/pause";
 const RECONNECT_ROUTE = "/api/personal/voice/reconnect";
 /** The client's mic: William speaking (repeated while he talks) or quiet. */
 const MIC_ROUTE = "/api/personal/voice/mic";
+/** The client's audio link is up: the call's first words can be said (broker `ready`). */
+const READY_ROUTE = "/api/personal/voice/ready";
 const LOCAL_HEAR_ROUTE = "/api/personal/voice/local/hear";
 const LOCAL_SPEECH_ROUTE = "/api/personal/voice/local/speech";
 const LOCAL_AUDIO_ROUTE = "/api/personal/voice/local/audio";
@@ -67,9 +69,12 @@ const StartBody = Schema.Struct({
   continuesCallId: Schema.optional(Schema.String),
   /** The agent's ring this call answers: the call opens with its reason and decision. */
   ringId: Schema.optional(Schema.String),
+  /** The client reports its audio link up on the ready route; the first words wait for it. */
+  reportsReady: Schema.optional(Schema.Boolean),
 });
 const ReconnectBody = Schema.Struct({ callId: Schema.String, sdp: Schema.String });
 const MicBody = Schema.Struct({ callId: Schema.String, speaking: Schema.Boolean });
+const ReadyBody = Schema.Struct({ callId: Schema.String });
 /** End-of-turn windows outside this range are clamped: shorter cuts him off, longer drags. */
 const END_OF_TURN_RANGE = { min: 300, max: 5_000 } as const;
 const clampEndOfTurn = (ms: number | undefined) =>
@@ -372,6 +377,7 @@ const routes = (broker: VoiceBroker, phoneCalls: PhoneCalls) =>
             body.value.ringId === undefined
               ? undefined
               : (phoneCalls.takeOpening(body.value.ringId) ?? undefined),
+            body.value.reportsReady === true,
           )
           .pipe(Effect.result);
         if (started._tag === "Failure") return failure(started.failure);
@@ -439,6 +445,23 @@ const routes = (broker: VoiceBroker, phoneCalls: PhoneCalls) =>
         );
         if (body._tag === "None") return HttpServerResponse.text("Bad Request", { status: 400 });
         const live = yield* broker.micActivity(body.value.callId, body.value.speaking);
+        return live
+          ? HttpServerResponse.jsonUnsafe({ ok: true })
+          : HttpServerResponse.text("Not Found", { status: 404 });
+      }),
+    ),
+    HttpRouter.add(
+      "POST",
+      READY_ROUTE,
+      Effect.gen(function* () {
+        yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const body = yield* request.json.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(ReadyBody)),
+          Effect.option,
+        );
+        if (body._tag === "None") return HttpServerResponse.text("Bad Request", { status: 400 });
+        const live = yield* broker.ready(body.value.callId);
         return live
           ? HttpServerResponse.jsonUnsafe({ ok: true })
           : HttpServerResponse.text("Not Found", { status: 404 });

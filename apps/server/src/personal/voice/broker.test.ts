@@ -6,7 +6,14 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
-import { type CallSnapshot, continuedLine, makeVoiceBroker, type VoiceDispatch } from "./broker.ts";
+import {
+  type CallSnapshot,
+  continuedLine,
+  makeVoiceBroker,
+  READY_FALLBACK_MS,
+  READY_SETTLE_MS,
+  type VoiceDispatch,
+} from "./broker.ts";
 import {
   DEFAULT_END_OF_TURN_MS,
   DELEGATION_WAIT_MS,
@@ -144,6 +151,83 @@ describe("voice call broker", () => {
       ]);
       assert.include(continuedLine("codex"), "Codex voice call was cut off");
     }),
+  );
+
+  it.effect("an answered ring's opening waits for the client's audio link, then goes first", () =>
+    Effect.gen(function* () {
+      const { broker, fake, events, settle } = yield* setup();
+      const opening = "William, this is David. The build broke. Ship it?";
+      const started = yield* broker.start(
+        "thread-1",
+        "offer",
+        "openai",
+        undefined,
+        undefined,
+        undefined,
+        opening,
+        true,
+      );
+      // The agent asks for approval before the phone's link is up: held behind the opening.
+      yield* Queue.offer(events, threadEvent("run.updated", { id: "run-1", status: "running" }));
+      yield* Queue.offer(
+        events,
+        threadEvent("turn-item.updated", {
+          type: "approval_request",
+          requestId: "req-1",
+          requestKind: "command",
+          prompt: "Delete the build folder",
+        }),
+      );
+      yield* settle;
+      yield* TestClock.adjust("5 seconds");
+      yield* settle;
+      assert.deepStrictEqual(fake.said, []);
+      assert.isTrue(yield* broker.ready(started.callId));
+      yield* settle;
+      // Said on the first tick (every 250 ms) after the settle.
+      yield* TestClock.adjust(READY_SETTLE_MS + 300);
+      yield* settle;
+      assert.strictEqual(fake.said.length, 2);
+      assert.deepStrictEqual(fake.said[0], { text: opening, delegationId: null });
+      assert.match(fake.said[1]?.text ?? "", /needs approval: Delete the build folder/);
+      // Once the link is up, the voice speaks straight away; a second report changes nothing.
+      yield* broker.ready(started.callId);
+      yield* settle;
+      assert.strictEqual(fake.said.length, 2);
+      assert.isFalse(yield* broker.ready("no-such-call"));
+    }),
+  );
+
+  it.effect("a client that never reports its link still hears the opening", () =>
+    Effect.gen(function* () {
+      const { broker, fake, settle } = yield* setup();
+      yield* broker.start(
+        "thread-1",
+        "offer",
+        "openai",
+        undefined,
+        undefined,
+        undefined,
+        "Hi.",
+        true,
+      );
+      yield* TestClock.adjust(READY_FALLBACK_MS - 500);
+      yield* settle;
+      assert.deepStrictEqual(fake.said, []);
+      yield* TestClock.adjust("1 second");
+      yield* settle;
+      assert.deepStrictEqual(fake.said, [{ text: "Hi.", delegationId: null }]);
+    }),
+  );
+
+  it.effect(
+    "a client that doesn't report its link (an older build) hears the opening at once",
+    () =>
+      Effect.gen(function* () {
+        const { broker, fake } = yield* setup();
+        yield* broker.start("thread-1", "offer", "openai", undefined, undefined, undefined, "Hi.");
+        assert.deepStrictEqual(fake.said, [{ text: "Hi.", delegationId: null }]);
+      }),
   );
 
   it.effect("a pause changed mid-call applies to William's next turn, with no restart", () =>
