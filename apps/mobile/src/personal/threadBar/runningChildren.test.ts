@@ -93,6 +93,45 @@ describe("runningChildren", () => {
     ];
     expect(runningChildren(parent, shells)).toEqual([]);
   });
+
+  it("adds children that need William or finished unseen, needs-you first, and leaves seen idle ones out", () => {
+    const shells = [
+      makeThreadShellFixture({
+        id: ThreadId.make("busy"),
+        title: "Busy",
+        ...subagentOf("parent"),
+        ...running("2026-01-01T00:00:00.000Z"),
+      }),
+      makeThreadShellFixture({
+        id: ThreadId.make("asks"),
+        title: "Asks",
+        ...subagentOf("parent"),
+        modelSelection: running("").modelSelection,
+      }),
+      makeThreadShellFixture({
+        id: ThreadId.make("done"),
+        title: "Done",
+        ...subagentOf("parent"),
+        modelSelection: running("").modelSelection,
+      }),
+      makeThreadShellFixture({
+        id: ThreadId.make("seen"),
+        title: "Seen",
+        ...subagentOf("parent"),
+        modelSelection: running("").modelSelection,
+      }),
+    ];
+    const result = runningChildren(parent, shells, (shell) => ({
+      status: shell.id === "asks" ? "input" : "ready",
+      unread: shell.id === "done",
+      icon: shell.id === "asks" ? { name: "questionmark.bubble" } : null,
+    }));
+    expect(result.map((child) => [child.title, child.mark, child.icon])).toEqual([
+      ["Asks", "needsYou", "questionmark.bubble"],
+      ["Busy", "working", null],
+      ["Done", "done", null],
+    ]);
+  });
 });
 
 describe("formatRunning", () => {

@@ -123,9 +123,13 @@ The fork's pieces of a thread row are parts William drags in upstream's row edit
 (Settings › Appearance) and the phone (Settings › Thread rows): **Time** (`age`, the age alone),
 **Quiet status** (`quietStatus`: the working dot, the needs-you, approval or request icon, the
 unread dot, the watch mark and settle-when-done mark, Settle on hover), **Divider** (`divider`, a
-thin vertical rule) and **Open work items** (`openWorkItems`, the thread's open item count, a
-trial). The quiet preset is `title`, the environment chip, terminals, issues, a spacer, `age` and
-`quietStatus`, with upstream's `time` hidden, and draws exactly the old one-line row. Any other
+thin vertical rule), **Open work items** (`openWorkItems`, the thread's open item count, a
+trial) and **Pin** (`pinned`, a pinned thread's pin). The quiet preset is `title`, the environment chip, terminals, issues, a spacer, `age` and
+`quietStatus`, with upstream's `time` and `pinned` hidden, and draws exactly the old one-line row.
+The phone's quiet status always takes a fixed 14 pt slot, empty or not, so the time lines up in one
+column; the desktop's already has a 24 px slot. In a row that shows the quiet status, the pin shows
+only where `pinned` is placed (`ownsPin`), as the desktop's quiet sidebar already hides it; a stock
+row keeps upstream's trailing pin. Any other
 layout draws upstream's cards, with the fork's parts in them. A layout saved before the parts
 existed gets them hidden (`withPersonalPartsHidden`), so an arranged row never shows its age twice.
 The phone's Thread rows page adds "Use the quiet row", which saves the preset; Reset still returns
@@ -143,7 +147,8 @@ the phone's own default.
   which polls the work index while `openWorkItems` is shown. Phone: `thread-list-items.tsx` gives
   the row's content a `personal` field (status, unread, icon) and hands unknown ids to
   `personalThreadRowItemNode` (`apps/mobile/src/personal/rowParts/`), and a shown quiet status
-  keeps upstream's status out of the trailing slot; `SettingsThreadRowsRouteScreen.tsx` mounts
+  keeps upstream's status out of the trailing slot, and `ownsPin` keeps upstream's trailing pin out
+  where the part owns it; `SettingsThreadRowsRouteScreen.tsx` mounts
   `QuietRowPreset`; `AgentsSection` runs the work-index poll.
 - **Why there:** upstream's part list is a closed `as const` list read by the validator, both
   editors and both renderers, with no registry; a spread at each list is the smallest extension.
@@ -280,10 +285,15 @@ Files: `apps/server/src/personal/agentRoles.ts`, `apps/web/src/personal/agents/`
 
 ### `mobileAgents`
 
-The phone's thread list splits like the desktop sidebar: the agent threads leave the list for a
-quiet "Agents" section above it. Rows show the name, a dot while the agent works, and a dim wake
-time only when it sleeps more than 2 hours, or a flagged time when it missed a wake. No counts.
-While a search runs, agents stay in the list so search finds them.
+The phone's thread list splits like the desktop sidebar: the agent threads leave the list for two
+sections above it, Agents (inner circle) and Area agents (collapsed by default), each under the
+desktop's rule header (`SectionHeader`: label, hairline, the collapsed section's loudest mark,
+chevron). Rows show the name, the thread rows' quiet status (`ShellQuietStatus` in
+`personal/rowParts/shellStatus.tsx`, the row rules applied to a shell: on a call, needs you,
+working, done and unread, nothing when seen), and a dim wake time only when it sleeps more than 2
+hours, or a flagged time when it missed a wake. No counts. The shelf reads every thread shell, not
+the list's: an agent launched by another agent sits under its parent and is missing from the
+navigation shells. While a search runs, agents stay in the list so search finds them.
 
 - **Hooks:** `features/home/HomeScreen.tsx` passes its threads through `useAgentSplit` before
   `useThreadListV2`, and renders `<AgentsSection>` at the end of the list header.
@@ -545,14 +555,35 @@ files, terminal and git pill, which William never uses on the phone.
 
 - **The button:** a numbered circle counting the thread's subagents (through `lineage`) and the
   tasks it delegated (through `delegatedFrom`, any environment), at any depth, that are at work by
-  the desktop sidebar's test (an active runtime not blocked on a thread wait). Its menu lists each
-  with title, provider, model, running time and state; a row opens that child thread. With none
-  running the bar shows nothing but upstream's More menu (side chats, background work), if any.
+  the desktop sidebar's test (an active runtime not blocked on a thread wait), need William, or
+  finished unseen, by the thread rows' rules (`shellRowContent`). Its menu lists them, needs-you
+  first: the needs-you symbol, a filled circle for working, an open one for done (a system menu
+  draws one color, so the subtitle says it too), then provider, model and running time; a row
+  opens that child thread. With none, the bar shows nothing but upstream's More menu, if any.
 - **Hook:** `ThreadHeader.tsx` passes the thread and its activity menu to `usePersonalThreadBar`
   and renders its actions and menus (four lines). `PERSONAL_THREAD_BAR = false` restores the pill.
 - **Tests:** `apps/mobile/src/personal/threadBar/runningChildren.test.ts`.
 
 Files: `apps/mobile/src/personal/threadBar/`, `apps/mobile/src/features/threads/ThreadHeader.tsx`
+
+### `phoneCallPill`
+
+Away from a live call's thread, the phone shows where the call is: a green pill in the top bar
+with the thread's name and the call time ("David · 3:12", the desktop's "← David · 3:12"), which
+opens the call's thread, and a phone mark in that thread's quiet status (thread rows, the Agents
+shelf). `voiceCallStore` writes the call into `activeCall.ts`, which holds no native code, so the
+thread list reads it without loading the call's audio stack. CallKit already names the call by
+the thread's title when it starts (`begin(title)`); renaming it mid-call needs a native
+`reportCall(with:updated:)` method.
+
+- **Hooks:** `WorkspaceToolbar.tsx` adds the pill as the home lists' innermost trailing toolbar
+  item, so it sits between the title and the search and compose buttons; `ThreadHeader.tsx` passes
+  `usePersonalThreadBar`'s `trailing` (the pill on any thread but the call's) to `AppBar`.
+- **Why there:** both bars build their native toolbar items inline, and the toolbar reads only
+  direct `Toolbar.Custom` children, so a mount point elsewhere can't place an item in it.
+- **Tests:** `apps/mobile/src/personal/voiceCall/activeCall.test.ts`.
+
+Files: `apps/mobile/src/personal/voiceCall/`, `apps/mobile/src/features/layout/workspace/WorkspaceToolbar.tsx`, `apps/mobile/src/features/threads/ThreadHeader.tsx`
 
 ### `phoneIncomingCalls`
 

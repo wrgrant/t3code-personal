@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { openWorkItemCount, QUIET_STORED_ROW_LAYOUT, withPersonalPartsHidden } from "./rowParts.ts";
+import {
+  openWorkItemCount,
+  ownsPin,
+  QUIET_STORED_ROW_LAYOUT,
+  withPersonalPartsHidden,
+} from "./rowParts.ts";
 import { readVoiceSettings } from "./voiceSettings.ts";
 
 describe("row parts", () => {
@@ -24,8 +29,23 @@ describe("row parts", () => {
       "quietStatus",
       "divider",
       "openWorkItems",
+      "pinned",
     ]);
     expect(withPersonalPartsHidden(QUIET_STORED_ROW_LAYOUT)).toBe(QUIET_STORED_ROW_LAYOUT);
+  });
+});
+
+describe("ownsPin", () => {
+  const layout = (shown: string[], hidden: string[]) => ({
+    top: shown.map((id) => ({ id })),
+    middle: [],
+    bottom: [],
+    hidden: hidden.map((id) => ({ id })),
+  });
+  it("takes the pin when the part is placed, or hidden in a quiet row; a stock row keeps upstream's", () => {
+    expect(ownsPin(layout(["title", "pinned", "quietStatus"], []))).toBe(true);
+    expect(ownsPin(layout(["title", "age", "quietStatus"], ["pinned"]))).toBe(true);
+    expect(ownsPin(layout(["title", "time"], ["quietStatus", "pinned"]))).toBe(false);
   });
 });
 

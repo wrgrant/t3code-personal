@@ -16,4 +16,5 @@ export const PERSONAL_SIDEBAR_ROW_ITEMS = [
   },
   { id: "divider", label: msg({ context: "a thin vertical line between row items" })`Divider` },
   { id: "openWorkItems", label: msg("Open work items") },
+  { id: "pinned", label: msg({ context: "a thread row part: the pin on a pinned thread" })`Pin` },
 ] as const satisfies ReadonlyArray<{ readonly id: PersonalRowItemId; readonly label: unknown }>;

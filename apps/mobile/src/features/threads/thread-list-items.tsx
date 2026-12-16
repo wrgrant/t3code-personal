@@ -2191,7 +2191,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       : null,
     subagents: thread.runningSubagentCount ?? 0,
     timeLabel,
-    personal: RowParts.personalRowContent(thread.id, status, statusLabel, isUnread && !syncing),
+    personal: RowParts.personalRowContent(thread, status, statusLabel, isUnread && !syncing),
     metrics,
     tone: {
       text: selected
@@ -2209,7 +2209,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   };
   const showsError =
     (rawStatus === "failed" || rawStatus === "limited") && Boolean(thread.runtime?.lastError);
-  const hasTopTrailing = Boolean(props.hasQueuedMessages || pinnedRow || hostPressure);
+  const trailingPin = pinnedRow && !RowParts.ownsPin(rowLayout);
+  const hasTopTrailing = Boolean(props.hasQueuedMessages || trailingPin || hostPressure);
   const statusNode = pendingSync ? (
     <Text className={cn("text-xs", rowItemContent.tone.time)}>{pendingLabel}</Text>
   ) : showsWoke ? (
@@ -2299,7 +2300,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         hasTopTrailing ? (
           <>
             {props.hasQueuedMessages ? <QueuedMessageIcon selected={selected} /> : null}
-            {pinnedRow ? (
+            {trailingPin ? (
               <SymbolView
                 name="pin"
                 size={11}

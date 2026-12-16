@@ -42,6 +42,7 @@ describe("the quiet row preset", () => {
       "time",
       "divider",
       "openWorkItems",
+      "pinned",
     ]);
     expect(isDefaultSidebarRowLayout(DEFAULT_SIDEBAR_ROW_LAYOUT)).toBe(true);
     // Reset in Settings saves `{}`, so a later change to the preset still reaches William.

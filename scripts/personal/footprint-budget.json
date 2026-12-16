@@ -568,9 +568,9 @@
       "why": "app.config.ts builds the Expo config inline and exports it; one wrapper on the export is the only place a fork build can set its update server, code signing and CallKit's voip mode."
     },
     "apps/mobile/src/features/threads/ThreadHeader.tsx": {
-      "lines": 6,
-      "feature": "phoneThreadBar",
-      "why": "ThreadHeader builds the app bar's actions and menus inline; the phone's subagents button replaces them where they are passed to AppBar."
+      "lines": 7,
+      "feature": ["phoneThreadBar", "phoneCallPill"],
+      "why": "ThreadHeader builds the app bar's actions and menus inline; the phone's subagents button replaces them where they are passed to AppBar, and the call pill rides in as the bar's trailing item."
     },
     "apps/mobile/src/features/cloud/AccountView.tsx": {
       "lines": 3,
@@ -628,9 +628,9 @@
       "why": "The per-tab scroll-offset record is typed over every tab, so Work needs its entry."
     },
     "apps/mobile/src/features/layout/workspace/WorkspaceToolbar.tsx": {
-      "lines": 1,
-      "feature": "mobileWorkPage",
-      "why": "The search-label record is indexed by the selected tab, so Work needs an entry to typecheck; the Work tab draws its own search."
+      "lines": 4,
+      "feature": ["mobileWorkPage", "phoneCallPill"],
+      "why": "The search-label record is indexed by the selected tab, so Work needs an entry to typecheck; the Work tab draws its own search. The home lists' trailing toolbar items are built inline as native toolbar children, so the call pill joins them there as a Toolbar.Custom (a wrapper component isn't read as a toolbar item)."
     },
     "apps/mobile/src/features/layout/workspace/WorkspaceRootScreen.android.tsx": {
       "lines": 2,
@@ -648,9 +648,9 @@
       "why": "Settings → Navigation tabs lists only upstream's optional entries, so it reads the fork's list, which adds Work, and Work is shown and hidden there like the others."
     },
     "apps/mobile/src/features/threads/thread-list-items.tsx": {
-      "lines": 11,
+      "lines": 16,
       "feature": ["rowParts"],
-      "why": "The phone row's item switch and content are built here: the fork's parts draw through a default case, the row passes them its status, and a shown quiet status keeps upstream's status out of the trailing slot."
+      "why": "The phone row's item switch and content are built here: the fork's parts draw through a default case, the row passes them its status, a shown quiet status keeps upstream's status out of the trailing slot, and the `pinned` part keeps upstream's trailing pin out of rows where it owns the pin."
     },
     "apps/mobile/src/Stack.tsx": {
       "lines": 7,

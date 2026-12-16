@@ -1,7 +1,12 @@
+import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-status";
-import { type AgentRole, agentRowNote } from "@t3tools/shared/personal/agentRows";
-import { useGT } from "gt-react-native";
+import {
+  type AgentRole,
+  agentRowNote,
+  splitAgentSections,
+} from "@t3tools/shared/personal/agentRows";
+import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
 
@@ -11,62 +16,130 @@ import { useNowMinuteMs } from "../../lib/clock";
 import { cn } from "../../lib/cn";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { usePersonalRowPartsPoll } from "../rowParts/rowParts";
-import { useAgentWakes } from "./agentRolesStore";
+import { environmentThreadShells } from "../../state/threads";
+import { ShellQuietStatus, shellRowContent } from "../rowParts/shellStatus";
+import { useAgentRoles, useAgentWakes } from "./agentRolesStore";
+import { SectionHeader } from "./SectionHeader";
 
-interface Agent<T> {
-  readonly thread: T;
+interface Agent {
+  readonly thread: EnvironmentThreadShell;
   readonly role: AgentRole;
   readonly title: string;
 }
 
-// Collapsing is rare and per session; it lives as long as the app does.
-let expandedForSession = true;
+/** `useAgentSplit` hands this while a search runs: agents stay in the list, the shelf hides. */
+export const SEARCHING_AGENTS: ReadonlyArray<Agent> = Object.freeze([]);
+
+// Collapsing is rare and per session; it lives as long as the app does. Area agents run on their
+// own and William opens one now and then, so that section starts collapsed, as on desktop.
+const expandedForSession: Record<AgentRole, boolean> = { inner: true, area: false };
 
 /**
- * The Agents shelf, as on desktop: the standing agent threads, apart from ordinary work. Quiet
- * rows: a name, a working dot while it runs, and a dim wake time only when it sleeps a while, or a
- * flagged time when it missed a wake. No counts.
+ * Every agent thread, from all of the phone's thread shells, as the desktop shelf reads them: an
+ * area agent launched by another agent sits under its parent and is left out of the thread list's
+ * own shells, so the shelf can't take its agents from the list.
  */
-export function AgentsSection<T extends EnvironmentThreadShell>(props: {
-  readonly agents: ReadonlyArray<Agent<T>>;
+function useAllAgents(): ReadonlyArray<Agent> {
+  const roles = useAgentRoles();
+  const shells = useAtomValue(environmentThreadShells.threadShellsAtom);
+  const agents: Agent[] = [];
+  for (const thread of shells) {
+    if (thread.archivedAt !== null) continue;
+    const role = roles[scopedThreadKey(thread.environmentId, thread.id)];
+    if (role !== undefined) agents.push({ thread, role, title: thread.title });
+  }
+  return agents;
+}
+
+/**
+ * The Agents shelf, as on desktop: the standing agent threads, apart from ordinary work, in two
+ * sections, Agents (inner circle) and Area agents, each under the desktop's rule header. Quiet
+ * rows: a name, the thread rows' quiet status (on a call, needs you, working, done and unread),
+ * and a dim wake time only when it sleeps a while, or a flagged time when it missed a wake.
+ */
+export function AgentsSection(props: {
+  readonly agents: ReadonlyArray<Agent>;
   readonly selectedThreadKey: string | null;
   readonly pane: "sidebar" | "screen";
-  readonly onSelect: (thread: T) => void;
+  readonly onSelect: (thread: EnvironmentThreadShell) => void;
 }) {
   const gt = useGT();
-  const [expanded, setExpanded] = useState(expandedForSession);
+  const all = useAllAgents();
+  usePersonalRowPartsPoll();
+  if (props.agents === SEARCHING_AGENTS || all.length === 0) return null;
+  const { inner, area } = splitAgentSections(all);
+  return (
+    <View className="pb-2" testID="personal-agents-section">
+      <AgentGroup
+        role="inner"
+        label={gt({ context: "sidebar section" })`Agents`}
+        agents={inner}
+        selectedThreadKey={props.selectedThreadKey}
+        pane={props.pane}
+        onSelect={props.onSelect}
+      />
+      <AgentGroup
+        role="area"
+        label={gt({ context: "sidebar section" })`Area agents`}
+        agents={area}
+        selectedThreadKey={props.selectedThreadKey}
+        pane={props.pane}
+        onSelect={props.onSelect}
+      />
+    </View>
+  );
+}
+
+/** The collapsed header's mark: the loudest row's own quiet status, so it reads the same. */
+function loudest(agents: ReadonlyArray<Agent>, m: ReturnType<typeof useMessages>): Agent | null {
+  let best: Agent | null = null;
+  let bestRank = 0;
+  for (const agent of agents) {
+    const content = shellRowContent(agent.thread, m, false);
+    const rank = content.icon
+      ? 3
+      : content.status === "working" || content.status === "preparing"
+        ? 1
+        : content.unread
+          ? 2
+          : 0;
+    if (rank > bestRank) {
+      best = agent;
+      bestRank = rank;
+    }
+  }
+  return best;
+}
+
+function AgentGroup(props: {
+  readonly role: AgentRole;
+  readonly label: string;
+  readonly agents: ReadonlyArray<Agent>;
+  readonly selectedThreadKey: string | null;
+  readonly pane: "sidebar" | "screen";
+  readonly onSelect: (thread: EnvironmentThreadShell) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const [expanded, setExpanded] = useState(expandedForSession[props.role]);
   const wakes = useAgentWakes();
   const nowMs = useNowMinuteMs();
-  usePersonalRowPartsPoll();
   if (props.agents.length === 0) return null;
   const sidebar = props.pane === "sidebar";
   const muted = sidebar ? "text-drawer-foreground-muted" : "text-foreground-muted";
+  const flagged = expanded ? null : loudest(props.agents, m);
   return (
-    <View className="pb-2" testID="personal-agents-section">
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded }}
-        accessibilityLabel={gt`Agents`}
-        className={cn("min-h-8 flex-row items-center gap-2", sidebar ? "px-3" : "px-5")}
-        onPress={() => {
-          expandedForSession = !expanded;
+    <View testID={`personal-agents-${props.role}`}>
+      <SectionHeader
+        label={props.label}
+        expanded={expanded}
+        pane={props.pane}
+        onToggle={() => {
+          expandedForSession[props.role] = !expanded;
           setExpanded(!expanded);
         }}
-        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
-      >
-        <Text className={cn("min-w-0 flex-1 text-xs font-t3-medium", muted)} numberOfLines={1}>
-          {gt`Agents`}
-        </Text>
-        <SymbolView
-          name="chevron.down"
-          size={12}
-          tintColorClassName={
-            sidebar ? "accent-drawer-foreground-muted" : "accent-foreground-muted"
-          }
-          type="monochrome"
-          style={{ transform: [{ rotate: expanded ? "0deg" : "-90deg" }] }}
-        />
-      </Pressable>
+        accessory={flagged ? <ShellQuietStatus shell={flagged.thread} /> : null}
+      />
       {expanded
         ? props.agents.map(({ thread, title }) => {
             const key = scopedThreadKey(thread.environmentId, thread.id);
@@ -115,7 +188,7 @@ export function AgentsSection<T extends EnvironmentThreadShell>(props: {
                 >
                   {title}
                 </Text>
-                {working ? <View className="size-2 rounded-full bg-primary" /> : null}
+                <ShellQuietStatus shell={thread} />
                 {note === null ? null : (
                   <View className="flex-row items-center gap-1">
                     {note.kind === "overdue" ? (

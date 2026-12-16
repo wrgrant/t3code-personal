@@ -15,6 +15,8 @@ export const PERSONAL_ROW_ITEM_IDS = [
   "divider",
   // How many work items the thread owns that are still open. A trial.
   "openWorkItems",
+  // The pin on a pinned thread. Rows that show the quiet status draw it only where this is placed.
+  "pinned",
 ] as const;
 export type PersonalRowItemId = (typeof PERSONAL_ROW_ITEM_IDS)[number];
 
@@ -40,6 +42,7 @@ export const QUIET_STORED_ROW_LAYOUT: DefaultStoredSidebarRowLayout = {
     "time",
     "divider",
     "openWorkItems",
+    "pinned",
   ],
 };
 
@@ -59,9 +62,27 @@ export function withPersonalPartsHidden<T extends Readonly<Record<string, Readon
     : { ...stored, hidden: [...(stored.hidden ?? []), ...missing] };
 }
 
+/**
+ * True when the `pinned` part owns a row's pin, so upstream's trailing pin stays out: the part is
+ * placed in a line, or hidden in a row that shows the quiet status (the desktop's quiet sidebar
+ * hides the pin too). A stock row, with both hidden, keeps upstream's pin.
+ */
+export function ownsPin(layout: {
+  readonly [line in "top" | "middle" | "bottom" | "hidden"]: ReadonlyArray<{ readonly id: string }>;
+}): boolean {
+  const has = (line: ReadonlyArray<{ readonly id: string }>, id: string) =>
+    line.some((token) => token.id === id);
+  return (
+    has(layout.top, "pinned") ||
+    has(layout.middle, "pinned") ||
+    has(layout.bottom, "pinned") ||
+    !has(layout.hidden, "quietStatus")
+  );
+}
+
 /** Appended to upstream's guide for agents (`t3_theme_read`). */
 export const PERSONAL_ROW_LAYOUT_GUIDE =
-  "Fork parts: `age` is how long ago the thread was active, alone. `quietStatus` is the quiet status: a working dot, a needs-you or approval icon, an unread dot, and Settle on hover. `divider` is a thin rule. `openWorkItems` counts the thread's open work items. Hide `time` when you place `age` and `quietStatus`, or the row shows its age twice.";
+  "Fork parts: `age` is how long ago the thread was active, alone. `quietStatus` is the quiet status: a working dot, a needs-you or approval icon, an unread dot, and Settle on hover. `divider` is a thin rule. `openWorkItems` counts the thread's open work items. `pinned` is a pinned thread's pin; in a row that shows `quietStatus`, the pin shows only where `pinned` is placed. Hide `time` when you place `age` and `quietStatus`, or the row shows its age twice.";
 
 /** The `openWorkItems` part's number: the thread's own items not yet done or dropped. */
 export function openWorkItemCount(

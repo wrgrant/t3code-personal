@@ -19,6 +19,7 @@ import { mediaDevices, type MediaStream, RTCPeerConnection } from "react-native-
 
 import { requestEnvironmentRoute } from "../environmentRoute";
 import { type AudioRoute, nativeCall } from "./nativeCall";
+import { setActiveCall } from "./activeCall";
 import { createPauseSetting } from "./pauseSetting";
 import { pushVoiceSettings } from "../settings/voiceSettingsSync";
 
@@ -54,6 +55,9 @@ const pauseSetting = createPauseSetting({
   },
 });
 
+/** The call's name in CallKit: the thread's title when it started. */
+let callTitle = "";
+
 let state: PhoneCallState = {
   ...(idleVoiceCall as VoiceCallState<ScopedThreadRef>),
   callKit: false,
@@ -71,6 +75,7 @@ const store: CallStore<ScopedThreadRef> & { getState: () => PhoneCallState } = {
     state = { ...state, ...patch };
     for (const listener of listeners) listener();
     syncRefresh();
+    syncActiveCall();
   },
 };
 
@@ -214,7 +219,14 @@ function phonePlatform(
   };
 }
 
-let callTitle = "";
+function syncActiveCall() {
+  const { phase, threadRef, startedAt } = state;
+  setActiveCall(
+    (phase === "connecting" || phase === "live") && threadRef !== null
+      ? { threadRef, title: callTitle, startedAt: phase === "live" ? startedAt : null }
+      : null,
+  );
+}
 /** The agent's ring the starting call answers; its CallKit call is already up. */
 let callRingId: string | null = null;
 

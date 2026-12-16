@@ -7,6 +7,7 @@ import { AppState } from "react-native";
 
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
+import { SEARCHING_AGENTS } from "./AgentsSection";
 import { refreshAgentRoles, refreshAgentWakes, useAgentRoles } from "./agentRolesStore";
 
 /** Roles rarely change, and wakes are minutes apart: a slow poll, and a refresh on foreground. */
@@ -71,5 +72,6 @@ export function useAgentSplit<T extends EnvironmentThreadShell>(
     split.agents.map(({ thread }) => `${thread.environmentId}\t${thread.id}`).join("\n"),
     refreshWakes,
   );
-  return split;
+  // The shelf reads every agent itself (`AgentsSection`); this only says whether a search hides it.
+  return { threads: split.threads, agents: searching ? SEARCHING_AGENTS : split.agents };
 }

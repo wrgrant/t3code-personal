@@ -11,6 +11,7 @@ import { cn } from "../../lib/cn";
 import type { ThreadRowItemContent } from "../../features/threads/thread-list-items";
 import { useThreadRowLayout } from "../../features/threads/thread-row-layout";
 import type { ThreadListStatus } from "../../features/threads/threadList";
+import { useIsCallThread } from "../voiceCall/activeCall";
 import { useWorkIndex, useWorkIndexPoll } from "../work/workIndexStore";
 
 /** What the fork's parts need from a phone row; the settings chips draw a sample without it. */
@@ -18,6 +19,7 @@ export interface PersonalRowContent {
   readonly threadId: string;
   readonly status: ThreadListStatus;
   readonly unread: boolean;
+  readonly pinned: boolean;
   /** The row's status icon, for the statuses that ask something of William or failed. */
   readonly icon: {
     readonly name: AppSymbolName;
@@ -37,7 +39,7 @@ const ICON_STATUSES: ReadonlySet<ThreadListStatus> = new Set([
 ]);
 
 export function personalRowContent(
-  threadId: string,
+  thread: { readonly id: string; readonly pinnedAt?: unknown },
   status: ThreadListStatus,
   label:
     | {
@@ -50,9 +52,10 @@ export function personalRowContent(
   unread: boolean,
 ): PersonalRowContent {
   return {
-    threadId,
+    threadId: thread.id,
     status,
     unread,
+    pinned: thread.pinnedAt != null,
     icon:
       label && ICON_STATUSES.has(status)
         ? { name: label.icon, tint: label.iconTintClassName, label: label.label ?? status }
@@ -64,8 +67,12 @@ const SAMPLE: PersonalRowContent = {
   threadId: "",
   status: "working",
   unread: false,
+  pinned: true,
   icon: null,
 };
+
+/** The quiet status's slot: as wide as its widest mark, so the time lines up on every row. */
+const STATUS_SLOT = 14;
 
 /**
  * How a phone row draws the fork's parts, the phone's twin of the web's `rowParts.tsx`. Upstream's
@@ -83,7 +90,19 @@ export function personalThreadRowItemNode(
         <Text className={cn("text-xs tabular-nums", content.tone.time)}>{content.timeLabel}</Text>
       ) : null;
     case "quietStatus":
-      return <QuietStatus personal={personal} />;
+      // Always the same width, empty or not: a missing mark must not slide the time over.
+      return (
+        <View
+          style={{ width: STATUS_SLOT, height: STATUS_SLOT }}
+          className="items-center justify-center"
+        >
+          <QuietStatus personal={personal} environmentId={content.environmentId} />
+        </View>
+      );
+    case "pinned":
+      return personal.pinned ? (
+        <SymbolView name="pin" size={11} tintColorClassName={content.tone.icon} type="monochrome" />
+      ) : null;
     case "divider":
       return <View className="h-3 w-px bg-border" style={{ alignSelf: "center" }} />;
     case "openWorkItems":
@@ -99,13 +118,33 @@ export function personalThreadRowItemNode(
   }
 }
 
+export { ownsPin } from "@t3tools/shared/personal/rowParts";
+
 /** True when a layout shows the quiet status, which then carries the row's status. */
 export const showsQuietStatus = (layout: { readonly hidden: ReadonlyArray<SidebarRowToken> }) =>
   !layout.hidden.some((token) => token.id === "quietStatus");
 
-function QuietStatus(props: { personal: PersonalRowContent }) {
+/**
+ * The quiet status, one mark or none: the call in progress, then what asks something of William
+ * (needs you, approval, failure), then working, then done and unread. Every phone list that shows
+ * a thread's status draws this (the thread rows, the Agents section, the thread bar's children).
+ */
+export function QuietStatus(props: { personal: PersonalRowContent; environmentId: string }) {
   const gt = useGT();
   const { personal } = props;
+  const onCall = useIsCallThread(props.environmentId, personal.threadId);
+  if (onCall && personal.threadId !== "") {
+    return (
+      <View accessibilityLabel={gt({ context: "thread status" })`On a call`} accessible>
+        <SymbolView
+          name={{ ios: "phone.fill", android: "smartphone" }}
+          size={12}
+          tintColorClassName="accent-adaptive-emerald-600-400"
+          type="monochrome"
+        />
+      </View>
+    );
+  }
   if (personal.icon) {
     return (
       <View accessibilityLabel={personal.icon.label} accessible>

@@ -175,6 +175,7 @@ export function ThreadHeader(props: {
       }
       actions={personalBar.actions}
       menus={personalBar.menus}
+      trailing={"trailing" in personalBar ? personalBar.trailing : undefined}
       hideBottomBorder
     />
   );
