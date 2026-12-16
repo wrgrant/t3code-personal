@@ -168,6 +168,7 @@ import {
 import { ShowcaseReadyMarker } from "./features/showcase/ShowcaseCaptureCoordinator";
 import { immersiveRoute, modalRoute, pageRoute, sheetRoute } from "./features/layout/route-options";
 import { deriveLayout } from "./lib/layout";
+import { opaqueThreadHeader } from "./personal/threadHeader/opaqueThreadHeader";
 import { useNativeLayoutMetrics } from "./native/native-layout-metrics";
 import { isPresentedRoute } from "./native/workspace-stack-projection";
 import { workspaceDetailRouter } from "./features/layout/workspace/workspace-detail-selection";
@@ -692,7 +693,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
     Thread: createNativeStackScreen({
       screen: ThreadRouteScreen,
       linking: { path: "threads/:environmentId?/:threadId?", alias: ["new/draft"] },
-      options: pageRoute({ duoMinimize: "onScrollUp" }),
+      options: opaqueThreadHeader(pageRoute({ duoMinimize: "onScrollUp" })),
     }),
     NewTaskProject: createNativeStackScreen({
       screen: NewTaskRouteScreen,

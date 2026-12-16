@@ -653,9 +653,14 @@
       "why": "The phone row's item switch and content are built here: the fork's parts draw through a default case, the row passes them its status, a shown quiet status keeps upstream's status out of the trailing slot, and the `pinned` part keeps upstream's trailing pin out of rows where it owns the pin."
     },
     "apps/mobile/src/Stack.tsx": {
-      "lines": 7,
-      "feature": ["mobilePersonalSettings"],
-      "why": "Settings pages are static screens in this navigator config with no registry, so Settings › Personal costs one screen entry and its title."
+      "lines": 10,
+      "feature": ["mobilePersonalSettings", "mobileThreadHeader"],
+      "why": "Settings pages and route options are static entries in this navigator config with no registry, so Settings › Personal costs one screen entry and its title, and the thread page's opaque bar wraps its route options."
+    },
+    "apps/mobile/src/native/V5StackHeader.ios.tsx": {
+      "lines": 5,
+      "feature": "mobileThreadHeader",
+      "why": "The bar's UIKit appearance is built only here, so the thread page's opaque background and divider pass through one hook."
     },
     "packages/client-runtime/src/threadRowLayout.ts": {
       "lines": 6,
