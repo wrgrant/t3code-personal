@@ -29,6 +29,7 @@ import { CodexInstallation } from "../../provider/CodexInstallation.ts";
 import { initialRelayState, type RelayState } from "./relay.ts";
 import { type LocalVoiceSession, makeLocalEngine } from "./localEngine.ts";
 import * as LocalSpeechSynthesis from "../../speech/LocalSpeechSynthesis.ts";
+import { removeSpeechFillerWords } from "../../speech/fillerWords.ts";
 import * as SpeechService from "../../speech/SpeechService.ts";
 import type { PhoneCalls } from "../phoneCalls/PhoneCalls.ts";
 import * as PhoneCallsHttp from "../phoneCalls/http.ts";
@@ -63,6 +64,8 @@ const StartBody = Schema.Struct({
   engine: Schema.optional(Schema.Literals(VOICE_ENGINES)),
   /** How long William's silence ends his turn (Settings › Personal); the server default if absent. */
   endOfTurnMs: Schema.optional(Schema.Number),
+  /** Whether finished words end his turn sooner than the pause (Settings › Personal); on if absent. */
+  dynamicTurn: Schema.optional(Schema.Boolean),
   /** The engine of a call that was cut off, when this call continues it. */
   continuesFrom: Schema.optional(Schema.Literals(VOICE_ENGINES)),
   /** That call's id: the words it held open this call's first turn. */
@@ -147,10 +150,15 @@ const make = Effect.gen(function* () {
       Effect.map((model) => (model === null ? NO_LOCAL_VOICE : null)),
       Effect.catchCause(() => Effect.succeed(null)),
     ),
+    // Fillers stay in what's heard ("um" says he hasn't finished) and leave what's sent.
     transcribe: (pcm) =>
       speech
-        .transcribe(pcm, DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS)
+        .transcribe(pcm, {
+          ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+          speechRemoveFillerWords: false,
+        })
         .pipe(Effect.mapError((error) => ({ message: error.message }))),
+    clean: (text) => removeSpeechFillerWords(text, "en"),
     synthesize: Effect.fn("synthesize")(function* (text: string) {
       const model = yield* localVoiceModel;
       if (model === null) return yield* Effect.fail({ message: NO_LOCAL_VOICE });
@@ -378,6 +386,7 @@ const routes = (broker: VoiceBroker, phoneCalls: PhoneCalls) =>
               ? undefined
               : (phoneCalls.takeOpening(body.value.ringId) ?? undefined),
             body.value.reportsReady === true,
+            body.value.dynamicTurn,
           )
           .pipe(Effect.result);
         if (started._tag === "Failure") return failure(started.failure);

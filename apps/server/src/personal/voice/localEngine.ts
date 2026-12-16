@@ -25,6 +25,11 @@ export interface LocalHeard {
   readonly echo: boolean;
   /** A final turn went to the call (the client's "received" cue waits on this). */
   readonly turn: boolean;
+  /**
+   * For a piece of a turn still going: the turn's words so far as heard, fillers kept, so the
+   * client can judge whether he has finished (dynamic end of turn).
+   */
+  readonly soFar?: string;
 }
 
 export interface LocalVoiceSession extends VoiceEngineSession {
@@ -54,7 +59,10 @@ export interface LocalVoiceError {
 }
 
 export interface LocalEngineDeps {
+  /** The words as heard, fillers ("um") kept: they tell whether he has finished a thought. */
   readonly transcribe: (pcm: Uint8Array) => Effect.Effect<string, LocalVoiceError>;
+  /** The words as sent to the thread, fillers removed; omitted, sent as heard. */
+  readonly clean?: (text: string) => string;
   readonly synthesize: (text: string) => Effect.Effect<Uint8Array, LocalVoiceError>;
   /** Why nothing can be synthesized (no voice installed), checked at call start; null when fine. */
   readonly synthesisProblem?: Effect.Effect<string | null>;
@@ -80,6 +88,16 @@ export function isEcho(heard: string, recent: ReadonlyArray<string>): boolean {
   const said = new Set(recent.flatMap(words));
   const overlap = heardWords.filter((word) => said.has(word)).length;
   return overlap / heardWords.length >= ECHO_OVERLAP;
+}
+
+/**
+ * Joins a piece of a turn to the words before it. A piece cut at a pause is transcribed as if it
+ * began a sentence; when the words before it didn't end one, its capital goes ("I want you to make").
+ */
+export function joinPiece(held: string, piece: string): string {
+  if (held === "") return piece;
+  const continues = !/[.!?]$/.test(held) && /^[A-Z][a-z]/.test(piece);
+  return `${held} ${continues ? `${piece[0]!.toLowerCase()}${piece.slice(1)}` : piece}`.trim();
 }
 
 export function makeLocalEngine(deps: LocalEngineDeps) {
@@ -109,8 +127,10 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
       let items: Array<LocalSpeechItem> = [];
       let nextItem = 0;
       let utterances = 0;
-      // The pieces of a long turn heard so far, sent as one turn when it ends.
+      // The pieces of a long turn heard so far, sent as one turn when it ends; `heldRaw` as heard.
       let held = "";
+      let heldRaw = "";
+      const clean = deps.clean ?? ((text: string) => text);
       const audio = new Map<number, Uint8Array>();
       const say = (text: string) => {
         const trimmed = text.trim();
@@ -135,7 +155,8 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
           sessions.delete(id);
         },
         hear: (pcm, continues = false, alsoSaid = []) =>
-          deps.transcribe(pcm).pipe(
+          // A turn's end after a judged pause is only silence: nothing to transcribe.
+          (pcm.byteLength === 0 ? Effect.succeed("") : deps.transcribe(pcm)).pipe(
             Effect.map((text): LocalHeard => {
               const raw = text.trim();
               const recent = [
@@ -143,18 +164,21 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
                 ...alsoSaid.filter(isTurnCueText),
               ];
               const echo = raw !== "" && isEcho(raw, recent);
-              const heard = echo ? "" : raw;
+              const said = echo ? "" : raw;
+              const heard = clean(said).trim();
               if (heard !== "")
                 onEvent?.(
                   { type: "input-transcript", delta: ` ${heard}`, startMs: 0, endMs: 0 },
                   undefined,
                 );
               if (continues) {
-                held = `${held} ${heard}`.trim();
-                return { text: heard, echo, turn: false };
+                held = joinPiece(held, heard);
+                heldRaw = `${heldRaw} ${said}`.trim();
+                return { text: heard, echo, turn: false, soFar: heldRaw };
               }
-              const turn = `${held} ${heard}`.trim();
+              const turn = joinPiece(held, heard).trim();
               held = "";
+              heldRaw = "";
               if (turn !== "")
                 onEvent?.(
                   { type: "delegation", id: `utt-${++utterances}`, offsetMs: 0, text: turn },

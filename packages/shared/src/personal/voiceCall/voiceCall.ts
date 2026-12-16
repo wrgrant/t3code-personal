@@ -30,7 +30,15 @@ export const PHONE_DEVICE_ROUTE = "/api/personal/phone/device";
 /** What became of a ring on the phone: answered, declined or missed. */
 export const PHONE_RING_ROUTE = "/api/personal/phone/ring";
 
-export { createSpeechActivity } from "./utteranceDetector.ts";
+export { createSpeechActivity, MIC_QUIET_HANG_MS } from "./utteranceDetector.ts";
+export {
+  DYNAMIC_COMPLETE_MS,
+  DYNAMIC_PAUSE_MS,
+  DYNAMIC_UNSURE_MS,
+  judgeTurnEnding,
+  turnWaitMs,
+  type TurnEnding,
+} from "./turnEnd.ts";
 export {
   CUE_ECHO_WINDOW_MS,
   isTurnCueText,
@@ -264,6 +272,11 @@ export interface LocalVoiceRoutes {
 export interface LocalHearResult {
   /** The server accepted a final turn and sent it on. */
   readonly turn: boolean;
+  /**
+   * For a piece of a turn still going: every word of the turn so far, fillers kept, for the
+   * client's dynamic end of turn to judge. Older servers leave it out.
+   */
+  readonly soFar?: string;
 }
 
 /** The local engine's running audio loop. */
@@ -298,6 +311,8 @@ export interface CallPlatform<Microphone, EnvironmentId extends string = string>
       readonly onSpeaking: () => void;
       /** The pause that ends an utterance; omitted, the detector's default. */
       readonly endSilenceMs?: number | undefined;
+      /** Finished words end the turn sooner than `endSilenceMs` (`turnEnd.ts`). */
+      readonly dynamicTurn?: boolean | undefined;
       /** Turn cues; omitted, none play. */
       readonly cues?: LocalTurnCueOptions | undefined;
     },
@@ -408,6 +423,8 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
   readonly endOfTurnMs?: () => number | undefined;
   /** Whether the local engine plays turn cues (the shared `turnCues` setting); omitted, none. */
   readonly turnCues?: () => boolean;
+  /** Dynamic end of turn (the shared `dynamicTurn` setting); omitted, on. */
+  readonly dynamicTurn?: () => boolean;
   /** The wall clock, for the call bar's times. */
   readonly now: () => number;
   readonly onLive?: (callId: string) => void;
@@ -579,6 +596,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         sdp,
         engine,
         endOfTurnMs: input.endOfTurnMs?.(),
+        dynamicTurn: input.dynamicTurn?.() ?? true,
         continuesFrom: continues?.from,
         continuesCallId: continues?.callId ?? undefined,
         ringId,
@@ -656,8 +674,11 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
               }),
               timeoutMs: 30_000,
             },
-          )) as { turn?: boolean } | null;
-          return { turn: heard?.turn === true };
+          )) as { turn?: boolean; soFar?: string } | null;
+          return {
+            turn: heard?.turn === true,
+            ...(typeof heard?.soFar === "string" ? { soFar: heard.soFar } : {}),
+          };
         },
         cue: async (kind, index) =>
           (
@@ -685,6 +706,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         onHeard: () => store.setState({ heardAt: input.now() }),
         onSpeaking: () => store.setState({ voiceAt: input.now() }),
         endSilenceMs: input.endOfTurnMs?.(),
+        dynamicTurn: input.dynamicTurn?.() ?? true,
         cues:
           input.turnCues === undefined
             ? undefined

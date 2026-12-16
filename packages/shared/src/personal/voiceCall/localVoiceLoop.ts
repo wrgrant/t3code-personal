@@ -1,6 +1,12 @@
+import { DYNAMIC_PAUSE_MS, turnWaitMs } from "./turnEnd.ts";
 import { createTurnCues, type TurnCues } from "./turnCues.ts";
-import { createUtteranceDetector } from "./utteranceDetector.ts";
-import type { LocalSpeechItem, LocalTurnCueOptions, LocalVoiceRoutes } from "./voiceCall.ts";
+import { createUtteranceDetector, DEFAULT_END_SILENCE_MS } from "./utteranceDetector.ts";
+import type {
+  LocalHearResult,
+  LocalSpeechItem,
+  LocalTurnCueOptions,
+  LocalVoiceRoutes,
+} from "./voiceCall.ts";
 
 /**
  * The local engine's client loop, shared by the web app and the phone: finds William's utterances
@@ -40,6 +46,11 @@ export function createLocalVoiceLoop(input: {
   readonly onError?: (message: string) => void;
   /** Silence that ends an utterance; omitted, the detector's default. */
   readonly endSilenceMs?: number | undefined;
+  /**
+   * Dynamic end of turn (`turnEnd.ts`): at a short pause the words so far are heard and judged,
+   * and a finished thought ends the turn sooner than `endSilenceMs`, which stays the ceiling.
+   */
+  readonly dynamicTurn?: boolean | undefined;
   readonly pollMs?: number;
   /** Turn cues; omitted, none play. */
   readonly cues?: LocalTurnCueOptions | undefined;
@@ -104,8 +115,47 @@ export function createLocalVoiceLoop(input: {
       });
   };
 
+  let ceilingMs = input.endSilenceMs ?? DEFAULT_END_SILENCE_MS;
+  /** Posts one piece of what he said; pieces go one at a time, in order, as the server joins them. */
+  const post = (
+    pcm: Float32Array,
+    continues: boolean,
+    after?: (result: LocalHearResult | void) => void,
+  ) => {
+    input.onHeard();
+    const alsoSaid = cues?.recentTexts() ?? [];
+    const send = () =>
+      routes.hear(pcm, continues, alsoSaid.length > 0 ? alsoSaid : undefined).then(
+        (result) => {
+          if (stopped) return;
+          after?.(result);
+          if (continues) return;
+          if (result?.turn === true) cues?.turnAccepted();
+          else cues?.turnRejected();
+        },
+        (error: unknown) => {
+          cues?.cancel("error");
+          input.onError?.(error instanceof Error ? error.message : String(error));
+        },
+      );
+    inFlight++;
+    hearing = (inFlight === 1 ? send() : hearing.then(send)).finally(() => {
+      inFlight--;
+    });
+  };
+
   const detector = createUtteranceDetector({
     endSilenceMs: input.endSilenceMs,
+    pauseMs: input.dynamicTurn === true ? DYNAMIC_PAUSE_MS : undefined,
+    // Unjudged words (a failed request, an older server) keep the whole pause.
+    onPause: (pcm, pauseId) =>
+      post(pcm, true, (result) => {
+        const soFar = result?.soFar;
+        detector.judgePause(
+          pauseId,
+          soFar === undefined ? ceilingMs : turnWaitMs(soFar, ceilingMs),
+        );
+      }),
     onSpeechStart: () => {
       cues?.userSpeechStarted();
       input.onHeard();
@@ -118,27 +168,7 @@ export function createLocalVoiceLoop(input: {
       player.stop();
     },
     onSpeechEnd: () => cues?.userSpeechEnded(),
-    onUtterance: (pcm, continues) => {
-      input.onHeard();
-      const alsoSaid = cues?.recentTexts() ?? [];
-      // One at a time, in order: the server joins a long turn's pieces as they arrive.
-      const send = () =>
-        routes.hear(pcm, continues, alsoSaid.length > 0 ? alsoSaid : undefined).then(
-          (result) => {
-            if (continues || stopped) return;
-            if (result?.turn === true) cues?.turnAccepted();
-            else cues?.turnRejected();
-          },
-          (error: unknown) => {
-            cues?.cancel("error");
-            input.onError?.(error instanceof Error ? error.message : String(error));
-          },
-        );
-      inFlight++;
-      hearing = (inFlight === 1 ? send() : hearing.then(send)).finally(() => {
-        inFlight--;
-      });
-    },
+    onUtterance: (pcm, continues) => post(pcm, continues),
   });
   detectorRef = detector;
 
@@ -196,7 +226,10 @@ export function createLocalVoiceLoop(input: {
     push: (chunk) => {
       if (!stopped) detector.push(chunk);
     },
-    setEndSilenceMs: detector.setEndSilenceMs,
+    setEndSilenceMs: (ms) => {
+      ceilingMs = ms;
+      detector.setEndSilenceMs(ms);
+    },
     quietCues: () => cues?.cancel("muted"),
     stop: () => {
       cues?.cancel("hung-up");

@@ -19,6 +19,8 @@ export const END_OF_TURN_CHOICES_MS = PAUSE_CHOICES_MS;
 export const DEFAULT_END_OF_TURN_MS = DEFAULT_PAUSE_MS;
 /** Turn cues on a local call ("Got it", "One moment"), an experiment that starts on. */
 export const DEFAULT_TURN_CUES = true;
+/** Dynamic end of turn: finished sentences go sooner than the pause. On by default. */
+export const DEFAULT_DYNAMIC_TURN = true;
 
 export interface VoiceCallSettings {
   readonly engine: VoiceCallEngine;
@@ -26,6 +28,8 @@ export interface VoiceCallSettings {
   readonly endOfTurnMs?: number;
   /** Short spoken cues on a local call; older saved settings lack it. */
   readonly turnCues?: boolean;
+  /** Finished sentences go sooner than the pause, which stays the ceiling; older settings lack it. */
+  readonly dynamicTurn?: boolean;
 }
 
 export const useVoiceCallSettings = create<VoiceCallSettings>()(
@@ -34,6 +38,7 @@ export const useVoiceCallSettings = create<VoiceCallSettings>()(
       engine: "codex",
       endOfTurnMs: DEFAULT_END_OF_TURN_MS,
       turnCues: DEFAULT_TURN_CUES,
+      dynamicTurn: DEFAULT_DYNAMIC_TURN,
     }),
     {
       name: "t3-personal:voice-call-settings",

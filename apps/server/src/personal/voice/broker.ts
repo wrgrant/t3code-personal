@@ -270,6 +270,8 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     opening?: string,
     /** The client reports its audio link up (`ready`); until then the voice says nothing. */
     waitsForLink = false,
+    /** Dynamic end of turn: finished words wait less than the pause (`turnWaitMs`). */
+    dynamicTurn = true,
   ) {
     // One call at a time keeps the cost and the audio obvious.
     for (const call of calls.values())
@@ -306,6 +308,7 @@ export function makeVoiceBroker(deps: BrokerDeps) {
         endOfTurnMs: engine.endpointsItself === true ? 0 : endOfTurnMs,
         // Only a billed engine has a ceiling; the idle guard ends a forgotten call.
         maxCallMs: engine.needsApiKey ? MAX_CALL_MS : null,
+        dynamicTurn,
         carry,
       }),
       pauseMs: endOfTurnMs,

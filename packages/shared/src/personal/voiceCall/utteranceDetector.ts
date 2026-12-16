@@ -33,6 +33,12 @@ export interface UtteranceDetector {
   readonly setPlaying: (playing: boolean) => void;
   /** Changes the silence that ends an utterance, from now on (the one in progress too). */
   readonly setEndSilenceMs: (ms: number) => void;
+  /**
+   * Dynamic end of turn: the silence that ends the turn at pause `pauseId`, judged from the words
+   * `onPause` sent. Ends the turn at once if he has already been quiet that long; ignored once he
+   * has spoken again (a stale pause).
+   */
+  readonly judgePause: (pauseId: number, ms: number) => void;
 }
 
 /**
@@ -67,6 +73,8 @@ function createSpeechGate() {
 
 /** Quiet this long after speech means William stopped, for the call's own end-of-turn wait. */
 const ACTIVITY_HANG_CHUNKS = 3;
+/** How long after he stopped the mic reports quiet; the server counts his silence from then. */
+export const MIC_QUIET_HANG_MS = ACTIVITY_HANG_CHUNKS * CHUNK_MS;
 /** While he keeps talking, "speaking" is repeated this often, so the server knows it's current. */
 const ACTIVITY_REPEAT_CHUNKS = 10;
 
@@ -119,9 +127,21 @@ export function createUtteranceDetector(handlers: {
   readonly endSilenceMs?: number | undefined;
   /** Speech ended, whether or not it was long enough to send. */
   readonly onSpeechEnd?: () => void;
+  /**
+   * Dynamic end of turn: at this much silence mid-turn, what was heard goes to `onPause` as a piece
+   * of the turn (`continues`), so its words can be judged while he is still quiet (`judgePause`).
+   * Omitted, only `endSilenceMs` ends a turn.
+   */
+  readonly pauseMs?: number | undefined;
+  readonly onPause?: (pcm: Float32Array, pauseId: number) => void;
 }): UtteranceDetector {
   const chunksFor = (ms: number) => Math.max(1, Math.round(ms / CHUNK_MS));
   let endChunks = chunksFor(handlers.endSilenceMs ?? DEFAULT_END_SILENCE_MS);
+  const pauseChunks = handlers.pauseMs === undefined ? null : chunksFor(handlers.pauseMs);
+  // The pause whose words are out to be judged (0: none), and the wait they were judged to need.
+  let pauseId = 0;
+  let pausing = false;
+  let judgedChunks: number | null = null;
   const gate = createSpeechGate();
   let loud = 0;
   let quiet = 0;
@@ -135,15 +155,17 @@ export function createUtteranceDetector(handlers: {
   // A piece is cut at his last breath in its final 3 s, so no word is split in two.
   let lastBreath = -1;
 
-  const send = (chunks: ReadonlyArray<Float32Array>, continues: boolean) => {
+  const joined = (chunks: ReadonlyArray<Float32Array>) => {
     const pcm = new Float32Array(chunks.reduce((size, chunk) => size + chunk.length, 0));
     let offset = 0;
     for (const chunk of chunks) {
       pcm.set(chunk, offset);
       offset += chunk.length;
     }
-    handlers.onUtterance(pcm, continues);
+    return pcm;
   };
+  const send = (chunks: ReadonlyArray<Float32Array>, continues: boolean) =>
+    handlers.onUtterance(joined(chunks), continues);
 
   const finish = () => {
     const chunks = utterance;
@@ -156,8 +178,23 @@ export function createUtteranceDetector(handlers: {
     continued = false;
     pieces = 0;
     lastBreath = -1;
-    if (spoken >= MIN_SPEECH_CHUNKS || ends) send(chunks, false);
+    pausing = false;
+    judgedChunks = null;
+    // After a pause piece the rest is only silence: the turn's end carries no audio to transcribe.
+    if (ends && spoken === 0) send([], false);
+    else if (spoken >= MIN_SPEECH_CHUNKS || ends) send(chunks, false);
     handlers.onSpeechEnd?.();
+  };
+
+  // He paused mid-turn: send what's heard so far, to be judged while he stays quiet.
+  const sendPause = () => {
+    pausing = true;
+    judgedChunks = null;
+    handlers.onPause?.(joined(utterance), ++pauseId);
+    continued = true;
+    utterance = [];
+    speechChunks = 0;
+    lastBreath = -1;
   };
 
   // A turn past 30 s: send what's heard so far and keep listening for its end.
@@ -176,6 +213,11 @@ export function createUtteranceDetector(handlers: {
     setPlaying: gate.setPlaying,
     setEndSilenceMs: (ms) => {
       endChunks = chunksFor(ms);
+    },
+    judgePause: (id, ms) => {
+      if (!inSpeech || !pausing || id !== pauseId) return;
+      judgedChunks = Math.min(endChunks, chunksFor(ms));
+      if (quiet >= judgedChunks) finish();
     },
     push: (chunk) => {
       const speech = gate.isSpeech(chunk);
@@ -196,11 +238,21 @@ export function createUtteranceDetector(handlers: {
       if (speech) {
         speechChunks++;
         quiet = 0;
+        // He spoke again: the pause's judgment is stale, and the turn goes on.
+        pausing = false;
+        judgedChunks = null;
       } else {
         quiet++;
         lastBreath = utterance.length - 1;
       }
-      if (quiet >= endChunks) finish();
+      if (quiet >= (judgedChunks ?? endChunks)) finish();
+      else if (
+        pauseChunks !== null &&
+        !pausing &&
+        quiet >= pauseChunks &&
+        (speechChunks >= MIN_SPEECH_CHUNKS || (continued && speechChunks > 0))
+      )
+        sendPause();
       else if (utterance.length >= MAX_SEGMENT_CHUNKS) sendPiece();
     },
   };

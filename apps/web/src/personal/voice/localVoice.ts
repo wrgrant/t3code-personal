@@ -55,6 +55,7 @@ export async function startLocalVoice(input: {
   readonly onSpeaking: () => void;
   readonly onError: (message: string) => void;
   readonly endSilenceMs?: number | undefined;
+  readonly dynamicTurn?: boolean | undefined;
   readonly cues?: LocalTurnCueOptions | undefined;
 }): Promise<LocalVoice> {
   const context = new AudioContext();
@@ -69,6 +70,7 @@ export async function startLocalVoice(input: {
     onSpeaking: input.onSpeaking,
     onError: input.onError,
     endSilenceMs: input.endSilenceMs,
+    dynamicTurn: input.dynamicTurn,
     cues: input.cues,
   });
   node.port.onmessage = ({ data }: MessageEvent<Float32Array | number | string>) => {

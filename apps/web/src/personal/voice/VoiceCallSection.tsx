@@ -11,6 +11,7 @@ import {
 } from "~/components/ui/select";
 import { Switch } from "~/components/ui/switch";
 import {
+  DEFAULT_DYNAMIC_TURN,
   DEFAULT_END_OF_TURN_MS,
   DEFAULT_TURN_CUES,
   END_OF_TURN_CHOICES_MS,
@@ -28,6 +29,9 @@ export function VoiceCallSection() {
     (settings) => settings.endOfTurnMs ?? DEFAULT_END_OF_TURN_MS,
   );
   const turnCues = useVoiceCallSettings((settings) => settings.turnCues ?? DEFAULT_TURN_CUES);
+  const dynamicTurn = useVoiceCallSettings(
+    (settings) => settings.dynamicTurn ?? DEFAULT_DYNAMIC_TURN,
+  );
   const labels: Record<VoiceCallEngine, string> = {
     codex: gt`Codex subscription`,
     local: gt`On this computer`,
@@ -63,7 +67,7 @@ export function VoiceCallSection() {
       <SettingsRow
         id="personal-voice-call-end-of-turn"
         title={gt`Pause before sending`}
-        description={gt`How long you can pause mid-thought before the call sends what you said. Longer waits through a pause to think; shorter answers faster. During a call, change it from the call bar; it applies from your next turn.`}
+        description={gt`How long you can pause mid-thought before the call sends what you said. Longer waits through a pause to think; shorter answers faster. With Dynamic on, it's the longest the call waits. During a call, change it from the call bar; it applies from your next turn.`}
         control={
           <Select
             value={String(endOfTurnMs)}
@@ -87,6 +91,18 @@ export function VoiceCallSection() {
               ))}
             </SelectPopup>
           </Select>
+        }
+      />
+      <SettingsRow
+        id="personal-voice-call-dynamic-turn"
+        title={gt`Dynamic`}
+        description={gt`Sends a finished sentence after half a second, and waits the whole pause when you trail off ("um", "and", "I want you to"). Off, every turn waits the whole pause. Applies from your next call. Shared with the phone.`}
+        control={
+          <Switch
+            checked={dynamicTurn}
+            aria-label={gt`Dynamic`}
+            onCheckedChange={(enabled) => useVoiceCallSettings.setState({ dynamicTurn: enabled })}
+          />
         }
       />
       <SettingsRow
