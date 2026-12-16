@@ -1,13 +1,18 @@
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { PHONE_DEVICE_ROUTE, PHONE_RING_ROUTE } from "@t3tools/shared/personal/voiceCall";
-import { Platform } from "react-native";
+import * as SecureStore from "expo-secure-store";
+import { AppState, Platform } from "react-native";
 
+import { environmentCatalog } from "../../connection/catalog";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { requestEnvironmentRoute } from "../environmentRoute";
 import { type IncomingRing, nativeCall } from "../voiceCall/nativeCall";
-import { startCall, voiceCallPhase } from "../voiceCall/voiceCallStore";
-import { deviceBody, registrationKey, ringHref } from "./ring";
+import { hangUp, startCall, voiceCallPhase } from "../voiceCall/voiceCallStore";
+import { answerRing } from "./answer";
+import { keepReadableWhileLocked } from "./lockedKeychain";
+import { deviceBody, registrationKey } from "./ring";
 
 /**
  * Agents ringing William's iPhone (README: phoneIncomingCalls): registers the VoIP token with each
@@ -36,7 +41,7 @@ function whenConnected(environmentId: string): Promise<boolean> {
   });
 }
 
-const report = (ring: IncomingRing, event: "declined" | "missed") =>
+const report = (ring: IncomingRing, event: "answering" | "declined" | "missed") =>
   requestEnvironmentRoute(ring.environmentId as EnvironmentId, PHONE_RING_ROUTE, {
     method: "POST",
     body: JSON.stringify({ ringId: ring.ringId, event }),
@@ -69,24 +74,47 @@ export function installIncomingCalls(navigate: (href: string) => void): () => vo
   const answer = async (ring: IncomingRing) => {
     if (answered.has(ring.ringId)) return;
     answered.add(ring.ringId);
-    navigate(ringHref(ring));
-    if (await whenConnected(ring.environmentId)) {
-      await startCall(
-        {
-          environmentId: ring.environmentId as EnvironmentId,
-          threadId: ring.threadId as ThreadId,
-        },
-        ring.caller,
-        ring.ringId,
-      );
-    }
-    // The call couldn't start: its CallKit call ends (a failed start already ended an adopted
-    // one), and the agent leaves a card instead.
-    if (voiceCallPhase() !== "live") {
-      void native.endAnsweredRing(ring.ringId);
-      void report(ring, "missed");
-    }
+    await answerRing(ring, {
+      navigate,
+      foreground: () => AppState.currentState === "active",
+      reconnect: (environmentId) =>
+        void runAtomCommand(
+          appAtomRegistry,
+          environmentCatalog.retryNow,
+          environmentId as EnvironmentId,
+          { reportFailure: false },
+        ),
+      whenConnected,
+      startCall: (picked) =>
+        startCall(
+          {
+            environmentId: picked.environmentId as EnvironmentId,
+            threadId: picked.threadId as ThreadId,
+          },
+          picked.caller,
+          picked.ringId,
+        ),
+      phase: voiceCallPhase,
+      hangUp: async () => {
+        await hangUp();
+        await native.finish();
+      },
+      endAnsweredRing: (ringId) => native.endAnsweredRing(ringId),
+      report,
+      setTimer: (run, ms) => {
+        const timer = setTimeout(run, ms);
+        return () => clearTimeout(timer);
+      },
+    });
   };
+
+  // While unlocked, make what an answer needs readable on the lock screen (lockedKeychain.ts).
+  const keepReadable = () =>
+    void keepReadableWhileLocked(SecureStore, SecureStore.AFTER_FIRST_UNLOCK).catch(() => 0);
+  if (AppState.currentState === "active") keepReadable();
+  const appState = AppState.addEventListener("change", (state) => {
+    if (state === "active") keepReadable();
+  });
 
   const subscriptions = [
     native.addListener("onVoipToken", () => void register()),
@@ -107,6 +135,7 @@ export function installIncomingCalls(navigate: (href: string) => void): () => vo
 
   return () => {
     for (const subscription of subscriptions) subscription.remove();
+    appState.remove();
     unsubscribeConnections();
   };
 }
