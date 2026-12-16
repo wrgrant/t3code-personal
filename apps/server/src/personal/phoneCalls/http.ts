@@ -22,8 +22,11 @@ const RING_ROUTE = "/api/personal/phone/ring";
 
 const RingBody = Schema.Struct({
   ringId: Schema.String,
-  /** Answering isn't reported here: the voice call's `ringId` is the answer. */
-  event: Schema.Literals(["declined", "missed"]),
+  /**
+   * `answering`: William picked up and the phone is starting the call, which holds the missed
+   * timer for its grace. The answer itself is the voice call's `ringId`.
+   */
+  event: Schema.Literals(["answering", "declined", "missed"]),
 });
 
 /** The server's phone calls, also handed to the `t3_call_william` tool (tool.ts). */
@@ -87,7 +90,10 @@ export const routes = (phoneCalls: PhoneCalls) =>
         const body = yield* jsonBody(RingBody);
         if (body._tag === "None") return HttpServerResponse.text("Bad Request", { status: 400 });
         const { ringId, event } = body.value;
-        const known = yield* Effect.promise(() => phoneCalls.end(ringId, event));
+        const known =
+          event === "answering"
+            ? phoneCalls.answering(ringId)
+            : yield* Effect.promise(() => phoneCalls.end(ringId, event));
         return HttpServerResponse.jsonUnsafe({ known });
       }),
     ),

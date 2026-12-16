@@ -1,5 +1,6 @@
 import AVFoundation
 import CallKit
+import UIKit
 
 /**
  The system call for T3 Personal: one `CXProvider` for the app, so the lock screen, the Dynamic
@@ -19,7 +20,10 @@ import CallKit
  each VoIP push here with `reportIncoming`. Answering configures the call's audio, keeps the ring
  in `answeredRing` until the app's voice call adopts it (`PersonalCall.begin` with its ring id),
  and tells `incoming.answered`; declining or 40 s without an answer tells `incoming.ended`. From
- then on an answered call is the same as an outgoing one. CallKit needs the `voip` background
+ then on an answered call is the same as an outgoing one. Answered on the lock screen, the app stays
+ in the background, so the answer holds a background task until the voice call goes live, and a
+ watchdog ends a call that isn't live after `answerSeconds` (reported as missed), whether or not
+ JavaScript ever ran: never a connected call with no voice. CallKit needs the `voip` background
  mode in Info.plist for either direction (phoneConfig.ts adds it); without it every transaction
  fails as unentitled.
  */
@@ -42,6 +46,8 @@ final class PersonalCallKit: NSObject, CXProviderDelegate {
 
   /// How long an incoming ring rings before it counts as missed (the server waits a little longer).
   static let ringSeconds: TimeInterval = 40
+  /// How long an answered ring may take to go live (JS gives up at 45 s and reports it itself).
+  static let answerSeconds: TimeInterval = 50
 
   static let shared = PersonalCallKit()
 
@@ -60,6 +66,8 @@ final class PersonalCallKit: NSObject, CXProviderDelegate {
   /// Calls this app asked CallKit to end; any other end came from the system.
   private var endingFromApp = Set<UUID>()
   private var activeCalls = Set<UUID>()
+  /// Answered rings whose voice call isn't live yet, with the background task that keeps the app up.
+  private var answering: [UUID: (ring: IncomingRing, task: UIBackgroundTaskIdentifier)] = [:]
 
   private override init() {
     let configuration = CXProviderConfiguration()
@@ -102,8 +110,41 @@ final class PersonalCallKit: NSObject, CXProviderDelegate {
 
   /// The call's media connected: the system UI starts its timer (an answered call's already runs).
   func reportConnected(_ id: UUID) {
-    guard !incomingCalls.contains(id) else { return }
+    guard !incomingCalls.contains(id) else {
+      if answering[id] != nil { NSLog("[T3PersonalCall] answered call is live") }
+      settleAnswering(id)
+      return
+    }
     provider.reportOutgoingCall(with: id, connectedAt: Date())
+  }
+
+  /// Keeps the app running while an answered call starts, and ends it if it isn't live in time.
+  private func watchAnswering(_ ring: IncomingRing) {
+    var task = UIBackgroundTaskIdentifier.invalid
+    task = UIApplication.shared.beginBackgroundTask(withName: "T3PersonalCall.answer") {
+      [weak self] in
+      // Out of background time: the watchdog still runs if the system wakes the app again.
+      UIApplication.shared.endBackgroundTask(task)
+      if let entry = self?.answering[ring.id], entry.task == task {
+        self?.answering[ring.id] = (ring, .invalid)
+      }
+    }
+    answering[ring.id] = (ring, task)
+    DispatchQueue.main.asyncAfter(deadline: .now() + PersonalCallKit.answerSeconds) {
+      [weak self] in
+      guard let self, self.answering[ring.id] != nil else { return }
+      NSLog("[T3PersonalCall] answered call not live in %.0f s; ending it", PersonalCallKit.answerSeconds)
+      self.settleAnswering(ring.id)
+      if self.answeredRing?.id == ring.id { self.answeredRing = nil }
+      // As a system end, so a voice call that adopted it tears down and JS hears `onEnded`.
+      self.endFromSystem(ring.id)
+      self.ringEnded(ring, "missed")
+    }
+  }
+
+  private func settleAnswering(_ id: UUID) {
+    guard let entry = answering.removeValue(forKey: id) else { return }
+    if entry.task != .invalid { UIApplication.shared.endBackgroundTask(entry.task) }
   }
 
   // MARK: Incoming calls
@@ -224,6 +265,7 @@ final class PersonalCallKit: NSObject, CXProviderDelegate {
     ringing.removeAll()
     incomingCalls.removeAll()
     answeredRing = nil
+    for id in Array(answering.keys) { settleAnswering(id) }
     for id in ended { handlers.endedBySystem(id) }
   }
 
@@ -241,6 +283,11 @@ final class PersonalCallKit: NSObject, CXProviderDelegate {
     handlers.configureAudio()
     answeredRing = ring
     action.fulfill()
+    NSLog(
+      "[T3PersonalCall] ring answered (app %@, JS listening %@)",
+      UIApplication.shared.applicationState == .active ? "active" : "background",
+      incoming.isListening ? "yes" : "no")
+    watchAnswering(ring)
     incoming.answered(ring)
   }
 
@@ -254,6 +301,7 @@ final class PersonalCallKit: NSObject, CXProviderDelegate {
       return
     }
     if answeredRing?.id == action.callUUID { answeredRing = nil }
+    settleAnswering(action.callUUID)
     incomingCalls.remove(action.callUUID)
     let fromApp = endingFromApp.remove(action.callUUID) != nil
     activeCalls.remove(action.callUUID)

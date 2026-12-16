@@ -653,10 +653,21 @@ agent's own rule (David's interruption ladder), not this tool's.
   thread and starts the voice call with the ring's id, which adopts the answered CallKit call
   instead of starting an outgoing one, and reports declines and misses
   (`/api/personal/phone/ring`).
+- **Answered on the lock screen:** the app stays in the background, so nothing a return to the
+  foreground does happens. `answer.ts` tells the server it picked up (`answering`), asks the
+  connection to re-check its socket (a suspended one dies without a close), and gives the start
+  45 s; then it hangs up, ends the CallKit call and reports `missed`, never a silent connected
+  call. Natively, the answer holds a background task until the call is live, and a 50 s watchdog
+  ends it if JavaScript never got that far. `lockedKeychain.ts` re-saves the keychain items a
+  call needs (the saved environments, the DPoP key, the T3 Connect token cache) as readable after
+  first unlock, whenever the app is unlocked and active: expo-secure-store's default can't be read
+  with the phone locked. Clerk's own cache already uses that setting.
 - **Server:** `PhoneCalls` keeps the registered phones (`phone-calls/devices.json`, owner-only)
   and the rings. A voice call started with `ringId` takes the ring's opening line once
   (`VoiceCall.ts` passes it to the broker, which says it before anything else); a ring still
   unanswered after 60 s counts as missed, so a phone that never reports still wakes the agent.
+  An `answering` report holds that for 90 s from the pick-up, and a pick-up that still fails wakes
+  the agent with "William picked up, but the call couldn't start". An answered ring never wakes it.
 - **Providers:** the tool is in the fork's own toolkit, so every provider that gets fork tools
   has it; Qwen's slim set doesn't, and its agents can't ring.
 - **Hooks:** `McpHttpServer.ts` registers the toolkit beside the other fork toolkits (two lines);
@@ -664,7 +675,8 @@ agent's own rule (David's interruption ladder), not this tool's.
   inside the voice call's layer, so `server.ts` is unchanged.
 - **Tests:** `apps/server/src/personal/phoneCalls/phoneCalls.test.ts` (the token store, the ring's
   states and opening line, the APNs token and request, the ring path end to end with a fake APNs)
-  and `apps/mobile/src/personal/incomingCall/ring.test.ts`.
+  and `apps/mobile/src/personal/incomingCall/` (`ring`, `answer`: the deadline and every way a
+  start can fail; `lockedKeychain`: the re-save, and that upstream still uses each key).
 
 Files: `apps/server/src/personal/phoneCalls/`, `apps/mobile/src/personal/incomingCall/`, `apps/mobile/modules/t3-personal-call/`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/mobile/src/App.tsx`
 

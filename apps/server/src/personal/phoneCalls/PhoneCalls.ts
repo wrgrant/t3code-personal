@@ -11,6 +11,7 @@ import {
   writeDevices,
 } from "./deviceStore.ts";
 import {
+  ANSWERING_GRACE_MS,
   CALLER_LIMIT,
   clip,
   fallbackNotice,
@@ -163,8 +164,26 @@ export class PhoneCalls {
       throw problem(`Apple refused the call push: ${why.join("; ")}.`);
     }
     this.notifiers.set(ringId, input.notify);
-    this.deps.setTimer(() => this.end(ringId, "missed"), RING_MISSED_AFTER_MS);
+    this.deps.setTimer(() => this.timeOut(ringId), RING_MISSED_AFTER_MS);
     return { ringId, phones: delivered };
+  }
+
+  /** The phone picked up and is starting the call (from a locked phone that can take a while). */
+  answering(ringId: string): boolean {
+    const ring = this.rings.answering(ringId, this.now());
+    if (ring === null) return false;
+    this.log("William picked up; the phone is starting the call", { ringId });
+    this.deps.setTimer(() => this.timeOut(ringId), ANSWERING_GRACE_MS);
+    return true;
+  }
+
+  /** A ring's timer: missed, unless the phone picked up and its grace hasn't run out. */
+  private timeOut(ringId: string): Promise<boolean> {
+    const ring = this.rings.get(ringId);
+    // A picked-up ring still in its grace waits for the grace's own timer.
+    if (ring?.answeringAt != null && this.rings.open(ring, this.now()))
+      return Promise.resolve(false);
+    return this.end(ringId, "missed");
   }
 
   /** He answered on the phone. True when the ring was still his to answer. */

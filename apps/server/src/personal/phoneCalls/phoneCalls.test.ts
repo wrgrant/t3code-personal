@@ -26,7 +26,13 @@ import {
   writeDevices,
 } from "./deviceStore.ts";
 import { PhoneCallProblem, PhoneCalls } from "./PhoneCalls.ts";
-import { fallbackNotice, openingLine, RING_MISSED_AFTER_MS, RingBook } from "./rings.ts";
+import {
+  ANSWERING_GRACE_MS,
+  fallbackNotice,
+  openingLine,
+  RING_MISSED_AFTER_MS,
+  RingBook,
+} from "./rings.ts";
 
 const TOKEN = "ab".repeat(32);
 const NOW = "2026-12-15T12:00:00.000Z";
@@ -148,6 +154,25 @@ describe("rings", () => {
     assert.include(notice, "William declined your call about: the venue needs an answer by noon");
     assert.include(notice, "t3_request_decision");
     assert.include(fallbackNotice(added, "missed"), "didn't answer");
+    const pickedUp = book.answering("r1", 1_000);
+    assert.include(fallbackNotice(pickedUp!, "missed"), "picked up, but the call couldn't start");
+  });
+
+  it("holds a picked-up ring open past the ring for the call to start, then no longer", () => {
+    const book = new RingBook();
+    book.add(ring);
+    assert.strictEqual(book.answering("r1", 30_000)?.answeringAt, 30_000);
+    // A second report keeps the first time.
+    assert.strictEqual(book.answering("r1", 40_000)?.answeringAt, 30_000);
+    assert.strictEqual(book.answer("r1", RING_MISSED_AFTER_MS + 10_000)?.state, "answered");
+    book.add({ ...ring, ringId: "r2" });
+    book.answering("r2", 30_000);
+    assert.strictEqual(book.answer("r2", 30_000 + ANSWERING_GRACE_MS), null);
+    // Picking up a ring that already rang out or ended changes nothing.
+    book.add({ ...ring, ringId: "r3" });
+    assert.strictEqual(book.answering("r3", RING_MISSED_AFTER_MS + 1), null);
+    book.end("r3", "declined", 0);
+    assert.strictEqual(book.answering("r3", 0), null);
   });
 });
 
@@ -268,8 +293,9 @@ describe("ringing William", () => {
     readonly calls: PhoneCalls;
     readonly pushes: Array<{ token: string; payload: Record<string, unknown> }>;
     readonly notices: string[];
-    readonly timers: Array<() => Promise<unknown>>;
+    readonly timers: Array<{ run: () => Promise<unknown>; ms: number }>;
     status: number;
+    now: number;
   }
 
   const harness = async (devices: ReadonlyArray<PhoneDevice> = [device()]) => {
@@ -280,6 +306,7 @@ describe("ringing William", () => {
       notices: [],
       timers: [],
       status: 200,
+      now: 0,
       calls: undefined as unknown as PhoneCalls,
     };
     const sender = {
@@ -291,8 +318,8 @@ describe("ringing William", () => {
     (h as { calls: PhoneCalls }).calls = new PhoneCalls({
       devicesPath: path,
       apns: async () => sender,
-      now: () => 0,
-      setTimer: (run) => void h.timers.push(run),
+      now: () => h.now,
+      setTimer: (run, ms) => void h.timers.push({ run, ms }),
       newId: () => "ring-1",
     });
     return { h, path };
@@ -329,7 +356,7 @@ describe("ringing William", () => {
     await h.calls.call(input(h));
     assert.isTrue(h.calls.answer("ring-1"));
     assert.include(h.calls.takeOpening("ring-1") ?? "", "What I need from you: 6 pm or 7 pm?");
-    await Promise.all(h.timers.map((run) => run()));
+    await Promise.all(h.timers.map((timer) => timer.run()));
     assert.deepStrictEqual(h.notices, []);
   });
 
@@ -338,16 +365,55 @@ describe("ringing William", () => {
     await h.calls.call(input(h));
     assert.isTrue(await h.calls.end("ring-1", "declined"));
     assert.isFalse(await h.calls.end("ring-1", "missed"));
-    await Promise.all(h.timers.map((run) => run()));
+    await Promise.all(h.timers.map((timer) => timer.run()));
     assert.strictEqual(h.notices.length, 1);
     assert.include(h.notices[0] ?? "", "declined");
     assert.strictEqual(h.calls.takeOpening("ring-1"), null);
   });
 
+  it("a ring answered on the phone never wakes the agent, by timer or a late report", async () => {
+    const { h } = await harness();
+    await h.calls.call(input(h));
+    assert.isTrue(h.calls.answering("ring-1"));
+    h.now = 5_000;
+    assert.isNotNull(h.calls.takeOpening("ring-1"));
+    h.now = 200_000;
+    await Promise.all(h.timers.map((timer) => timer.run()));
+    assert.isFalse(await h.calls.end("ring-1", "missed"));
+    assert.strictEqual(h.calls.ring("ring-1")?.state, "answered");
+    assert.deepStrictEqual(h.notices, []);
+  });
+
+  it("a locked phone that picked up gets the grace to start the call; past it, the agent hears", async () => {
+    const { h } = await harness();
+    await h.calls.call(input(h));
+    h.now = 20_000;
+    assert.isTrue(h.calls.answering("ring-1"));
+    // The ring's own 60 s timer passes over a pick-up still starting.
+    h.now = RING_MISSED_AFTER_MS;
+    await h.timers[0]!.run();
+    assert.strictEqual(h.calls.ring("ring-1")?.state, "ringing");
+    assert.deepStrictEqual(h.notices, []);
+    // The call starts late and still opens with the reason.
+    h.now = 70_000;
+    assert.include(h.calls.takeOpening("ring-1") ?? "", "6 pm or 7 pm?");
+
+    const second = await harness();
+    await second.h.calls.call(input(second.h));
+    second.h.now = 20_000;
+    second.h.calls.answering("ring-1");
+    assert.strictEqual(second.h.timers[1]?.ms, ANSWERING_GRACE_MS);
+    second.h.now = 20_000 + ANSWERING_GRACE_MS;
+    await Promise.all(second.h.timers.map((timer) => timer.run()));
+    assert.strictEqual(second.h.calls.ring("ring-1")?.state, "missed");
+    assert.strictEqual(second.h.notices.length, 1);
+    assert.include(second.h.notices[0] ?? "", "picked up, but the call couldn't start");
+  });
+
   it("no answer by the timeout counts as missed and wakes the agent", async () => {
     const { h } = await harness();
     await h.calls.call(input(h));
-    await Promise.all(h.timers.map((run) => run()));
+    await Promise.all(h.timers.map((timer) => timer.run()));
     assert.strictEqual(h.calls.ring("ring-1")?.state, "missed");
     assert.include(h.notices[0] ?? "", "didn't answer");
   });
