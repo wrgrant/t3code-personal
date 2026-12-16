@@ -27,7 +27,7 @@ export const STATUS_TEXT_CLASS: Record<WorkItemStatus, string> = {
   "worker on it": "text-foreground-muted",
   "waiting on William": "text-warning-foreground",
   blocked: "text-danger-foreground",
-  done: "text-success-foreground",
+  done: "text-foreground-secondary",
   dropped: "text-foreground-muted",
 };
 

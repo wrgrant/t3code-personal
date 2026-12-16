@@ -1,8 +1,8 @@
 import { msg, type Msg } from "gt-react-native";
-import { PERSONAL_TAB_LABELS, PERSONAL_TABS } from "../../../personal/work/tab";
+import * as Fork from "../../../personal/work/tab";
 
 const UPSTREAM_TAB_ORDER = ["threads", "pullRequests", "issues", "usage"] as const;
-export const NAVIGATION_TAB_ORDER = [...UPSTREAM_TAB_ORDER, ...PERSONAL_TABS] as const;
+export const NAVIGATION_TAB_ORDER = [...UPSTREAM_TAB_ORDER, ...Fork.PERSONAL_TABS] as const;
 /** Built, but left out of the tab bar while workflows are a soft launch on web. */
 type UnlistedTab = "workflows";
 export type NavigationTab = (typeof NAVIGATION_TAB_ORDER)[number] | UnlistedTab;
@@ -49,7 +49,7 @@ export const NAVIGATION_TAB_LABELS: Readonly<Record<NavigationTab, string | Msg>
   issues: msg({ context: "navigation tab, issues from an issue tracker" })`Issues`,
   workflows: msg({ context: "navigation tab, durable workflow runs" })`Workflows`,
   usage: msg({ context: "navigation tab, provider usage limits" })`Usage`,
-  ...PERSONAL_TAB_LABELS,
+  ...Fork.PERSONAL_TAB_LABELS,
 };
 
 function isNavigationTab(value: unknown): value is NavigationTab {
@@ -97,11 +97,11 @@ export function visibleNavigationTabs(
   hidden?: readonly unknown[],
   capacity = 4,
 ) {
-  return enabledNavigationTabs(saved, hidden).slice(0, capacity);
+  return enabledNavigationTabs(saved, hidden).filter(Fork.drawsInTabBar).slice(0, capacity);
 }
 
 export function overflowNavigationTabs(saved?: readonly unknown[], hidden?: readonly unknown[]) {
-  return enabledNavigationTabs(saved, hidden).slice(4);
+  return Fork.barOverflow(enabledNavigationTabs(saved, hidden));
 }
 
 export function selectedNavigationTab(

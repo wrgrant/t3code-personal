@@ -596,14 +596,9 @@
       "why": "A notification row is inline JSX with no slot; one wrapper (PersonalWorkEntryLines) mounts the agent-notes line under a work-item wake that took notes along."
     },
     "apps/mobile/src/features/layout/workspace/navigation-tab-order.ts": {
-      "lines": 5,
+      "lines": 9,
       "feature": "mobileWorkPage",
-      "why": "Upstream's navigation tabs are a closed list here, so the fork's Work tab and its label spread into it, and it is shown, hidden and ordered like the built-in tabs."
-    },
-    "apps/mobile/src/features/layout/workspace/navigation-tab-order.test.ts": {
-      "lines": 7,
-      "feature": "mobileWorkPage",
-      "why": "Upstream's test pins the exact tab lists, which now end with the fork's Work tab."
+      "why": "Upstream's navigation tabs are a closed list here, so the fork's Work tab and its label spread into it, and the visible and overflow lists skip tabs the native iPhone dock can't draw, so Work opens from the top of Settings like upstream's overflow tabs."
     },
     "apps/mobile/src/features/layout/workspace/navigation-tabs.ts": {
       "lines": 2,

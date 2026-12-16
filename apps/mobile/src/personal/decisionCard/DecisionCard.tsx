@@ -107,7 +107,10 @@ export function DecisionCardBody({
       )}
     >
       <View className="flex-row items-center gap-1 py-1 pl-4 pr-1.5">
+        {/* On the Work tab the row above already names the item, and the card has nothing to fold. */}
+        {inline ? <View className="flex-1" /> : null}
         <Pressable
+          style={inline ? { display: "none" } : undefined}
           accessibilityRole="button"
           accessibilityState={{ expanded: !collapsed }}
           accessibilityLabel={question.header}

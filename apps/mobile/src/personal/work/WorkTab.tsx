@@ -48,6 +48,8 @@ export function WorkTab() {
   const [status, setStatus] = useState<PhoneStatusFilter>("open");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [answered, setAnswered] = useState<Readonly<Record<string, string>>>({});
+  // The last answer, shown over the list once its row moves out of the filter, as on desktop.
+  const [lastAnswer, setLastAnswer] = useState<{ ref: string; text: string } | null>(null);
   const rows = workTabRows(index.items, query, status);
   return (
     <ScreenScrollView
@@ -73,6 +75,11 @@ export function WorkTab() {
           role="tab"
         />
       </View>
+      {lastAnswer !== null ? (
+        <Text accessibilityRole="alert" className="px-5 pb-2 text-sm text-foreground-secondary">
+          {gt`Answered ${{ ref: lastAnswer.ref }}: ${{ answer: lastAnswer.text }}`}
+        </Text>
+      ) : null}
       {rows.length === 0 ? (
         index.loaded ? (
           <EmptyState
@@ -99,6 +106,7 @@ export function WorkTab() {
               onToggle={() => setExpanded(expanded === key ? null : key)}
               onAnswered={(text) => {
                 setAnswered({ ...answered, [key]: text });
+                setLastAnswer({ ref: item.ref, text });
                 void refreshWorkIndex([...new Set(index.items.map((row) => row.environmentId))]);
               }}
             />
@@ -161,7 +169,7 @@ function WorkRow(props: {
       {props.open ? (
         <View className="gap-3 px-5 pb-4">
           {props.answered !== undefined ? (
-            <Text accessibilityRole="alert" className="text-sm text-success-foreground">
+            <Text accessibilityRole="alert" className="text-sm text-foreground-secondary">
               {gt`Answered: ${{ answer: props.answered }}`}
             </Text>
           ) : item.card ? (

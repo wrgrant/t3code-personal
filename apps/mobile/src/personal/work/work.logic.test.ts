@@ -4,7 +4,9 @@ import {
   NAVIGATION_TAB_LABELS,
   NAVIGATION_TAB_ORDER,
   enabledNavigationTabs,
+  overflowNavigationTabs,
   toggleNavigationTabVisibility,
+  visibleNavigationTabs,
 } from "../../features/layout/workspace/navigation-tab-order";
 import { OPTIONAL_NAVIGATION_ENTRIES } from "./tab";
 import { openThreadItems, waitingCount, workTabRows } from "./work.logic";
@@ -36,6 +38,12 @@ describe("the Work tab", () => {
     expect(
       enabledNavigationTabs(undefined, toggleNavigationTabVisibility(hidden, "work")),
     ).toContain("work");
+  });
+
+  it("opens from the top of Settings, since the native iPhone dock draws only upstream's ids", () => {
+    expect(visibleNavigationTabs(undefined, [])).not.toContain("work");
+    expect(overflowNavigationTabs(undefined, [])).toContain("work");
+    expect(overflowNavigationTabs(undefined, ["work"])).not.toContain("work");
   });
 
   it("searches and filters, waiting on William first", () => {
