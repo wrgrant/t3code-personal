@@ -1,0 +1,67 @@
+import type { EnvironmentId } from "@t3tools/contracts";
+import { readVoiceSettings, VOICE_SETTINGS_ROUTE } from "@t3tools/shared/personal/voiceSettings";
+import { useEffect } from "react";
+
+import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "~/state/environments";
+
+import {
+  personalServerCandidates,
+  requestEnvironmentRoute,
+  requestFirstAnswering,
+} from "../environmentRequest";
+import { DEFAULT_END_OF_TURN_MS, useVoiceCallSettings } from "./voiceCallSettings";
+
+let server: EnvironmentId | null = null;
+let applying = false;
+
+function apply(body: unknown) {
+  const settings = readVoiceSettings(body);
+  const current = useVoiceCallSettings.getState();
+  if (current.engine === settings.engine && current.endOfTurnMs === settings.endOfTurnMs) return;
+  applying = true;
+  useVoiceCallSettings.setState({ engine: settings.engine, endOfTurnMs: settings.endOfTurnMs });
+  applying = false;
+}
+
+/**
+ * Keeps Settings › Personal › Voice calls in step with the fork server's copy, which the phone
+ * shares: reads it on start and whenever the window comes back, and sends each change made here.
+ * A server without the route leaves the window's own saved choice in charge.
+ */
+export function VoiceSettingsSync() {
+  const primary = usePrimaryEnvironmentId();
+  const connected = useConnectedEnvironmentIds();
+  const key = personalServerCandidates(primary, connected).join("\n");
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors the fork server's voice settings, which have no push channel
+  useEffect(() => {
+    if (key === "") return;
+    const candidates = key.split("\n") as EnvironmentId[];
+    const pull = () =>
+      void requestFirstAnswering(candidates, VOICE_SETTINGS_ROUTE).then((answer) => {
+        if (answer === null) return;
+        server = answer.environmentId;
+        apply(answer.body);
+      });
+    pull();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") pull();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    const unsubscribe = useVoiceCallSettings.subscribe((next, previous) => {
+      if (applying || server === null) return;
+      if (next.engine === previous.engine && next.endOfTurnMs === previous.endOfTurnMs) return;
+      void requestEnvironmentRoute(server, VOICE_SETTINGS_ROUTE, {
+        method: "POST",
+        body: JSON.stringify({
+          engine: next.engine,
+          endOfTurnMs: next.endOfTurnMs ?? DEFAULT_END_OF_TURN_MS,
+        }),
+      }).catch(() => undefined);
+    });
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      unsubscribe();
+    };
+  }, [key]);
+  return null;
+}

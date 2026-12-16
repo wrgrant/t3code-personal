@@ -1,5 +1,10 @@
 import { formatModelSlugName } from "@t3tools/shared/model";
-import { QuietConversationJoin, QuietRowTrailing } from "~/personal/sidebar/QuietRow";
+import {
+  QuietConversationJoin,
+  QuietRowTrailing,
+  type QuietRowTrailingProps,
+} from "~/personal/sidebar/QuietRow";
+import { personalRowItemNode, showsQuietStatus } from "~/personal/sidebar/rowParts";
 import { drawsQuietRow, QUIET_SIDEBAR } from "~/personal/sidebar/rowLayout";
 import { useQuietRow } from "~/personal/sidebar/usePersonalRowStatus";
 
@@ -1653,6 +1658,43 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   ) : topStatus ? (
     <ThreadTopStatusLabel topStatus={topStatus} status={status} thread={thread} />
   ) : null;
+  const quietTrailing: QuietRowTrailingProps = {
+    threadKey,
+    hidden: props.sweepAction !== null,
+    timestamp:
+      variantAction === "unsettle"
+        ? resolveSettledThreadTimestamp(thread)
+        : resolveThreadActivityTimestamp(thread),
+    needsInput,
+    status:
+      topStatus?.icon === "approval" || topStatus?.icon === "request"
+        ? {
+            label: topStatus.label,
+            icon: (
+              <TopStatusIcon icon={topStatus.icon} className={cn("size-4", topStatus.className)} />
+            ),
+          }
+        : null,
+    jumpHint: jumpHintLabel ? <JumpHintBadge label={jumpHintLabel} /> : null,
+    workingLabel: topStatus?.icon === "working" ? topStatus.label : null,
+    workingDelegated: workersRunning,
+    unread: variantAction === "settle" && topStatus?.icon === "done",
+    action:
+      canTriageThread &&
+      !pendingSync &&
+      (variantAction === "unsnooze" ? props.snoozeSupported : props.settlementSupported)
+        ? {
+            kind: variantAction,
+            run:
+              variantAction === "unsettle"
+                ? handleUnsettleClick
+                : variantAction === "unsnooze"
+                  ? handleUnsnoozeClick
+                  : handleSettleClick,
+            onPointerDown: handleActionPointerDown,
+          }
+        : null,
+  };
   const itemNode = (token: SidebarRowToken): ReactNode => {
     switch (token.id) {
       case "projectIcon":
@@ -1732,6 +1774,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {statusNode ?? activityTime}
           </span>
         );
+      default:
+        return personalRowItemNode(token, quietTrailing, thread);
       case "title":
         return (
           <>
@@ -1823,7 +1867,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const slotTime = props.layout.top.at(-1)?.id === "time" ? props.layout.top.at(-1) : undefined;
   const timeInStatusSlot = slotTime !== undefined;
   // A hidden time leaves the status in the corner, so a status never goes missing.
-  const statusInSlot = timeInStatusSlot || props.layout.hidden.some((token) => token.id === "time");
+  const statusInSlot =
+    (timeInStatusSlot || props.layout.hidden.some((token) => token.id === "time")) &&
+    !showsQuietStatus(props.layout);
   const topTokens = tokensFor("top").filter((token) => token !== slotTime);
   // The pin sits after a leading project icon, where it sat before the line could be arranged.
   const leadingTopTokens = topTokens[0]?.id === "projectIcon" ? 1 : 0;
@@ -2015,49 +2061,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {sortable?.isDragging ? (
               dragDestination
             ) : quietSidebar ? (
-              <QuietRowTrailing
-                threadKey={threadKey}
-                hidden={props.sweepAction !== null}
-                timestamp={
-                  variantAction === "unsettle"
-                    ? resolveSettledThreadTimestamp(thread)
-                    : resolveThreadActivityTimestamp(thread)
-                }
-                needsInput={needsInput}
-                status={
-                  topStatus?.icon === "approval" || topStatus?.icon === "request"
-                    ? {
-                        label: topStatus.label,
-                        icon: (
-                          <TopStatusIcon
-                            icon={topStatus.icon}
-                            className={cn("size-4", topStatus.className)}
-                          />
-                        ),
-                      }
-                    : null
-                }
-                jumpHint={jumpHintLabel ? <JumpHintBadge label={jumpHintLabel} /> : null}
-                workingLabel={topStatus?.icon === "working" ? topStatus.label : null}
-                workingDelegated={workersRunning}
-                unread={variantAction === "settle" && topStatus?.icon === "done"}
-                action={
-                  canTriageThread &&
-                  !pendingSync &&
-                  (variantAction === "unsnooze" ? props.snoozeSupported : props.settlementSupported)
-                    ? {
-                        kind: variantAction,
-                        run:
-                          variantAction === "unsettle"
-                            ? handleUnsettleClick
-                            : variantAction === "unsnooze"
-                              ? handleUnsnoozeClick
-                              : handleSettleClick,
-                        onPointerDown: handleActionPointerDown,
-                      }
-                    : null
-                }
-              />
+              <QuietRowTrailing {...quietTrailing} />
             ) : (
               <span
                 className={cn(

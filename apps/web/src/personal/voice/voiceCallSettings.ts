@@ -9,7 +9,8 @@ import { createJSONStorage, persist } from "zustand/middleware";
 
 /**
  * Which voice layer a call uses, in the order Settings › Personal offers them: the Codex
- * subscription (no key), fully local, then the OpenAI API key. Saved per window.
+ * subscription (no key), fully local, then the OpenAI API key. Kept on the fork server and shared
+ * with the phone (`VoiceSettingsSync`); this window's copy stands in when the server lacks the route.
  */
 export { VOICE_CALL_ENGINES, type VoiceCallEngine };
 

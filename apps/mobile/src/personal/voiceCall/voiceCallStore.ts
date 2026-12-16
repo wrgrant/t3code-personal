@@ -20,6 +20,7 @@ import { mediaDevices, type MediaStream, RTCPeerConnection } from "react-native-
 import { requestEnvironmentRoute } from "../environmentRoute";
 import { type AudioRoute, nativeCall } from "./nativeCall";
 import { createPauseSetting } from "./pauseSetting";
+import { pushVoiceSettings } from "../settings/voiceSettingsSync";
 
 /**
  * The phone's platform for the shared voice call (`packages/shared/src/personal/voiceCall/`):
@@ -91,11 +92,29 @@ export function useVoiceCall<T>(select: (state: PhoneCallState) => T): T {
 /** Saves the pause before sending; a live call uses it from William's next turn. */
 export function setVoiceCallPause(ms: number) {
   pauseSetting.set(ms);
+  pushVoiceSettings();
 }
 
 export function setVoiceCallEngine(engine: VoiceCallEngine) {
+  saveEngine(engine);
+  pushVoiceSettings();
+}
+
+function saveEngine(engine: VoiceCallEngine) {
   Settings.set({ [ENGINE_KEY]: engine });
   store.setState({ engine } as Partial<PhoneCallState>);
+}
+
+/** The engine and pause, as the shared voice settings carry them. */
+export const voiceSettingsNow = () => ({ engine: state.engine, endOfTurnMs: state.pauseMs });
+
+/** Takes the server's shared copy without sending it back. */
+export function applyVoiceSettings(settings: {
+  readonly engine: VoiceCallEngine;
+  readonly endOfTurnMs: number;
+}) {
+  if (settings.engine !== state.engine) saveEngine(settings.engine);
+  if (settings.endOfTurnMs !== state.pauseMs) pauseSetting.set(settings.endOfTurnMs);
 }
 
 /** The microphone: a WebRTC stream for the peer engines; native capture needs none. */

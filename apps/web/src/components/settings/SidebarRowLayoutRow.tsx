@@ -52,6 +52,7 @@ import {
 import { projectGroupsSpanEnvironments } from "../../sidebarProjectGrouping";
 import { sidebarProviderEntriesAtom } from "../Sidebar";
 import { SidebarPointerSensor } from "../Sidebar.pointer";
+import { PERSONAL_ROW_ITEM_ICONS } from "~/personal/sidebar/rowParts";
 import { SidebarThreadRow } from "../sidebar/SidebarThreadRow";
 import {
   previewThreads,
@@ -859,6 +860,7 @@ const ITEM_ICONS: Record<Exclude<SidebarRowItemId, "spacer">, typeof TypeIcon> =
   issues: IssueGlyph.issue,
   agents: CpuIcon,
   time: ClockIcon,
+  ...PERSONAL_ROW_ITEM_ICONS,
 };
 
 function ItemFace(props: { token: SidebarRowToken }) {

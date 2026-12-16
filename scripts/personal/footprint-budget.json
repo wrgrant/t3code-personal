@@ -408,9 +408,9 @@
       "why": "QUIET_SIDEBAR guards tighten the thread search header where it is styled."
     },
     "apps/web/src/components/sidebar/SidebarThreadRow.tsx": {
-      "lines": 113,
-      "feature": ["sidebar", "settleWhenDone", "messageSearch"],
-      "why": "The row is rendered here; QuietRowTrailing, the settle mark and the search match's age mount inside it. useQuietRow wraps upstream's resolveSidebarThreadStatus with the fork's status, so an open decision card and running workers show on it."
+      "lines": 119,
+      "feature": ["sidebar", "settleWhenDone", "messageSearch", "rowParts"],
+      "why": "The row is rendered here; QuietRowTrailing, the settle mark and the search match's age mount inside it. useQuietRow wraps upstream's resolveSidebarThreadStatus with the fork's status, so an open decision card and running workers show on it. Its item switch hands the fork's row parts to personalRowItemNode, with the quiet row's props as one object both draw from."
     },
     "apps/web/src/components/sidebar/SidebarThreadGroup.tsx": {
       "lines": 9,
@@ -458,7 +458,7 @@
       "why": "McpProviderSessionTools is the one value the server hands each adapter, so the optional nativeBlocks field carries the per-thread blocks to it; CODEX_DIRECT_ONLY_T3_TOOLS is the one list that puts a T3 tool on Codex's direct registration, which is how thread_tools (and its off line) and vault_search reach a Codex model that defers MCP tools."
     },
     "packages/shared/package.json": {
-      "lines": 32,
+      "lines": 40,
       "feature": [
         "messageSearch",
         "mobileAgents",
@@ -466,9 +466,11 @@
         "forkAttribution",
         "mobileVoiceCall",
         "callAnywhere",
-        "mobileWorkPage"
+        "mobileWorkPage",
+        "rowParts",
+        "mobilePersonalSettings"
       ],
-      "why": "Exports the shared personal modules so web, server and phone import one ranking, one agent-row model, one decision-card rule, one fork attribution, one voice-call controller for desktop and phone, and one desktop call-controls model, and one work-item search for the web Work page and the phone Work tab."
+      "why": "Exports the shared personal modules so web, server and phone import one ranking, one agent-row model, one decision-card rule, one fork attribution, one voice-call controller for desktop and phone, and one desktop call-controls model, and one work-item search for the web Work page and the phone Work tab, one row-part list and quiet preset for desktop and phone, and one voice-settings shape for both."
     },
     "apps/mobile/src/state/use-selected-thread-requests.ts": {
       "lines": 5,
@@ -639,6 +641,41 @@
       "lines": 2,
       "feature": "mobileWorkPage",
       "why": "Settings → Navigation tabs lists only upstream's optional entries, so it reads the fork's list, which adds Work, and Work is shown and hidden there like the others."
+    },
+    "apps/mobile/src/features/threads/thread-list-items.tsx": {
+      "lines": 11,
+      "feature": ["rowParts"],
+      "why": "The phone row's item switch and content are built here: the fork's parts draw through a default case, the row passes them its status, and a shown quiet status keeps upstream's status out of the trailing slot."
+    },
+    "apps/mobile/src/Stack.tsx": {
+      "lines": 7,
+      "feature": ["mobilePersonalSettings"],
+      "why": "Settings pages are static screens in this navigator config with no registry, so Settings › Personal costs one screen entry and its title."
+    },
+    "packages/client-runtime/src/threadRowLayout.ts": {
+      "lines": 6,
+      "feature": ["rowParts"],
+      "why": "The row-part list and layout resolver live here; the fork's parts are spread into SIDEBAR_ROW_ITEMS, and items no default mentions start hidden instead of vanishing."
+    },
+    "packages/shared/src/sidebarRowLayout.ts": {
+      "lines": 6,
+      "feature": ["rowParts"],
+      "why": "The item ids the agents' t3_theme_set validator checks live here, so the fork's ids are spread in, hidden in the stock layout, and explained in the agents' guide."
+    },
+    "apps/mobile/src/features/settings/SettingsRouteScreen.tsx": {
+      "lines": 3,
+      "feature": ["mobilePersonalSettings"],
+      "why": "The Settings list builds its top rows inline; Personal's row joins the overflow rows where Work's sits."
+    },
+    "apps/mobile/src/features/settings/SettingsThreadRowsRouteScreen.tsx": {
+      "lines": 2,
+      "feature": ["rowParts"],
+      "why": "Mounts the quiet-row preset button in the phone's row editor, beside Reset."
+    },
+    "apps/web/src/components/settings/SidebarRowLayoutRow.tsx": {
+      "lines": 2,
+      "feature": ["rowParts"],
+      "why": "The editor's chip icons are a closed record keyed by item, so the fork's parts spread theirs in."
     }
   }
 }

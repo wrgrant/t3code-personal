@@ -11,6 +11,7 @@ import {
 } from "@t3tools/shared/sidebarRowLayout";
 import type { ServerSettings } from "@t3tools/contracts";
 import { msg } from "gt-i18n";
+import { PERSONAL_SIDEBAR_ROW_ITEMS } from "./personal/rowParts.ts";
 
 export type {
   SidebarRowCollapsibleLine,
@@ -41,6 +42,7 @@ export const SIDEBAR_ROW_ITEMS = [
       context: "how long ago a thread was active, or its status such as Working",
     })`Time and status`,
   },
+  ...PERSONAL_SIDEBAR_ROW_ITEMS,
   { id: "spacer", label: msg({ context: "flexible empty space in a layout" })`Spacer` },
 ] as const satisfies ReadonlyArray<{ readonly id: SidebarRowItemId; readonly label: unknown }>;
 
@@ -131,6 +133,10 @@ export function resolveSidebarRowLayout(
       const token = parseToken(value);
       if (token && token.id !== "spacer") place(line, token);
     }
+  }
+  // Items the defaults never mention either, such as ones a fork adds, start hidden.
+  for (const token of SIDEBAR_ROW_ITEMS.map((item) => parseToken(item.id))) {
+    if (token && token.id !== "spacer") place("hidden", token);
   }
   return layout;
 }

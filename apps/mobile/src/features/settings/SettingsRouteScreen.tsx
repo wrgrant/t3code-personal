@@ -26,6 +26,7 @@ import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { SettingsRow } from "./components/SettingsRow";
+import { usePersonalSettingsRow } from "../../personal/settings/route";
 import { SettingsSection, SettingsSidebarContext } from "./components/SettingsSection";
 import { SettingsScreen } from "./components/SettingsScreen";
 import type { SettingsPageTarget } from "./components/settings-page-targets";
@@ -178,7 +179,7 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
   const bottomSafeArea = useNativeColumnLayoutMetrics()?.safeArea.bottom ?? insets.bottom;
   const workspace = useWorkspaceTabControls();
   const query = useWorkspaceTabsSelector((state) => state.tabs.settings.query) ?? "";
-  const overflowRows = useOverflowRows();
+  const overflowRows: SettingsListRow[] = [...useOverflowRows(), usePersonalSettingsRow()];
   const indexSections = useSettingsIndexSections();
   const sections = filterSettingsSections(
     [{ rows: overflowRows }, { title: gt`Connections`, rows: props.connections }, ...indexSections],

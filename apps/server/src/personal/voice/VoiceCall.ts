@@ -31,6 +31,7 @@ import * as LocalSpeechSynthesis from "../../speech/LocalSpeechSynthesis.ts";
 import * as SpeechService from "../../speech/SpeechService.ts";
 import type { PhoneCalls } from "../phoneCalls/PhoneCalls.ts";
 import * as PhoneCallsHttp from "../phoneCalls/http.ts";
+import * as VoiceSettings from "./voiceSettings.ts";
 
 /**
  * Voice call mode's server: the broker with real dependencies and its routes. The OpenAI key is
@@ -448,6 +449,7 @@ export const layer = Layer.unwrap(
       routes(broker, phoneCalls),
       localRoutes(localSession),
       PhoneCallsHttp.routes(phoneCalls),
+      VoiceSettings.routes,
     );
   }),
 ).pipe(Layer.provide(ProjectionStore.layer));

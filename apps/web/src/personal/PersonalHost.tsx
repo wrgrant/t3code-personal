@@ -3,11 +3,13 @@ import { AgentRolesSync } from "./agents/AgentRolesSync";
 import { SoulDialogHost } from "./agents/SoulDialog";
 import { ThreadPeekHost } from "./peek/ThreadPeekDialog";
 import { QuickThreadDialogHost } from "./quickThread/QuickThreadDialog";
+import { RowPartsSync } from "./sidebar/rowParts";
 import { SettleWhenDoneSync } from "./settleWhenDone/SettleWhenDoneSync";
 import { UpdateSwapBanner } from "./updateSwap/UpdateSwapBanner";
 import { VimScrollHost } from "./vimScroll/VimScrollHost";
 import { DesktopCallSync } from "./voice/DesktopCallSync";
 import { VoiceCallHost } from "./voice/VoiceCall";
+import { VoiceSettingsSync } from "./voice/VoiceSettingsSync";
 import { WatchSync } from "./watch/WatchSync";
 import { DecisionThreadsSync } from "./workItems/decisionThreadsStore";
 
@@ -19,12 +21,14 @@ export function PersonalHost() {
       <AgentRolesSync />
       <DecisionThreadsSync />
       <QuickThreadDialogHost />
+      <RowPartsSync />
       <SettleWhenDoneSync />
       <SoulDialogHost />
       <ThreadPeekHost />
       <UpdateSwapBanner />
       <VimScrollHost />
       <VoiceCallHost />
+      <VoiceSettingsSync />
       <DesktopCallSync />
       <WatchSync />
     </>

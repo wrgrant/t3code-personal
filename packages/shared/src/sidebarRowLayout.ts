@@ -1,3 +1,5 @@
+import { PERSONAL_ROW_ITEM_IDS, PERSONAL_ROW_LAYOUT_GUIDE } from "./personal/rowParts.ts";
+
 export const SIDEBAR_ROW_LINES = ["top", "middle", "bottom", "hidden"] as const;
 export type SidebarRowLine = (typeof SIDEBAR_ROW_LINES)[number];
 
@@ -15,6 +17,7 @@ const SIDEBAR_ROW_ITEM_IDS = [
   "agents",
   "subagents",
   "time",
+  ...PERSONAL_ROW_ITEM_IDS,
   "spacer",
 ] as const;
 export type SidebarRowItemId = (typeof SIDEBAR_ROW_ITEM_IDS)[number];
@@ -58,7 +61,7 @@ export const DEFAULT_STORED_SIDEBAR_ROW_LAYOUT: DefaultStoredSidebarRowLayout = 
     "issues",
     "agents",
   ],
-  hidden: ["branch:wide"],
+  hidden: ["branch:wide", ...PERSONAL_ROW_ITEM_IDS],
 };
 
 // Every client receives the layout in server settings, so it stays small.
@@ -122,4 +125,5 @@ export const SIDEBAR_ROW_LAYOUT_GUIDE = [
   "`agents` is the provider's logo. `time` shows how long ago a thread was active, or its status such as Working.",
   "Each client applies a set once; a later change in that client's Settings wins. `{}` sets the stock layout.",
   "A set replaces the rows on every client, including an arrangement the user made in Settings, which no tool can read. If they arranged rows themselves, or want one device only, set nothing: send them to Settings → Appearance (mobile: Settings → Thread rows).",
+  PERSONAL_ROW_LAYOUT_GUIDE,
 ].join("\n");

@@ -86,7 +86,9 @@ The quiet sidebar: plainer rows, a working dot, Pinned and Active shelves drawn 
   layout on upstream's row-layout model (Settings › Appearance, `sidebarRowLayout`, the agents'
   `t3_theme_set`): the title, a remote environment's chip, terminals and issues, then `time`, which
   the quiet row draws as `QuietRowTrailing` (age, working dot, needs-you icon, settle on hover).
-  The rest is hidden. It wraps upstream's layout helpers with that preset as their defaults, and
+  The rest is hidden. The preset itself lives in `packages/shared/src/personal/rowParts.ts` and
+  places the fork's `age` and `quietStatus` parts (`rowParts` below) where `time` was. It wraps
+  upstream's layout helpers with that preset as their defaults, and
   `sidebar/sidebarRowLayout.ts` re-exports it in place of client-runtime's, so the sidebar,
   Settings' editor and its Reset all treat it as the default. The preset draws the one-line quiet
   row (`drawsQuietRow` in `Sidebar.tsx`); any other layout draws upstream's cards, and the slim
@@ -114,6 +116,44 @@ The quiet sidebar: plainer rows, a working dot, Pinned and Active shelves drawn 
   would disagree with the rows.
 
 Files: `apps/web/src/personal/sidebar/`, `apps/web/src/components/sidebar/sidebarRowLayout.ts`, `apps/web/src/components/sidebar/SidebarThreadGroup.tsx`, `apps/web/src/components/CommandPaletteThreadItems.tsx`, `packages/client-runtime/src/state/threadShell.ts`, `packages/client-runtime/src/state/models.ts`, `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/Sidebar.logic.ts`, `apps/web/src/components/sidebar/SidebarThreadRow.tsx`, `apps/web/src/components/sidebar/SidebarThreadHeader.tsx`, `apps/web/src/components/sidebar/SidebarListMarkers.tsx`, `apps/web/src/components/ui/collapsible-section-header.tsx`, `apps/web/src/components/ThreadStatusIndicators.tsx`, `apps/web/test/fakeEnvironment.ts`, `apps/web/src/components/Sidebar.browser.test.tsx`, `apps/web/src/components/Sidebar.search.browser.test.tsx`
+
+### `rowParts`
+
+The fork's pieces of a thread row are parts William drags in upstream's row editor, on the desktop
+(Settings › Appearance) and the phone (Settings › Thread rows): **Time** (`age`, the age alone),
+**Quiet status** (`quietStatus`: the working dot, the needs-you, approval or request icon, the
+unread dot, the watch mark and settle-when-done mark, Settle on hover), **Divider** (`divider`, a
+thin vertical rule) and **Open work items** (`openWorkItems`, the thread's open item count, a
+trial). The quiet preset is `title`, the environment chip, terminals, issues, a spacer, `age` and
+`quietStatus`, with upstream's `time` hidden, and draws exactly the old one-line row. Any other
+layout draws upstream's cards, with the fork's parts in them. A layout saved before the parts
+existed gets them hidden (`withPersonalPartsHidden`), so an arranged row never shows its age twice.
+The phone's Thread rows page adds "Use the quiet row", which saves the preset; Reset still returns
+the phone's own default.
+
+- **Hooks:** `packages/shared/src/sidebarRowLayout.ts` spreads `PERSONAL_ROW_ITEM_IDS` into
+  upstream's item ids (so the agents' `t3_theme_set` validator accepts and requires them), hides
+  them in the stock layout and appends their line to the agents' guide. Client-runtime's
+  `threadRowLayout.ts` spreads their labels (`client-runtime/src/personal/rowParts.ts`) into
+  `SIDEBAR_ROW_ITEMS`, and its resolver places any item no default mentions in Hidden, so a new
+  part shows in every editor, including the phone's own default. Web: `SidebarThreadRow.tsx`'s
+  item switch hands unknown ids to `personalRowItemNode` (`personal/sidebar/rowParts.tsx`) with the
+  quiet row's props, and a shown quiet status keeps upstream's status out of the corner;
+  `SidebarRowLayoutRow.tsx` spreads in the chips' icons; `PersonalHost` mounts `RowPartsSync`,
+  which polls the work index while `openWorkItems` is shown. Phone: `thread-list-items.tsx` gives
+  the row's content a `personal` field (status, unread, icon) and hands unknown ids to
+  `personalThreadRowItemNode` (`apps/mobile/src/personal/rowParts/`), and a shown quiet status
+  keeps upstream's status out of the trailing slot; `SettingsThreadRowsRouteScreen.tsx` mounts
+  `QuietRowPreset`; `AgentsSection` runs the work-index poll.
+- **Why there:** upstream's part list is a closed `as const` list read by the validator, both
+  editors and both renderers, with no registry; a spread at each list is the smallest extension.
+  Contracts stay untouched: layouts are stored as plain strings.
+- **Core edits:** client-runtime's `threadRowLayout.ts` (the label spread, and the resolver's
+  generic "unplaced items start hidden" rule, which upstream could take as is).
+- **Tests:** `personal/sidebar/rowLayout.test.ts` (the preset, old saved layouts, rearranged parts,
+  the validator and the phone's default).
+
+Files: `apps/web/src/personal/sidebar/`, `apps/mobile/src/personal/rowParts/`, `packages/client-runtime/src/personal/`, `packages/shared/src/personal/`, `packages/shared/package.json`, `packages/shared/src/sidebarRowLayout.ts`, `packages/client-runtime/src/threadRowLayout.ts`, `apps/web/src/components/sidebar/SidebarThreadRow.tsx`, `apps/web/src/components/settings/SidebarRowLayoutRow.tsx`, `apps/mobile/src/features/threads/thread-list-items.tsx`, `apps/mobile/src/features/settings/SettingsThreadRowsRouteScreen.tsx`
 
 ### `commandPalette`
 
@@ -344,6 +384,31 @@ expands to its note. The thread's decision card follows the strip.
   covers matching and order.
 
 Files: `apps/mobile/src/personal/work/`, `apps/mobile/src/personal/decisionCard/`, `packages/shared/src/personal/`, `packages/shared/package.json`, `apps/mobile/src/features/layout/workspace/navigation-tab-order.ts`, `apps/mobile/src/features/layout/workspace/navigation-tabs.ts`, `apps/mobile/src/features/layout/workspace/WorkspaceExtraTab.tsx`, `apps/mobile/src/features/layout/workspace/workspace-tabs-state.ts`, `apps/mobile/src/features/layout/workspace/WorkspaceTabsContext.tsx`, `apps/mobile/src/features/layout/workspace/WorkspaceToolbar.tsx`, `apps/mobile/src/features/layout/workspace/WorkspaceRootScreen.android.tsx`, `apps/mobile/src/features/layout/workspace/AndroidWorkspaceSidebar.android.tsx`, `apps/mobile/src/features/settings/SettingsNavigationRouteScreen.tsx`, `apps/mobile/src/features/threads/ThreadDetailScreen.tsx`
+
+### `mobilePersonalSettings`
+
+Settings › Personal on the phone: the desktop page at phone width, reading and writing the fork
+server's copies, so a change on either shows on both. A row at the top of the Settings list opens
+it, beside Work's row. Voice calls come first: the engine (Codex subscription and OpenAI key marked
+Cloud, On the Mac marked Local, and the section title says which is on), then upstream's Read aloud
+section, then the pause before sending. Then Memory recall (the switch; the lifts show and are set
+on the desktop) and Default tools (a switch per server; off keeps it on for the open threads using
+it, as the desktop offers). The desktop's per-window settings (vim, dictation, wake times, watch
+pressure) have no phone counterpart and stay off the page.
+
+- **Shared voice settings:** the engine and the pause live on the fork server at
+  `/api/personal/voice/settings` (`apps/server/src/personal/voice/voiceSettings.ts`, in the voice
+  layer, `<stateDir>/personal/voice-settings.json`; shape in
+  `packages/shared/src/personal/voiceSettings.ts`). The desktop's `VoiceSettingsSync` (mounted by
+  `PersonalHost`) and the phone's `voiceSettingsSync.ts` pull them on start and on return to the
+  front and send each local change, including the call bar's pause. A server without the route
+  leaves each device's own saved choice in charge, and the phone says so under the section.
+- **Hooks:** `Stack.tsx` registers the `SettingsPersonal` screen and spreads its title;
+  `SettingsRouteScreen.tsx` adds `usePersonalSettingsRow()` to the top rows.
+- **Why there:** Settings pages are static screens in the navigator config with no registry, and
+  the list's top rows are built inline, so a page costs one screen entry and one row.
+
+Files: `apps/mobile/src/personal/settings/`, `apps/mobile/src/personal/voiceCall/`, `apps/server/src/personal/voice/`, `apps/web/src/personal/voice/`, `packages/shared/src/personal/`, `packages/shared/package.json`, `apps/mobile/src/Stack.tsx`, `apps/mobile/src/features/settings/SettingsRouteScreen.tsx`
 
 ### `mobileVoiceCall`
 
@@ -1101,8 +1166,9 @@ option's number or label answers a question. Anything unclear is asked again, ne
     words, so the broker builds each request from the input transcript up to the delegation's
     offset, waiting up to 0.9 s for the last words (`callSession.ts`). Replayed events are
     deduplicated by `event_id`.
-  - Settings › Personal › Voice calls picks the engine and the end-of-turn window per window
-    (`voiceCallSettings.ts`); no key is asked for unless the API-key engine is chosen.
+  - Settings › Personal › Voice calls picks the engine and the end-of-turn window, kept on the fork
+    server and shared with the phone (`mobilePersonalSettings`); no key is asked for unless the
+    API-key engine is chosen.
   - Every command id derives from the call and delegation ids, so a replay never sends twice.
     `VoiceEngine` (`engine.ts`) is the seam: an engine that knows the words sets `text` on its
     delegation event and the broker skips the transcript step. Small talk ("thanks", "okay") is

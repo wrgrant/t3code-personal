@@ -51,7 +51,7 @@ export type QuietRowActionKind = "settle" | "unsettle" | "unsnooze";
  * the input glyph, an approval or request status, the jump hint, or the working / unread dot that
  * gives way to the settle (or un-settle, wake) button on hover.
  */
-export function QuietRowTrailing(props: {
+export interface QuietRowTrailingProps {
   threadKey: string;
   hidden: boolean;
   timestamp: string | null;
@@ -67,7 +67,30 @@ export function QuietRowTrailing(props: {
     run: (event: ReactMouseEvent) => void;
     onPointerDown: (event: ReactPointerEvent) => void;
   } | null;
-}) {
+}
+
+export function QuietRowTrailing(props: QuietRowTrailingProps) {
+  return (
+    <span className={cn("ms-auto flex h-6 shrink-0 items-center gap-1", props.hidden && "hidden")}>
+      <QuietRowStatus {...props} age={<QuietRowAge timestamp={props.timestamp} />} />
+    </span>
+  );
+}
+
+/** The `age` part: the compact age alone. */
+export function QuietRowAge(props: { timestamp: string | null }) {
+  return (
+    <span data-sidebar-age className="text-secondary-label text-xs whitespace-nowrap tabular-nums">
+      <QuietAgeLabel timestamp={props.timestamp} />
+    </span>
+  );
+}
+
+/**
+ * The `quietStatus` part: the settle-when-done mark, then the 24px status slot. The quiet row
+ * draws its age between the two, as it always has.
+ */
+export function QuietRowStatus(props: QuietRowTrailingProps & { age?: ReactNode }) {
   const gt = useGT();
   const action = props.action;
   const actionLabel =
@@ -93,7 +116,7 @@ export function QuietRowTrailing(props: {
     ? "group-hover/sidebar-row:opacity-0 group-has-[button:focus-visible]/sidebar-row:opacity-0"
     : undefined;
   return (
-    <span className={cn("ms-auto flex h-6 shrink-0 items-center gap-1", props.hidden && "hidden")}>
+    <>
       {watched ? <WatchPressureWash threadKey={props.threadKey} /> : null}
       {settlesWhenDone ? (
         <SharedTooltipTrigger
@@ -109,12 +132,7 @@ export function QuietRowTrailing(props: {
           <CheckCheckIcon aria-hidden className="size-full" />
         </SharedTooltipTrigger>
       ) : null}
-      <span
-        data-sidebar-age
-        className="text-secondary-label text-xs whitespace-nowrap tabular-nums"
-      >
-        <QuietAgeLabel timestamp={props.timestamp} />
-      </span>
+      {props.age}
       <span data-sidebar-action className="relative z-1 flex size-6 items-center justify-center">
         {props.needsInput ? (
           <SharedTooltipTrigger
@@ -187,7 +205,7 @@ export function QuietRowTrailing(props: {
           </>
         )}
       </span>
-    </span>
+    </>
   );
 }
 

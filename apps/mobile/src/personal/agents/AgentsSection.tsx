@@ -10,6 +10,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { useNowMinuteMs } from "../../lib/clock";
 import { cn } from "../../lib/cn";
 import { scopedThreadKey } from "../../lib/scopedEntities";
+import { usePersonalRowPartsPoll } from "../rowParts/rowParts";
 import { useAgentWakes } from "./agentRolesStore";
 
 interface Agent<T> {
@@ -36,6 +37,7 @@ export function AgentsSection<T extends EnvironmentThreadShell>(props: {
   const [expanded, setExpanded] = useState(expandedForSession);
   const wakes = useAgentWakes();
   const nowMs = useNowMinuteMs();
+  usePersonalRowPartsPoll();
   if (props.agents.length === 0) return null;
   const sidebar = props.pane === "sidebar";
   const muted = sidebar ? "text-drawer-foreground-muted" : "text-foreground-muted";

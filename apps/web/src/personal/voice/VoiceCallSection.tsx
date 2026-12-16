@@ -34,9 +34,8 @@ export function VoiceCallSection() {
     <SettingsSection id="personal-voice-call" title={gt`Voice calls`}>
       <SettingsRow
         id="personal-voice-call-engine"
-        devicePreference
         title={gt`Voice`}
-        description={gt`Codex subscription uses your Codex sign-in, no key. On this computer is free and private: Parakeet hears you, Kokoro speaks (install it under Voice › Read aloud). OpenAI API key uses the OpenAI key under Voice and is billed. Saved in this window.`}
+        description={gt`Codex subscription uses your Codex sign-in, no key. On this computer is free and private: Parakeet hears you, Kokoro speaks (install it under Voice › Read aloud). OpenAI API key uses the OpenAI key under Voice and is billed. Shared with the phone.`}
         control={
           <Select
             value={engine}
@@ -60,7 +59,6 @@ export function VoiceCallSection() {
       />
       <SettingsRow
         id="personal-voice-call-end-of-turn"
-        devicePreference
         title={gt`Pause before sending`}
         description={gt`How long you can pause mid-thought before the call sends what you said. Longer waits through a pause to think; shorter answers faster. During a call, change it from the call bar; it applies from your next turn.`}
         control={

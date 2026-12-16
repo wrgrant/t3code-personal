@@ -149,6 +149,7 @@ import {
   type ThreadListStatus,
 } from "./threadList";
 import { QueuedMessageIcon } from "./queued-message-icon";
+import * as RowParts from "../../personal/rowParts/rowParts";
 import { shouldFadeThreadRow } from "./thread-row-emphasis";
 import { ThreadSearchMatchExcerpt } from "./thread-search-match";
 import {
@@ -2186,6 +2187,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       : null,
     subagents: thread.runningSubagentCount ?? 0,
     timeLabel,
+    personal: RowParts.personalRowContent(thread.id, status, statusLabel, isUnread && !syncing),
     metrics,
     tone: {
       text: selected
@@ -2747,6 +2749,7 @@ export interface ThreadRowItemContent {
   /** Subagents the thread is running. */
   readonly subagents: number;
   readonly timeLabel: string;
+  readonly personal?: RowParts.PersonalRowContent;
   readonly metrics: ThreadRowMetrics;
   readonly tone: {
     readonly text: string;
@@ -2984,6 +2987,8 @@ export function threadRowItemNode(
       return <View className="flex-1" />;
     case "terminals":
       return null;
+    default:
+      return RowParts.personalThreadRowItemNode(token, content);
   }
 }
 
@@ -3049,7 +3054,11 @@ export function ThreadRowLines(props: {
   const timeShown = VISIBLE_ROW_LINES.some((line) =>
     layout[line].some((token) => token.id === "time"),
   );
-  const trailing = slotTime ? itemNode(slotTime) : timeShown ? null : status;
+  const trailing = slotTime
+    ? itemNode(slotTime)
+    : timeShown || RowParts.showsQuietStatus(layout)
+      ? null
+      : status;
   const showsTopTrailing = trailing !== null || Boolean(props.topTrailing);
   // Lines under the title start where the title text does.
   const titleTextInset = layout[titleLine]

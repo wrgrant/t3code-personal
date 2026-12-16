@@ -60,6 +60,7 @@ import { resolveThreadProviderInstance } from "../threads/thread-provider-instan
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { ThreadRowLayoutLanes } from "./ThreadRowLayoutLanes";
+import { QuietRowPreset } from "../../personal/rowParts/QuietRowPreset";
 
 const SAMPLE_ENVIRONMENT_ID = EnvironmentId.make("thread-rows-sample");
 const SAMPLE_NOW = Date.parse("2026-01-02T12:00:00Z");
@@ -485,6 +486,7 @@ export function SettingsThreadRowsRouteScreen() {
             />
           </View>
         </View>
+        <QuietRowPreset />
         <View className="rounded-full bg-grouped-card">
           <Button
             label={gt`Reset to default`}

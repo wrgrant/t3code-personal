@@ -361,6 +361,14 @@
       "types": "./src/personal/voiceCall/localVoiceLoop.ts",
       "import": "./src/personal/voiceCall/localVoiceLoop.ts"
     },
+    "./personal/voiceSettings": {
+      "types": "./src/personal/voiceSettings.ts",
+      "import": "./src/personal/voiceSettings.ts"
+    },
+    "./personal/rowParts": {
+      "types": "./src/personal/rowParts.ts",
+      "import": "./src/personal/rowParts.ts"
+    },
     "./personal/workSearch": {
       "types": "./src/personal/workSearch.ts",
       "import": "./src/personal/workSearch.ts"
