@@ -53,6 +53,9 @@ const log = (line: string) => console.log(`publish-update: ${line}`);
 async function main() {
   const check = flags.get("check");
   if (typeof check === "string") return checkServed(check, flagString("runtime"));
+  if (check !== undefined) {
+    throw new Error("--check needs the manifest URL: --check <manifest URL> [--runtime <version>]");
+  }
 
   const settings = readSettings();
   const builds = readBuilds();
