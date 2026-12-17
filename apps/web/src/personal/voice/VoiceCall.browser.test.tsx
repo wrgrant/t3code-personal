@@ -133,6 +133,7 @@ it("calls the thread, shows who has the floor, mutes and hangs up", async () => 
       engine: "codex",
       endOfTurnMs: 1_500,
       dynamicTurn: true,
+      reportsReady: true,
     },
   });
   await expect.element(screen.getByText("Listening")).toBeVisible();
