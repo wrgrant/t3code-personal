@@ -78,7 +78,7 @@ export function AgentNotesList(props: { readonly notes: ReadonlyArray<AgentNote>
                 {shortNoteText(note.text)}
               </Text>
               <Text className="shrink-0 font-mono text-[10px] text-foreground-muted">
-                {shortNoteId(note.eventId)}
+                {shortNoteId(note.eventId).slice(0, 8)}
               </Text>
             </View>
           ))}
