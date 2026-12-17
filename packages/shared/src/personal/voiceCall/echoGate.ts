@@ -20,9 +20,14 @@ const MAX_DELAY_FRAMES = 90;
 const HISTORY_FRAMES = MAX_DELAY_FRAMES + 8;
 /** The echo-gain window: the last 80 frames of playback (0.8 s) in each band. */
 const GAIN_WINDOW = 80;
-const GAIN_QUANTILE = 0.2;
-/** A band is William when the mic is this far over the predicted echo (power ratio, 9 dB). */
-const ECHO_MARGIN = 8;
+/** Frames of playback before the gain learns: the echo has arrived by then (300 ms). */
+const MIN_LEARN_FRAMES = 30;
+/** The delay is known once one lag scores this far over the average lag ... */
+const LOCK_SCORE = 40;
+/** ... and has stayed the best (within a frame) this long: 0.5 s. A known delay moves after 0.3 s. */
+const LOCK_FRAMES = 50;
+const MOVE_FRAMES = 30;
+const DOUBT_FRAMES = 10;
 /** ... and this far over the band's noise floor. */
 const NOISE_MARGIN = 4;
 /** A frame is William when this many bands are. */
@@ -35,14 +40,14 @@ const MIN_EXCESS_RMS = 0.006;
 const TAIL = 0.7;
 /** Reference power under this (frame RMS 0.001) is silence: nothing to cancel. */
 const REF_SILENCE = 1e-6;
-/** Before anything is learned, the echo is assumed this loud relative to the reference (0 dB). */
-const DEFAULT_GAIN = 1;
+/** Before anything is learned, the echo is assumed this loud relative to the reference (+10 dB). */
+const DEFAULT_GAIN = 10;
 /** A uniform rise by this much (ln, ≈ 4 dB) with this little spread across bands is the echo. */
 const UNIFORM_RISE = 0.9;
 const UNIFORM_SPREAD = 0.7;
 
 export interface EchoProfile {
-  /** Speaker-to-mic delay, ms. */
+  /** Speaker-to-mic delay, ms; -1 when not yet known. */
   readonly delayMs: number;
   /** Per band, the echo's power relative to the reference, dB (`ECHO_BANDS` values). */
   readonly bandGainsDb: ReadonlyArray<number>;
@@ -153,9 +158,56 @@ const popcount = (value: number) => {
   return (((bits + (bits >> 4)) & 0x0f0f0f0f) * 0x01010101) >> 24;
 };
 
+/** Per band, a low quantile of recent log mic-to-reference ratios: the echo's gain. */
+function createGainTracker(initialDb: ReadonlyArray<number> | null, gainQuantile: number) {
+  const ratios = Array.from({ length: ECHO_BANDS }, () => new Float64Array(GAIN_WINDOW));
+  const count = new Int32Array(ECHO_BANDS);
+  const head = new Int32Array(ECHO_BANDS);
+  const logGain = new Float64Array(ECHO_BANDS).fill(Math.log(DEFAULT_GAIN));
+  if (initialDb !== null && initialDb.length === ECHO_BANDS)
+    initialDb.forEach((db, band) => (logGain[band] = (db / 10) * Math.LN10));
+  const scratch = new Float64Array(GAIN_WINDOW);
+  return {
+    logGain,
+    learn: (band: number, logRatio: number) => {
+      const ring = ratios[band]!;
+      ring[head[band]!] = logRatio;
+      head[band] = (head[band]! + 1) % GAIN_WINDOW;
+      count[band] = Math.min(GAIN_WINDOW, count[band]! + 1);
+      // Too few frames for a quantile: the warm start (or default) holds until then.
+      if (count[band]! >= MIN_LEARN_FRAMES)
+        logGain[band] = quantile(ring, count[band]!, gainQuantile, scratch);
+    },
+    /** The echo got louder at once: the gain jumps to it and the window starts over. */
+    raise: (band: number, logRatio: number) => {
+      logGain[band] = Math.max(logGain[band]!, logRatio);
+      count[band] = 0;
+    },
+  };
+}
+
+/** The gate's knobs; the defaults are the bench's winners (`scripts/personal/voice-echo-bench/`). */
+export interface EchoTuning {
+  readonly narrowQuantile: number;
+  readonly wideQuantile: number;
+  readonly marginDb: number;
+  readonly minBands: number;
+  readonly minFrames: number;
+}
+
+export const DEFAULT_ECHO_TUNING: EchoTuning = {
+  narrowQuantile: 0.7,
+  wideQuantile: 0.9,
+  marginDb: 9,
+  minBands: MIN_BANDS,
+  minFrames: MIN_FRAMES,
+};
+
 export function createEchoGate(
-  options: { readonly warmStart?: EchoProfile | null } = {},
+  options: { readonly warmStart?: EchoProfile | null; readonly tuning?: Partial<EchoTuning> } = {},
 ): EchoGate {
+  const tuning = { ...DEFAULT_ECHO_TUNING, ...options.tuning };
+  const echoMargin = 10 ** (tuning.marginDb / 10);
   const micMeter = createBandMeter();
   const refMeter = createBandMeter();
   const micBands = new Float64Array(ECHO_BANDS);
@@ -165,26 +217,26 @@ export function createEchoGate(
   const refBits = new Int32Array(HISTORY_FRAMES);
   const refActive = new Uint8Array(HISTORY_FRAMES);
   let head = 0;
-  const tail = new Float64Array(ECHO_BANDS);
+  // The reference behind the predicted echo: at the measured delay (narrow), or any lag (wide).
+  const narrow = new Float64Array(ECHO_BANDS);
+  const wide = new Float64Array(ECHO_BANDS);
   // Running log-means per band, for the binary spectra.
   const micMean = new Float64Array(ECHO_BANDS).fill(Math.log(1e-7));
   const refMean = new Float64Array(ECHO_BANDS).fill(Math.log(1e-7));
   // Delay scores per lag, decaying (about 3 s of memory).
   const delayScore = new Float64Array(MAX_DELAY_FRAMES + 1);
   const warm = options.warmStart ?? null;
-  let delay =
-    warm === null ? 3 : Math.max(0, Math.min(MAX_DELAY_FRAMES, Math.round(warm.delayMs / 10)));
-  if (warm !== null) delayScore[delay] = 40;
-  // Per band, recent log mic-to-echo-reference ratios (a ring) and the gain they give.
-  const ratios = Array.from({ length: ECHO_BANDS }, () => new Float64Array(GAIN_WINDOW));
-  const ratioCount = new Int32Array(ECHO_BANDS);
-  const ratioHead = new Int32Array(ECHO_BANDS);
-  const logGain = new Float64Array(ECHO_BANDS).fill(Math.log(DEFAULT_GAIN));
-  if (warm !== null && warm.bandGainsDb.length === ECHO_BANDS)
-    warm.bandGainsDb.forEach((db, band) => (logGain[band] = (db / 10) * Math.LN10));
+  let locked = warm !== null && warm.delayMs >= 0;
+  let delay = locked ? Math.max(0, Math.min(MAX_DELAY_FRAMES, Math.round(warm!.delayMs / 10))) : 0;
+  if (locked) delayScore[delay] = LOCK_SCORE * 2;
+  let candidate = delay;
+  let candidateFrames = 0;
+  const narrowGain = createGainTracker(warm?.bandGainsDb ?? null, tuning.narrowQuantile);
+  const wideGain = createGainTracker(warm?.bandGainsDb ?? null, tuning.wideQuantile);
   const noise = new Float64Array(ECHO_BANDS).fill(1e-9);
-  const scratch = new Float64Array(GAIN_WINDOW);
   let learned = 0;
+  // Frames of reference in a row; the echo has surely arrived after `MIN_LEARN_FRAMES` of them.
+  let playedFrames = 0;
   // The predicted echo power of the last frame (0 when none is expected).
   let lastEcho = 0;
   const micFrame = new Float32Array(FRAME);
@@ -198,16 +250,6 @@ export function createEchoGate(
       if (level > mean[band]!) bits |= 1 << band;
     }
     return bits;
-  };
-
-  const learnGain = (band: number, logRatio: number) => {
-    const ring = ratios[band]!;
-    ring[ratioHead[band]!] = logRatio;
-    ratioHead[band] = (ratioHead[band]! + 1) % GAIN_WINDOW;
-    ratioCount[band] = Math.min(GAIN_WINDOW, ratioCount[band]! + 1);
-    // A few frames are too few for a quantile: the warm start (or default) holds until then.
-    if (ratioCount[band]! >= 10)
-      logGain[band] = quantile(ring, ratioCount[band]!, GAIN_QUANTILE, scratch);
   };
 
   /** One 10 ms frame; true when William is over the echo in it. Null when no echo is expected. */
@@ -227,36 +269,54 @@ export function createEchoGate(
     const micBits = bitsOf(micBands, micMean, true);
 
     // Delay: score every lag whose reference frame was playing.
+    let total = 0;
     for (let lag = 0; lag <= MAX_DELAY_FRAMES; lag++) {
       const at = (head - lag + HISTORY_FRAMES) % HISTORY_FRAMES;
       delayScore[lag]! *= 0.997;
       if (refActive[at] === 1 && micPower > REF_SILENCE)
         delayScore[lag]! += ECHO_BANDS / 2 - popcount(micBits ^ refBits[at]!);
+      total += delayScore[lag]!;
     }
-    let best = delay;
-    for (let lag = 0; lag <= MAX_DELAY_FRAMES; lag++)
+    let best = 0;
+    for (let lag = 1; lag <= MAX_DELAY_FRAMES; lag++)
       if (delayScore[lag]! > delayScore[best]!) best = lag;
-    // Hysteresis: a new lag must win clearly before the prediction moves.
-    if (delayScore[best]! > delayScore[delay]! + 6) delay = best;
+    // A lag must stay the best for a while before the prediction trusts or moves to it.
+    if (Math.abs(best - candidate) <= 1) candidateFrames++;
+    else {
+      candidate = best;
+      candidateFrames = 0;
+    }
+    const margin = delayScore[candidate]! - total / (MAX_DELAY_FRAMES + 1);
+    if (!locked && candidateFrames >= LOCK_FRAMES && margin > LOCK_SCORE) {
+      locked = true;
+      delay = candidate;
+    } else if (locked && candidate !== delay && candidateFrames >= MOVE_FRAMES)
+      if (delayScore[candidate]! > delayScore[delay]! + 6) delay = candidate;
 
-    // The predicted echo's reference: the delayed frame, its neighbours (jitter) and a decaying tail.
+    // The reference behind the echo now: the delayed frame and its neighbours (jitter), or, until
+    // the delay is known, the loudest frame at any lag; each with a decaying reverb tail.
     let expected = false;
     for (let band = 0; band < ECHO_BANDS; band++) {
-      let peak = 0;
-      for (let jitter = -1; jitter <= 1; jitter++) {
-        const lag = delay + jitter;
-        if (lag < 0 || lag >= HISTORY_FRAMES) continue;
-        peak = Math.max(peak, refHistory[(head - lag + HISTORY_FRAMES) % HISTORY_FRAMES]![band]!);
+      let near = 0;
+      let any = 0;
+      for (let lag = 0; lag < HISTORY_FRAMES; lag++) {
+        const value = refHistory[(head - lag + HISTORY_FRAMES) % HISTORY_FRAMES]![band]!;
+        if (lag <= MAX_DELAY_FRAMES && value > any) any = value;
+        if (Math.abs(lag - delay) <= 1 && value > near) near = value;
       }
-      tail[band] = Math.max(peak, tail[band]! * TAIL);
-      if (tail[band]! > REF_SILENCE / ECHO_BANDS) expected = true;
+      narrow[band] = Math.max(near, narrow[band]! * TAIL);
+      wide[band] = Math.max(any, wide[band]! * TAIL);
+      if (wide[band]! > REF_SILENCE / ECHO_BANDS) expected = true;
     }
+    // Another lag has been winning for 0.1 s (a route or room change): the known delay is in doubt,
+    // and the prediction falls back to any lag until it settles.
+    const sure = locked && (Math.abs(candidate - delay) <= 1 || candidateFrames < DOUBT_FRAMES);
+    const reference = sure ? narrow : wide;
+    const gain = sure ? narrowGain.logGain : wideGain.logGain;
 
     lastEcho = 0;
-    if (expected)
-      for (let band = 0; band < ECHO_BANDS; band++)
-        lastEcho += Math.exp(logGain[band]!) * tail[band]!;
     if (!expected) {
+      playedFrames = 0;
       // No echo: the mic is the room. Its floor follows quiet frames down fast, loud ones slowly.
       for (let band = 0; band < ECHO_BANDS; band++) {
         const level = micBands[band]!;
@@ -264,6 +324,9 @@ export function createEchoGate(
       }
       return null;
     }
+    if (playing) playedFrames++;
+    for (let band = 0; band < ECHO_BANDS; band++)
+      lastEcho += Math.exp(gain[band]!) * reference[band]!;
 
     // Log ratios of mic over the predicted echo, where the echo would stand above the room.
     let spreadSum = 0;
@@ -272,16 +335,15 @@ export function createEchoGate(
     let bands = 0;
     let excess = 0;
     for (let band = 0; band < ECHO_BANDS; band++) {
-      const reference = tail[band]!;
-      const echo = Math.exp(logGain[band]!) * reference;
+      const echo = Math.exp(gain[band]!) * reference[band]!;
       const level = micBands[band]!;
-      if (echo > noise[band]! && reference > REF_SILENCE / ECHO_BANDS / 100) {
+      if (echo > noise[band]! && reference[band]! > REF_SILENCE / ECHO_BANDS / 100) {
         const ratio = Math.log((level + 1e-12) / echo);
         spreadSum += ratio;
         spreadSquares += ratio * ratio;
         spreadCount++;
       }
-      const bar = ECHO_MARGIN * echo + NOISE_MARGIN * noise[band]!;
+      const bar = echoMargin * echo + NOISE_MARGIN * noise[band]!;
       if (level > bar) {
         bands++;
         excess += level - bar;
@@ -293,19 +355,25 @@ export function createEchoGate(
     // The echo got louder in every band at once (a route or room change, the platform's canceller
     // starting over): not a voice. The gain jumps to it.
     const louderEcho = spreadCount >= 6 && mean > UNIFORM_RISE && spread < UNIFORM_SPREAD;
-    for (let band = 0; band < ECHO_BANDS; band++) {
-      const reference = tail[band]!;
-      if (reference <= REF_SILENCE / ECHO_BANDS / 100) continue;
-      const ratio = Math.log((micBands[band]! + 1e-12) / reference);
-      if (louderEcho) {
-        logGain[band] = Math.max(logGain[band]!, ratio);
-        ratioCount[band] = 0;
+    // The gain learns only once the echo has surely arrived, never from the frames before it.
+    if (playedFrames >= MIN_LEARN_FRAMES || louderEcho) {
+      for (let band = 0; band < ECHO_BANDS; band++) {
+        const micLevel = micBands[band]! + 1e-12;
+        if (narrow[band]! > REF_SILENCE / ECHO_BANDS / 100) {
+          const ratio = Math.log(micLevel / narrow[band]!);
+          if (louderEcho && sure) narrowGain.raise(band, ratio);
+          narrowGain.learn(band, ratio);
+        }
+        if (wide[band]! > REF_SILENCE / ECHO_BANDS / 100) {
+          const ratio = Math.log(micLevel / wide[band]!);
+          if (louderEcho && !sure) wideGain.raise(band, ratio);
+          wideGain.learn(band, ratio);
+        }
       }
-      learnGain(band, ratio);
+      learned++;
     }
-    learned++;
     if (louderEcho) return false;
-    return bands >= MIN_BANDS && Math.sqrt(excess) >= MIN_EXCESS_RMS;
+    return bands >= tuning.minBands && Math.sqrt(excess) >= MIN_EXCESS_RMS;
   };
 
   return {
@@ -326,13 +394,16 @@ export function createEchoGate(
       }
       return {
         active,
-        speech: active && voiced >= MIN_FRAMES,
+        speech: active && voiced >= tuning.minFrames,
         echoLevel: Math.sqrt(predicted / Math.max(1, mic.length / FRAME)),
       };
     },
     profile: () => ({
-      delayMs: delay * 10,
-      bandGainsDb: Array.from(logGain, (value) => Math.round(((value * 10) / Math.LN10) * 10) / 10),
+      delayMs: locked ? delay * 10 : -1,
+      bandGainsDb: Array.from(
+        locked ? narrowGain.logGain : wideGain.logGain,
+        (value) => Math.round(((value * 10) / Math.LN10) * 10) / 10,
+      ),
     }),
     learnedFrames: () => learned,
   };

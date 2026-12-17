@@ -36,6 +36,7 @@ export const PHONE_DEVICE_ROUTE = "/api/personal/phone/device";
 export const PHONE_RING_ROUTE = "/api/personal/phone/ring";
 
 export { createSpeechActivity, MIC_QUIET_HANG_MS } from "./utteranceDetector.ts";
+export { createEchoGate, ECHO_BANDS, ECHO_SAMPLE_RATE, type EchoProfile } from "./echoGate.ts";
 export * from "./turnLabels.ts";
 export {
   DYNAMIC_COMPLETE_MS,

@@ -1,6 +1,6 @@
 /** Voice-activity detection for the local engine, over 100 ms chunks of 16 kHz mono PCM (the web worklet or the phone's native capture). */
 
-import { createEchoGate, type EchoProfile } from "./echoGate.ts";
+import { createEchoGate, type EchoProfile, type EchoTuning } from "./echoGate.ts";
 
 /** Chunks are 100 ms at 16 kHz, from the shared PCM worklet. Speech must last this long to start an utterance. */
 const CHUNK_MS = 100;
@@ -188,6 +188,8 @@ export function createUtteranceDetector(handlers: {
   readonly onMaybeSpeech?: (maybe: boolean) => void;
   /** The echo gate's warm start for this output route (Settings › Personal › Check echo). */
   readonly echoProfile?: EchoProfile | null | undefined;
+  /** The echo gate's knobs (the bench sweeps them); omitted, its defaults. */
+  readonly echoTuning?: Partial<EchoTuning> | undefined;
 }): UtteranceDetector {
   const chunksFor = (ms: number) => Math.max(1, Math.round(ms / CHUNK_MS));
   let endChunks = chunksFor(handlers.endSilenceMs ?? DEFAULT_END_SILENCE_MS);
@@ -197,7 +199,10 @@ export function createUtteranceDetector(handlers: {
   let pausing = false;
   let judgedChunks: number | null = null;
   const gate = createSpeechGate();
-  const echoGate = createEchoGate({ warmStart: handlers.echoProfile ?? null });
+  const echoGate = createEchoGate({
+    warmStart: handlers.echoProfile ?? null,
+    ...(handlers.echoTuning === undefined ? {} : { tuning: handlers.echoTuning }),
+  });
   let loud = 0;
   // The level of the chunk that made `loud` 1, learned as echo when it stays alone.
   let firstLoud = 0;

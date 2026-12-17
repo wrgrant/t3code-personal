@@ -1386,6 +1386,16 @@ option's number or label answers a question. Anything unclear is asked again, ne
   decision (`promisesOutcome`) is dropped and the call behaves as before. The process ends at hang-up. Latency harness, run by
   hand: `node scripts/personal/voice-reaction-harness.ts <report.md>`; receipt in the vault at
   `outputs/t3-personal-voice-reactions/`.
+- **Reference-aware echo gate, voice test & echo calibration** (desktop local calls; `packages/shared/src/personal/voiceCall/echoGate.ts`, `apps/web/src/personal/voice/{callAudioWorklet.ts,echoCalibration.ts}`):
+  the desktop's local voice loop taps the playback element through `createMediaElementSource` into a
+  two-input AudioWorklet (`t3-call-audio-capture`) that feeds sample-aligned 100 ms mic + playback
+  reference pairs to the echo gate. The gate estimates speaker-to-mic delay and per-band echo gain
+  with a reverb tail so external-speaker echo doesn't false-stop replies while quiet real speech
+  still interrupts. Settings › Personal › Voice calls adds **Test this voice** (previews the chosen
+  Read aloud voice at current volume) and optional **Check echo** (plays a 2 s sweep on click,
+  measures delay and echo loss, and stores a warm-start profile per output device ID in
+  `localStorage`). Synthetic bench: `node scripts/personal/voice-echo-bench/bench.ts`; receipt in
+  the vault at `outputs/t3-personal-voice-echo/`.
 - **Cost guard:** one call at a time; three minutes with no speech either way and no agent at work
   hangs up, after a spoken warning 30 seconds before. Only the billed engine (OpenAI key) has a
   30-minute ceiling, also warned. The call bar shows the running minutes. Each ended call's

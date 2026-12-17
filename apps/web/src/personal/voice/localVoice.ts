@@ -5,7 +5,9 @@ import {
   type LocalVoiceRoutes,
 } from "@t3tools/shared/personal/voiceCall";
 import workletUrl from "~/speech/pcmWorklet.ts?worker&url";
+import callWorkletUrl from "./callAudioWorklet.ts?worker&url";
 import type { CallAudioUpload } from "./callAudioUpload";
+import { activeOutputDevice, readEchoProfile } from "./echoCalibration";
 import { createElementPlayer } from "./elementPlayer";
 
 /**
@@ -55,10 +57,27 @@ export async function startLocalVoice(input: {
 }): Promise<LocalVoice> {
   await cancelEcho(input.microphone);
   const context = new AudioContext();
-  await context.audioWorklet.addModule(workletUrl);
+  await context.resume().catch(() => undefined);
+  await context.audioWorklet.addModule(callWorkletUrl);
   const source = context.createMediaStreamSource(input.microphone);
-  const node = new AudioWorkletNode(context, "t3-pcm-capture", { channelCount: 1 });
-  source.connect(node);
+  const audio = new Audio();
+  const playback = context.createMediaElementSource(audio);
+  playback.connect(context.destination);
+  const node = new AudioWorkletNode(context, "t3-call-audio-capture", {
+    numberOfInputs: 2,
+    numberOfOutputs: 0,
+    channelCount: 1,
+  });
+  source.connect(node, 0, 0);
+  playback.connect(node, 0, 1);
+  const device = await activeOutputDevice();
+  const storedEcho = readEchoProfile(device.deviceId);
+  if (storedEcho !== null)
+    console.info("[voice call] echo profile", {
+      device: storedEcho.deviceLabel,
+      delayMs: storedEcho.profile.delayMs,
+      erlDb: storedEcho.erlDb,
+    });
   const loop = createLocalVoiceLoop({
     routes: {
       ...input.routes,
@@ -68,7 +87,7 @@ export async function startLocalVoice(input: {
         input.routes.played?.(event);
       },
     },
-    player: createElementPlayer(new Audio()),
+    player: createElementPlayer(audio),
     onHeard: input.onHeard,
     onSpeaking: input.onSpeaking,
     onError: (message) => {
@@ -82,9 +101,13 @@ export async function startLocalVoice(input: {
     endSilenceMs: input.endSilenceMs,
     dynamicTurn: input.dynamicTurn,
     cues: input.cues,
+    echoProfile: storedEcho?.profile,
   });
-  node.port.onmessage = ({ data }: MessageEvent<Float32Array | number | string>) => {
-    if (data instanceof Float32Array) loop.push(data);
+  node.port.onmessage = ({
+    data,
+  }: MessageEvent<{ readonly mic: Float32Array; readonly reference: Float32Array }>) => {
+    if (data?.mic instanceof Float32Array && data?.reference instanceof Float32Array)
+      loop.push(data.mic, data.reference);
   };
   // oxlint-disable-next-line unicorn/require-post-message-target-origin -- AudioWorklet MessagePorts do not accept a target origin
   node.port.postMessage("start");
@@ -98,6 +121,7 @@ export async function startLocalVoice(input: {
       // oxlint-disable-next-line unicorn/require-post-message-target-origin -- AudioWorklet MessagePorts do not accept a target origin
       node.port.postMessage("stop");
       node.disconnect();
+      playback.disconnect();
       source.disconnect();
       void context.close();
     },
