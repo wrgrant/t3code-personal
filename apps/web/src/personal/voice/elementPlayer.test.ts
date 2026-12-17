@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { createElementPlayer, type PlayerElement } from "./elementPlayer";
+import { createElementPlayer, DUCK_VOLUME, type PlayerElement } from "./elementPlayer";
 
 /**
  * An audio element that never makes a sound: `play()` resolves or rejects as the test says, and
@@ -17,6 +17,7 @@ function fakeElement(options: { refuse?: (src: string) => Error | null } = {}) {
   };
   const element = {
     src: "",
+    volume: 1,
     srcs: [] as Array<string>,
     onended: null as (() => void) | null,
     onerror: null as (() => void) | null,
@@ -145,5 +146,22 @@ describe("the local call's audio element player", () => {
     expect(secondSettled).toBe(false);
     element.end();
     await expect(second).resolves.toBeUndefined();
+  });
+
+  it("ducks the playing clip at once, and the next clip and a stop restore full volume", async () => {
+    const element = fakeElement();
+    const player = createElementPlayer(element as unknown as PlayerElement, objectUrls().urls);
+    void player.play(MP3);
+    await settle();
+    player.duck?.(true);
+    expect(element.volume).toBe(DUCK_VOLUME);
+    player.duck?.(false);
+    expect(element.volume).toBe(1);
+    player.duck?.(true);
+    void player.play(MP3);
+    expect(element.volume).toBe(1);
+    player.duck?.(true);
+    player.stop();
+    expect(element.volume).toBe(1);
   });
 });

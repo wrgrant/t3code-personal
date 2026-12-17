@@ -19,6 +19,26 @@ export interface LocalVoice {
   readonly quietCues: () => void;
 }
 
+/**
+ * The voice plays from the speakers, so the mic must have the browser's echo cancellation (with
+ * its noise suppression and gain control) on: what's left of the voice is then faint, and
+ * barge-in's low bar hears William over it. Chromium turns these on for a plain `audio: true`;
+ * this makes it explicit and logs what the track runs with, for a live call to check.
+ */
+async function cancelEcho(microphone: MediaStream): Promise<void> {
+  for (const track of microphone.getAudioTracks()) {
+    await track
+      .applyConstraints({ echoCancellation: true, noiseSuppression: true, autoGainControl: true })
+      .catch((error: unknown) => console.warn("[voice call] mic processing refused:", error));
+    const { echoCancellation, noiseSuppression, autoGainControl } = track.getSettings();
+    console.info("[voice call] mic processing", {
+      echoCancellation,
+      noiseSuppression,
+      autoGainControl,
+    });
+  }
+}
+
 /** Runs the local engine's audio for one call until `stop`. */
 export async function startLocalVoice(input: {
   readonly microphone: MediaStream;
@@ -31,6 +51,7 @@ export async function startLocalVoice(input: {
   readonly cues?: LocalTurnCueOptions | undefined;
   readonly onPlaybackProblem?: ((problem: string | null) => void) | undefined;
 }): Promise<LocalVoice> {
+  await cancelEcho(input.microphone);
   const context = new AudioContext();
   await context.audioWorklet.addModule(workletUrl);
   const source = context.createMediaStreamSource(input.microphone);

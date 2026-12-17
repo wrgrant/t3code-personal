@@ -18,7 +18,14 @@ const BREATH_SEARCH_CHUNKS = 30;
 /** Loudness over the room's noise floor that counts as speech; louder while the voice plays. */
 const FLOOR_FACTOR = 3;
 const MIN_THRESHOLD = 0.012;
-const PLAYING_FACTOR = 2.5;
+/**
+ * While the voice plays, speech must be this much louder than the room bar. The mic runs with the
+ * browser's (or iOS's) echo cancellation, so what's left of the voice is faint and a low bar lets
+ * William cut in at his normal level.
+ */
+export const PLAYING_FACTOR = 1.5;
+/** While the voice plays, speech must also be this much louder than the echo heard during playback. */
+export const ECHO_MARGIN = 2;
 
 function rms(chunk: Float32Array): number {
   let energy = 0;
@@ -48,22 +55,38 @@ export interface UtteranceDetector {
  */
 const NOISE_WINDOW_CHUNKS = 80;
 
-/** Whether a chunk is speech, over an adaptive noise floor; louder while the voice plays. */
+/**
+ * Whether a chunk is speech, over an adaptive noise floor; louder while the voice plays. While it
+ * plays the floor holds still (the voice's echo isn't the room), and the gate learns the echo
+ * instead: from the chunks under the bar, and from a loud chunk that turned out not to be him.
+ */
 function createSpeechGate() {
   let floor = MIN_THRESHOLD / FLOOR_FACTOR;
+  let echo = 0;
   let playing = false;
   let levels: Array<number> = [];
   return {
     setPlaying: (next: boolean) => {
       playing = next;
     },
-    isSpeech: (chunk: Float32Array) => {
-      const level = rms(chunk);
+    /** A loud chunk while the voice played was its echo, not William: the bar rises over it. */
+    wasEcho: (level: number) => {
+      if (playing) echo = Math.max(echo, level);
+    },
+    level: rms,
+    isSpeech: (level: number) => {
+      if (playing) {
+        const threshold = Math.max(
+          Math.max(MIN_THRESHOLD, floor * FLOOR_FACTOR) * PLAYING_FACTOR,
+          echo * ECHO_MARGIN,
+        );
+        const speech = level >= threshold;
+        if (!speech) echo += (level - echo) * (level > echo ? 0.5 : 0.05);
+        return speech;
+      }
       levels = [...levels, level].slice(-NOISE_WINDOW_CHUNKS);
       if (levels.length === NOISE_WINDOW_CHUNKS) floor = Math.max(floor, Math.min(...levels));
-      const threshold =
-        Math.max(MIN_THRESHOLD, floor * FLOOR_FACTOR) * (playing ? PLAYING_FACTOR : 1);
-      const speech = level >= threshold;
+      const speech = level >= Math.max(MIN_THRESHOLD, floor * FLOOR_FACTOR);
       // The floor follows quiet chunks quickly and loud ones barely, so speech doesn't raise it.
       if (!speech) floor += (level - floor) * (level < floor ? 0.3 : 0.05);
       return speech;
@@ -93,7 +116,7 @@ export function createSpeechActivity(handlers: { readonly onChange: (speaking: b
     setPlaying: gate.setPlaying,
     /** Feeds one 100 ms chunk. */
     push: (chunk: Float32Array) => {
-      const speech = gate.isSpeech(chunk);
+      const speech = gate.isSpeech(gate.level(chunk));
       if (!speaking) {
         loud = speech ? loud + 1 : 0;
         if (loud < START_CHUNKS) return;
@@ -134,6 +157,11 @@ export function createUtteranceDetector(handlers: {
    */
   readonly pauseMs?: number | undefined;
   readonly onPause?: (pcm: Float32Array, pauseId: number) => void;
+  /**
+   * Barge-in's first warning: `true` at the first loud chunk (100 ms) that may be William starting
+   * to talk, `false` when the next one shows it wasn't. `onSpeechStart` confirms it (200 ms).
+   */
+  readonly onMaybeSpeech?: (maybe: boolean) => void;
 }): UtteranceDetector {
   const chunksFor = (ms: number) => Math.max(1, Math.round(ms / CHUNK_MS));
   let endChunks = chunksFor(handlers.endSilenceMs ?? DEFAULT_END_SILENCE_MS);
@@ -144,6 +172,8 @@ export function createUtteranceDetector(handlers: {
   let judgedChunks: number | null = null;
   const gate = createSpeechGate();
   let loud = 0;
+  // The level of the chunk that made `loud` 1, learned as echo when it stays alone.
+  let firstLoud = 0;
   let quiet = 0;
   let speechChunks = 0;
   let inSpeech = false;
@@ -220,9 +250,17 @@ export function createUtteranceDetector(handlers: {
       if (quiet >= judgedChunks) finish();
     },
     push: (chunk) => {
-      const speech = gate.isSpeech(chunk);
+      const level = gate.level(chunk);
+      const speech = gate.isSpeech(level);
       if (!inSpeech) {
         recent = [...recent, chunk].slice(-PRE_ROLL_CHUNKS - START_CHUNKS);
+        if (speech && loud === 0) {
+          firstLoud = level;
+          handlers.onMaybeSpeech?.(true);
+        } else if (!speech && loud > 0) {
+          gate.wasEcho(firstLoud);
+          handlers.onMaybeSpeech?.(false);
+        }
         loud = speech ? loud + 1 : 0;
         if (loud >= START_CHUNKS) {
           inSpeech = true;

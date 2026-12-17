@@ -9,16 +9,20 @@ import type {
 } from "./voiceCall.ts";
 
 /**
- * The local engine's client loop, shared by the web app and the phone: finds William's utterances
- * in 16 kHz mic PCM and posts each for Parakeet, plays what the voice says (Kokoro MP3) until he
- * talks over it (barge-in), and with `cues` plays turn cues. Each client feeds `push` from its
- * own capture and supplies a `VoicePlayer`.
+ * The local engine's client loop, shared by the web app and the phone: posts William's utterances
+ * for Parakeet and plays the voice's replies and turn cues, never over him (barge-in ducks at
+ * 100 ms and stops at 200 ms; no reply starts while he talks). Each client feeds `push`.
  */
 
 export interface VoicePlayer {
   /** Plays base64 MP3; resolves when it ends or is stopped, rejects when it can't play. */
   readonly play: (mp3: string) => Promise<void>;
   readonly stop: () => void;
+  /**
+   * Turns the playing clip down (`true`) or back up, at once: barge-in's first 100 ms, before
+   * William's speech is confirmed. Optional; a player without it is only stopped.
+   */
+  readonly duck?: (ducked: boolean) => void;
 }
 
 export interface LocalVoiceLoop {
@@ -84,6 +88,10 @@ export function createLocalVoiceLoop(input: {
   let inFlight = 0;
   // Real reply audio is in the player (not a cue).
   let realPlaying = false;
+  // A turn cue is in the player.
+  let cuePlaying = false;
+  // William is mid-utterance: nothing new starts playing until he stops.
+  let userSpeaking = false;
   let detectorRef: { setPlaying: (playing: boolean) => void } | null = null;
   let playbackProblem = false;
   const playbackFailed = (what: string, error: unknown) => {
@@ -105,6 +113,7 @@ export function createLocalVoiceLoop(input: {
           realAudioPlaying: () => realPlaying,
           onPlayError: (error) => playbackFailed("a turn cue", error),
           onCueAudio: (playing) => {
+            cuePlaying = playing;
             if (!realPlaying) detectorRef?.setPlaying(playing);
           },
           ...(cueOptions.onEvent === undefined ? {} : { onEvent: cueOptions.onEvent }),
@@ -169,7 +178,10 @@ export function createLocalVoiceLoop(input: {
           soFar === undefined ? ceilingMs : turnWaitMs(soFar, ceilingMs),
         );
       }),
+    // Ducked at once, so even the 100 ms before barge-in confirms him isn't talked over.
+    onMaybeSpeech: (maybe) => player.duck?.(maybe && (realPlaying || cuePlaying)),
     onSpeechStart: () => {
+      userSpeaking = true;
       cues?.userSpeechStarted();
       input.onHeard();
       // Barge-in: William talking stops the voice and drops what it had queued.
@@ -180,13 +192,25 @@ export function createLocalVoiceLoop(input: {
       detector.setPlaying(false);
       player.stop();
     },
-    onSpeechEnd: () => cues?.userSpeechEnded(),
-    onUtterance: (pcm, continues) => post(pcm, continues),
+    onSpeechEnd: () => {
+      userSpeaking = false;
+      cues?.userSpeechEnded();
+      void playNext();
+    },
+    onUtterance: (pcm, continues) => {
+      // His turn is in: what the voice said while he talked answered less than he has now said.
+      if (!continues) {
+        skipThrough = Math.max(skipThrough, lastSeen);
+        queue = [];
+      }
+      post(pcm, continues);
+    },
   });
   detectorRef = detector;
 
   const playNext = async (): Promise<void> => {
-    if (stopped || playingItem !== null) return;
+    // A reply never starts over him: it waits until he stops, and is dropped if he took a turn.
+    if (stopped || playingItem !== null || userSpeaking) return;
     const item = queue.shift();
     if (item === undefined) return;
     if (item.id <= skipThrough) return playNext();

@@ -3,8 +3,11 @@ import type { VoicePlayer } from "@t3tools/shared/personal/voiceCall/localVoiceL
 /** The parts of an `HTMLAudioElement` the player uses. */
 export type PlayerElement = Pick<
   HTMLAudioElement,
-  "src" | "play" | "pause" | "removeAttribute" | "onended" | "onerror" | "error"
+  "src" | "play" | "pause" | "removeAttribute" | "onended" | "onerror" | "error" | "volume"
 >;
+
+/** A ducked clip plays at this volume (about -14 dB) until barge-in confirms or clears. */
+export const DUCK_VOLUME = 0.2;
 
 export interface ObjectUrls {
   readonly createObjectURL: (blob: Blob) => string;
@@ -59,6 +62,7 @@ export function createElementPlayer(element: PlayerElement, urls: ObjectUrls = U
             ),
           );
         };
+        element.volume = 1;
         element.src = url;
         element.play().catch((error: unknown) => {
           fail(error instanceof Error ? error : new Error(String(error)));
@@ -69,6 +73,10 @@ export function createElementPlayer(element: PlayerElement, urls: ObjectUrls = U
       finish();
       element.pause();
       element.removeAttribute("src");
+      element.volume = 1;
+    },
+    duck: (ducked) => {
+      element.volume = ducked ? DUCK_VOLUME : 1;
     },
   };
 }
