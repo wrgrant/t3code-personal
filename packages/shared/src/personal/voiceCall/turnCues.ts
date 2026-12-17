@@ -155,9 +155,10 @@ export function createTurnCues(input: {
     if (cue === null) return;
     const { kind } = cue;
     cue = null;
+    // Said before the audio stops, so whoever logs the end knows why.
+    emit({ type: "cancelled", kind, reason, at: input.now() });
     player.stop();
     input.onCueAudio?.(false);
-    emit({ type: "cancelled", kind, reason, at: input.now() });
   };
 
   /** A shuffled pick from the loaded clips, never the one just played. */

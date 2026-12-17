@@ -60,7 +60,14 @@ export async function startLocalVoice(input: {
   const node = new AudioWorkletNode(context, "t3-pcm-capture", { channelCount: 1 });
   source.connect(node);
   const loop = createLocalVoiceLoop({
-    routes: input.routes,
+    routes: {
+      ...input.routes,
+      // Every end of playback, with its reason, in the console too.
+      played: (event) => {
+        console.info("[voice call] playback", event);
+        input.routes.played?.(event);
+      },
+    },
     player: createElementPlayer(new Audio()),
     onHeard: input.onHeard,
     onSpeaking: input.onSpeaking,

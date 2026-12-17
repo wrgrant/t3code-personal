@@ -287,6 +287,11 @@ export interface LocalVoiceRoutes {
    * servers have none, and the clip from `audio` plays instead.
    */
   readonly audioPart?: (id: number, from: number) => Promise<LocalAudioPart | null>;
+  /**
+   * Every end of playback and every queued item dropped or resumed, with the reason, for the
+   * server's log and the call's timeline. Fire and forget; an older server ignores it.
+   */
+  readonly played?: (event: LocalPlaybackEvent) => void;
 }
 
 /** Part of an item's MP3 as it is synthesized. */
@@ -297,6 +302,57 @@ export interface LocalAudioPart {
   readonly next: number;
   /** No bytes follow `next`. */
   readonly done: boolean;
+}
+
+/** Why a clip stopped playing, or a queued one never played. */
+export type LocalPlaybackReason =
+  /** It played to its end. */
+  | "finished"
+  /** The mic heard William (or something loud enough) over it; `level` and `bar` say how loud. */
+  | "barge-in"
+  /** A barge-in became his accepted turn: what was playing or queued then is dropped. */
+  | "dropped-for-turn"
+  /** A barge-in turned out not to be a turn (a cough, echo, nothing heard): it plays again. */
+  | "resumed"
+  /** Real reply audio took over from a turn cue, or a newer cue from an older one. */
+  | "superseded"
+  /** A turn cue stopped for mute, an error or William talking. */
+  | "cancelled"
+  /** The player refused the clip. */
+  | "error"
+  /** The server had no audio for the item. */
+  | "no-audio"
+  /** The clip never reported its end and was stopped (`PLAYBACK_GUARD_MS`). */
+  | "guard"
+  /** The call ended while it played. */
+  | "hung-up";
+
+export const LOCAL_PLAYBACK_REASONS: ReadonlyArray<LocalPlaybackReason> = [
+  "finished",
+  "barge-in",
+  "dropped-for-turn",
+  "resumed",
+  "superseded",
+  "cancelled",
+  "error",
+  "no-audio",
+  "guard",
+  "hung-up",
+];
+
+export interface LocalPlaybackEvent {
+  readonly kind: "reply" | "cue";
+  readonly reason: LocalPlaybackReason;
+  /** The speech item's id (replies); absent for turn cues. */
+  readonly itemId?: number;
+  /** The words, cut to 80 characters. */
+  readonly text?: string;
+  /** How much of the clip played before it ended, ms. */
+  readonly playedMs?: number;
+  /** For a barge-in: the mic chunk's RMS and the bar it crossed, and whether the echo gate decided. */
+  readonly level?: number;
+  readonly bar?: number;
+  readonly echoGate?: boolean;
 }
 
 export interface LocalHearResult {
@@ -771,6 +827,15 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
           return typeof part?.mp3 === "string" && typeof part.next === "number"
             ? { mp3: part.mp3, next: part.next, done: part.done === true }
             : null;
+        },
+        played: (event) => {
+          void platform
+            .request(environmentId, `${VOICE_LOCAL_ROUTE}/played?${call}`, {
+              method: "POST",
+              body: JSON.stringify(event),
+              timeoutMs: 10_000,
+            })
+            .catch(() => undefined);
         },
       },
       {

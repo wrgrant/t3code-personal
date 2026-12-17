@@ -252,25 +252,21 @@ describe("local voice loop barge-in", () => {
     }
   });
 
-  it("never starts a reply while he is talking, and drops it once his turn is in", async () => {
+  it("never starts a reply while he is talking, and plays it once his turn is in", async () => {
     const h = speakerHarness({ echo: 0.006 });
     for (let index = 0; index < 20; index++) h.hear();
-    // He starts talking; the answer to what he said before arrives mid-sentence.
+    // He starts talking; a reply arrives mid-sentence (on a real call, a finished follow-up).
     for (let index = 0; index < 5; index++) h.hear(VOICE);
     h.say(1);
     await vi.advanceTimersByTimeAsync(400);
     for (let index = 0; index < 5; index++) h.hear(VOICE);
     await vi.advanceTimersByTimeAsync(400);
     expect(h.log).toEqual([]);
-    // He stops: his turn goes in, and the stale answer is not read over the new one.
+    // He stops: his turn goes in, and the reply that waited for him plays rather than being lost.
     for (let index = 0; index < 16; index++) h.hear();
     await vi.advanceTimersByTimeAsync(800);
     expect(h.posted).toEqual([false]);
-    expect(h.log).toEqual([]);
-    // The answer to his turn plays.
-    h.say(2);
-    await vi.advanceTimersByTimeAsync(400);
-    expect(h.log).toEqual(["play real-2"]);
+    expect(h.log).toEqual(["play real-1"]);
     h.loop.stop();
   });
 

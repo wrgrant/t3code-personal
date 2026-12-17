@@ -62,6 +62,7 @@ type LabEvent =
       readonly endMs: number;
       readonly text?: string;
     }
+  | ({ readonly type: "playback"; readonly atMs: number } & PlaybackEnd)
   | {
       readonly type: "tap";
       readonly atMs: number;
@@ -71,6 +72,18 @@ type LabEvent =
       /** The pieces the server heard since the previous tap. */
       readonly pieceSeqs: ReadonlyArray<number>;
     };
+
+/** One end of playback the client reported (`LocalPlaybackEvent`): why a clip stopped, or never played. */
+export interface PlaybackEnd {
+  readonly kind: string;
+  readonly reason: string;
+  readonly itemId?: number | undefined;
+  readonly text?: string | undefined;
+  readonly playedMs?: number | undefined;
+  readonly level?: number | undefined;
+  readonly bar?: number | undefined;
+  readonly echoGate?: boolean | undefined;
+}
 
 interface LiveCall {
   readonly dir: string;
@@ -112,6 +125,8 @@ export interface Timeline {
   readonly replies: ReadonlyArray<Reply>;
   readonly taps: ReadonlyArray<Tap>;
   readonly pieces: ReadonlyArray<Extract<LabEvent, { type: "piece" }>>;
+  /** Every end of playback the client reported, with its reason (local engine). */
+  readonly playback: ReadonlyArray<Extract<LabEvent, { type: "playback" }>>;
 }
 
 const SENT_PREFIX = "Sent to the thread:";
@@ -248,6 +263,9 @@ export function makeCallAudioRecorder(deps: CallAudioDeps) {
     const pieces = events.filter(
       (event): event is Extract<LabEvent, { type: "piece" }> => event.type === "piece",
     );
+    const playback = events.filter(
+      (event): event is Extract<LabEvent, { type: "playback" }> => event.type === "playback",
+    );
     const speech = speechSegments(pcm);
     const durationMs = pcm.length / MS;
     const timeline: Timeline = {
@@ -276,6 +294,7 @@ export function makeCallAudioRecorder(deps: CallAudioDeps) {
       replies,
       taps,
       pieces,
+      playback,
     };
     await NodeFSP.writeFile(
       NodePath.join(dir, "timeline.json"),
@@ -384,6 +403,15 @@ export function makeCallAudioRecorder(deps: CallAudioDeps) {
         endMs: startMs + (length > 0 ? length : estimateSpeechMs(text ?? "")),
         ...(text === undefined ? {} : { text }),
       });
+    },
+    /** The client says a clip stopped (or a queued one was dropped or resumed), and why. */
+    playback: (callId: string, end: PlaybackEnd, receivedAt: number) => {
+      const call = calls.get(callId);
+      if (call === undefined || call === null || call.audioStartedAt === null) return;
+      const defined = Object.fromEntries(
+        Object.entries(end).filter(([, value]) => value !== undefined),
+      ) as PlaybackEnd;
+      record(call, { type: "playback", atMs: msOf(call, receivedAt), ...defined });
     },
     tap: (tap: TurnTap, receivedAt: number) => {
       const call = live(tap.callId);

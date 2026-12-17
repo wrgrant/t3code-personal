@@ -3,7 +3,16 @@ import type { VoicePlayer } from "@t3tools/shared/personal/voiceCall/localVoiceL
 /** The parts of an `HTMLAudioElement` the player uses. */
 export type PlayerElement = Pick<
   HTMLAudioElement,
-  "src" | "play" | "pause" | "removeAttribute" | "onended" | "onerror" | "error" | "volume"
+  | "src"
+  | "play"
+  | "pause"
+  | "removeAttribute"
+  | "onended"
+  | "onerror"
+  | "error"
+  | "volume"
+  | "currentTime"
+  | "duration"
 > &
   Partial<Pick<HTMLAudioElement, "playbackRate" | "defaultPlaybackRate" | "preservesPitch">>;
 
@@ -74,7 +83,7 @@ export function createElementPlayer(
     clip.settle(error);
   };
   /** Starts `url` on the element as the current clip; `settle` ends the clip's promise. */
-  const start = (url: string, settle: (error?: Error) => void) => {
+  const start = (url: string, settle: (error?: Error) => void, fromMs?: number) => {
     const clip = { url, settle };
     current = clip;
     const fail = (error: Error) => {
@@ -99,6 +108,8 @@ export function createElementPlayer(
     element.defaultPlaybackRate = rate;
     element.playbackRate = rate;
     element.preservesPitch = true;
+    // A resumed clip (after a barge-in that wasn't a turn) picks up where it was cut.
+    if (fromMs !== undefined && fromMs > 0) element.currentTime = fromMs / 1000;
     element.play().catch((error: unknown) => {
       fail(error instanceof Error ? error : new Error(String(error)));
     });
@@ -145,10 +156,10 @@ export function createElementPlayer(
       );
     });
   return {
-    play: (mp3) =>
+    play: (mp3, fromMs) =>
       new Promise<void>((resolve, reject) => {
         finish();
-        start(urls.createObjectURL(mp3Blob(mp3)), settler(resolve, reject));
+        start(urls.createObjectURL(mp3Blob(mp3)), settler(resolve, reject), fromMs);
       }),
     ...(streamSource === undefined ? {} : { playStream }),
     setRate: (next) => {
@@ -167,5 +178,8 @@ export function createElementPlayer(
     duck: (ducked) => {
       element.volume = ducked ? DUCK_VOLUME : 1;
     },
+    positionMs: () => (current === null ? 0 : element.currentTime * 1000),
+    durationMs: () =>
+      current === null || !Number.isFinite(element.duration) ? null : element.duration * 1000,
   };
 }

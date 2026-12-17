@@ -1275,6 +1275,15 @@ option's number or label answers a question. Anything unclear is asked again, ne
     (barge-in). Bench, run by hand with no audio: `node scripts/personal/voice-speech-bench.ts`.
     Speech must be louder while the voice plays, and an utterance made mostly of the voice's own
     recent words is dropped as echo (`localEngine.ts`).
+  - **Barge-in sets aside, a turn drops** (`localVoiceLoop.ts`, desktop and phone): a barge-in
+    stops the clip and puts it and its queue aside. Only when the server accepts what he said as
+    a turn are they dropped; a cough, an echo spike, or words the server finds to be the voice's
+    own resume the clip 0.7 s before the cut (the phone restarts it), then the queue. Replies that
+    arrive while he talks wait and play after his turn; none is dropped for arriving then.
+  - **Every end of playback is logged** with its reason (finished, barge-in with the mic level and
+    the bar it crossed, dropped-for-turn, resumed, superseded, cancelled, error, no-audio, guard,
+    hung-up): `POST /api/personal/voice/local/played` writes the server log and the call's lab
+    timeline (`playback`), and the desktop console shows each one.
   - **OpenAI API key** (fallback, needs the OpenAI speech key in Settings › Voice): GPT-Live
     (`gpt-live-1.1`) in client-delegation mode (`engine.ts`). Its delegation event carries no
     words, so the broker builds each request from the input transcript up to the delegation's
@@ -1453,7 +1462,8 @@ setting is read at a call's first sound and holds for that call.
   streams the same 100 ms chunks to `/api/personal/voice/lab/audio` every 5 s
   (`callAudioUpload.ts`). The phone's peer calls have no mic PCM in JS and aren't kept.
 - At hang-up the audio becomes 16 kHz FLAC (`lab/flac.ts`, no dependency) and `timeline.json`:
-  speech segments, every pause of 300 ms or more with its label, sends, replies and taps, aligned
+  speech segments, every pause of 300 ms or more with its label, sends, replies, taps and each
+  end of playback the client reported (`playback`, with its reason), aligned
   to the call record by `audioStartedAt` and `recordOffsetMs`. A call a server stop left half
   written is finished from its `events.jsonl` at the next call.
 - **Labels** (`lab/labels.ts`, shapes in `packages/shared/src/personal/voiceCall/turnLabels.ts`):

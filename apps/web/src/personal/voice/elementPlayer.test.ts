@@ -23,6 +23,8 @@ function fakeElement(options: { refuse?: (src: string) => Error | null } = {}) {
   const element = {
     src: "",
     volume: 1,
+    currentTime: 0,
+    duration: Number.NaN,
     srcs: [] as Array<string>,
     onended: null as (() => void) | null,
     onerror: null as (() => void) | null,
@@ -105,6 +107,19 @@ describe("the local call's audio element player", () => {
     });
     const player = createElementPlayer(element as unknown as PlayerElement, objectUrls().urls);
     await expect(player.play(MP3)).rejects.toThrow(/no supported source/);
+  });
+
+  it("a resumed clip starts where it was cut, and reports where it is", async () => {
+    const element = fakeElement();
+    const player = createElementPlayer(element as unknown as PlayerElement, objectUrls().urls);
+    void player.play(MP3, 1_400);
+    await settle();
+    expect(element.currentTime).toBe(1.4);
+    element.currentTime = 2.5;
+    expect(player.positionMs?.()).toBe(2_500);
+    expect(player.durationMs?.()).toBeNull();
+    player.stop();
+    expect(player.positionMs?.()).toBe(0);
   });
 
   it("a decode error mid-play rejects the play", async () => {
