@@ -2,6 +2,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import { readVoiceSettings, VOICE_SETTINGS_ROUTE } from "@t3tools/shared/personal/voiceSettings";
 import { useEffect } from "react";
 
+import { useClientSettings, useClientSettingsHydrated } from "~/hooks/useSettings";
 import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "~/state/environments";
 
 import {
@@ -14,11 +15,33 @@ import {
   DEFAULT_END_OF_TURN_MS,
   DEFAULT_FAST_ANSWERS,
   DEFAULT_TURN_CUES,
+  localCallVoice,
   useVoiceCallSettings,
 } from "./voiceCallSettings";
 
 let server: EnvironmentId | null = null;
 let applying = false;
+/** Read aloud's local model and voice, and the server's copy of them, as `model\nvoice`. */
+let wantedVoice: string | null = null;
+let serverVoice: string | null = null;
+
+const voiceKey = (body: unknown) => {
+  const settings = readVoiceSettings(body);
+  return `${settings.localVoiceModel}\n${settings.localVoice}`;
+};
+
+/** Sends Read aloud's local voice when the server's copy differs. */
+function pushLocalVoice() {
+  if (server === null || wantedVoice === null || wantedVoice === serverVoice) return;
+  const [localVoiceModel, localVoice] = wantedVoice.split("\n");
+  serverVoice = wantedVoice;
+  void requestEnvironmentRoute(server, VOICE_SETTINGS_ROUTE, {
+    method: "POST",
+    body: JSON.stringify({ localVoiceModel, localVoice }),
+  }).catch(() => {
+    serverVoice = null;
+  });
+}
 
 function apply(body: unknown) {
   const settings = readVoiceSettings(body);
@@ -45,9 +68,19 @@ function apply(body: unknown) {
 /**
  * Keeps Settings › Personal › Voice calls in step with the fork server's copy, which the phone
  * shares: reads it on start and whenever the window comes back, and sends each change made here.
- * A server without the route leaves the window's own saved choice in charge.
+ * A server without the route leaves the window's own saved choice in charge. Read aloud's local
+ * model and voice go along, so local calls speak with them.
  */
 export function VoiceSettingsSync() {
+  const readAloud = useClientSettings((value) => value.readAloud);
+  const hydrated = useClientSettingsHydrated();
+  const choice = hydrated ? localCallVoice(readAloud) : null;
+  const choiceKey = choice === null ? null : `${choice.localVoiceModel}\n${choice.localVoice}`;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sends Read aloud's local voice to the fork server, which has no push channel
+  useEffect(() => {
+    wantedVoice = choiceKey;
+    pushLocalVoice();
+  }, [choiceKey]);
   const primary = usePrimaryEnvironmentId();
   const connected = useConnectedEnvironmentIds();
   const key = personalServerCandidates(primary, connected).join("\n");
@@ -60,6 +93,8 @@ export function VoiceSettingsSync() {
         if (answer === null) return;
         server = answer.environmentId;
         apply(answer.body);
+        serverVoice = voiceKey(answer.body);
+        pushLocalVoice();
       });
     pull();
     const onVisible = () => {

@@ -1257,8 +1257,10 @@ option's number or label answers a question. Anything unclear is asked again, ne
     with energy voice-activity detection over the shared PCM worklet (`packages/shared/src/personal/voiceCall/utteranceDetector.ts`) and
     posts its 16 kHz PCM to `/api/personal/voice/local/hear`; the server transcribes it with the
     speech service's model (Parakeet). What the voice says is listed at `/local/speech` and
-    synthesized by the local read-aloud model (Kokoro, else the first installed one) at
-    `/local/audio`; the renderer plays it and stops the moment William talks over it (barge-in).
+    synthesized at `/local/audio` by the model and voice Read aloud uses when it reads with a
+    local model (the desktop sends them to the shared voice settings; Kokoro when none is
+    chosen). When the chosen model isn't installed, fails or takes over 10 s to start, the call
+    speaks with Kokoro and the call bar says so (`callVoice.ts`); the renderer plays it and stops the moment William talks over it (barge-in).
     Speech must be louder while the voice plays, and an utterance made mostly of the voice's own
     recent words is dropped as echo (`localEngine.ts`).
   - **OpenAI API key** (fallback, needs the OpenAI speech key in Settings › Voice): GPT-Live

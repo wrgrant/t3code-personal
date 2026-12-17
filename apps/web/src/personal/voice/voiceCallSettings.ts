@@ -4,6 +4,7 @@ import {
   VOICE_CALL_ENGINES,
   type VoiceCallEngine,
 } from "@t3tools/shared/personal/voiceCall";
+import type { ReadAloudSettings } from "@t3tools/contracts";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
@@ -51,3 +52,14 @@ export const useVoiceCallSettings = create<VoiceCallSettings>()(
     },
   ),
 );
+
+/**
+ * The local call's voice: Read aloud's model and voice when it reads with a local model, sent to
+ * the fork server so calls on the desktop and the phone speak with it; null leaves the server's.
+ */
+export function localCallVoice(
+  readAloud: Pick<ReadAloudSettings, "provider" | "model" | "voice">,
+): { readonly localVoiceModel: string; readonly localVoice: string } | null {
+  if (readAloud.provider !== "local") return null;
+  return { localVoiceModel: readAloud.model, localVoice: readAloud.voice };
+}
