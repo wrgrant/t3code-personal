@@ -33,15 +33,24 @@ export async function loadThreadNotes(environmentId: EnvironmentId, threadId: st
   const key = threadNotesKey(environmentId, threadId);
   if (inFlight.has(key)) return;
   inFlight.add(key);
-  const notes = await requestEnvironmentRoute(environmentId, agentNotesRoute(threadId)).then(
+  const answer = await requestEnvironmentRoute(environmentId, agentNotesRoute(threadId)).then(
     (body) => {
-      const answer = body as { readonly notes?: ReadonlyArray<AgentNote> } | null;
-      return Array.isArray(answer?.notes) ? answer.notes : [];
+      const read = body as {
+        readonly notes?: ReadonlyArray<AgentNote>;
+        readonly williamMessageIds?: ReadonlyArray<string>;
+      } | null;
+      return {
+        notes: Array.isArray(read?.notes) ? read.notes : [],
+        william: Array.isArray(read?.williamMessageIds) ? read.williamMessageIds : undefined,
+      };
     },
     () => null,
   );
   inFlight.delete(key);
-  threads = { ...threads, [key]: threadNotesFrom(notes, threads[key], Date.now()) };
+  threads = {
+    ...threads,
+    [key]: threadNotesFrom(answer?.notes ?? null, threads[key], Date.now(), answer?.william),
+  };
   for (const listener of listeners) listener();
 }
 

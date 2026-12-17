@@ -468,7 +468,7 @@
       "why": "McpProviderSessionTools is the one value the server hands each adapter, so the optional nativeBlocks field carries the per-thread blocks to it; CODEX_DIRECT_ONLY_T3_TOOLS is the one list that puts a T3 tool on Codex's direct registration, which is how thread_tools (and its off line) and vault_search reach a Codex model that defers MCP tools."
     },
     "packages/shared/package.json": {
-      "lines": 48,
+      "lines": 52,
       "feature": [
         "agentDelivery",
         "messageSearch",
@@ -480,7 +480,8 @@
         "mobileWorkPage",
         "rowParts",
         "mobilePersonalSettings",
-        "questionDrafts"
+        "questionDrafts",
+        "voiceCall"
       ],
       "why": "Exports the shared personal modules so web, server and phone import one ranking, one agent-row model, one decision-card rule, one fork attribution, one voice-call controller for desktop and phone, and one desktop call-controls model, and one work-item search for the web Work page and the phone Work tab, one row-part list and quiet preset for desktop and phone, and one voice-settings shape for both, and one question-draft keeper for both, and one agent-notes model for both."
     },
@@ -545,9 +546,9 @@
       "why": "Grok Build's runtime instructions are built inside the adapter; one argument passes the thread's soul."
     },
     "apps/web/src/components/chat/TimelineUserMessageRow.tsx": {
-      "lines": 2,
+      "lines": 5,
       "feature": ["memoryRecall", "agentDelivery"],
-      "why": "The user message row is inline JSX with no slot, so one element (PersonalMessageLines) mounts the fork's quiet lines under it: the recalled-context line and the agent-notes line."
+      "why": "The user message row is inline JSX with no slot, so one element (PersonalMessageLines) mounts the fork's quiet lines under it: the recalled-context line and the agent-notes line; its presentation passes through the fork's William-author check before the row decides to fold it as \"Agent\"."
     },
     "apps/web/src/routes/_chat.work.tsx": {
       "lines": 9,
@@ -560,9 +561,9 @@
       "why": "The list of utility pages (Back in the sidebar, return to the last thread on leaving) is a hard-coded check here, so the Work page has to be named in it."
     },
     "apps/mobile/src/features/threads/ThreadFeed.tsx": {
-      "lines": 2,
-      "feature": "agentDelivery",
-      "why": "The feed draws the user bubble inline with no slot, so the agent-notes row mounts under it there."
+      "lines": 15,
+      "feature": ["agentDelivery", "voiceCall"],
+      "why": "The feed builds each message row inline with no slot, so the agent-notes row mounts under the user bubble there, the message's presentation passes through the fork's William-author check, and an assistant reply's text loses Fast answers' markers with its \"Continuing\" line under it."
     },
     "apps/mobile/src/features/home/HomeScreen.tsx": {
       "lines": 10,
@@ -708,6 +709,21 @@
       "lines": 2,
       "feature": ["rowParts"],
       "why": "The editor's chip icons are a closed record keyed by item, so the fork's parts spread theirs in."
+    },
+    "apps/web/src/components/chat/TimelineAssistantRows.tsx": {
+      "lines": 4,
+      "feature": "voiceCall",
+      "why": "The assistant row reads a streaming reply's live text and renders the reply, so it takes Fast answers' markers out of that text and mounts the muted \"Continuing\" line under the reply."
+    },
+    "apps/web/src/session-logic.ts": {
+      "lines": 3,
+      "feature": "voiceCall",
+      "why": "Every timeline consumer (markdown, copy, Read aloud, reply) reads an assistant message's text as session-logic builds it, so one call there takes Fast answers' markers out for all of them."
+    },
+    "packages/client-runtime/src/state/turnItemPresentation.ts": {
+      "lines": 2,
+      "feature": "voiceCall",
+      "why": "turnItemIsWithdrawnReply is the one predicate both the desktop's and the phone's feeds skip a reply through, so a [[quiet]]-only Fast answers reply is hidden there and the answer before it stays the turn's last message."
     }
   }
 }

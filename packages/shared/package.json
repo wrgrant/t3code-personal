@@ -389,6 +389,10 @@
       "types": "./src/personal/agentNotes.ts",
       "import": "./src/personal/agentNotes.ts"
     },
+    "./personal/voiceMarkers": {
+      "types": "./src/personal/voiceMarkers.ts",
+      "import": "./src/personal/voiceMarkers.ts"
+    },
     "./threadPullRequests": {
       "types": "./src/threadPullRequests.ts",
       "import": "./src/threadPullRequests.ts"

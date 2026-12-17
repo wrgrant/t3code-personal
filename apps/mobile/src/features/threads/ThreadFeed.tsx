@@ -75,7 +75,6 @@ import {
   IDLE_COMPACTING_LABELS,
   fileQuotePreview,
   resolveUserMessageFileCards,
-  resolveUserMessagePresentation,
   splitUserMessageFileQuotes,
   withoutVoiceReferences,
 } from "@t3tools/client-runtime/user-message";
@@ -213,6 +212,7 @@ import { NativeScrollViewMarker } from "../../native/NativeScrollViewMarker";
 import Animated, { FadeIn, FadeInDown, type SharedValue } from "react-native-reanimated";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { AgentNotesRow } from "../../personal/agentNotes/AgentNotesRow";
+import * as personal from "../../personal/threadFeed/personalFeed";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import {
   notifyClipboardWriteStart,
@@ -2179,6 +2179,7 @@ function renderFeedEntry(
     readonly workRowSizing: ReturnType<typeof deriveThreadWorkLogSizing>;
     readonly workGroupScrollPositions: Map<string, ThreadWorkGroupScrollPosition>;
     readonly terminalAssistantMessageIds: ReadonlySet<string>;
+    readonly williamMessageIds: ReadonlySet<string> | undefined;
     readonly unsettledTurnId: RunId | null;
     readonly compactionLabelsByEntryId: ReadonlyMap<string, { title: string; compacting: string }>;
     readonly locale: string;
@@ -2506,7 +2507,7 @@ function renderFeedEntry(
   if (entry.type === "message") {
     const { message } = entry;
     const isUser = message.role === "user";
-    const presentation = resolveUserMessagePresentation(message);
+    const presentation = personal.presentMessage(message, props.williamMessageIds);
     const styles = isUser ? markdownStyles.user : markdownStyles.assistant;
     const attachments = message.attachments ?? [];
     const pendingAttachments = entry.pendingMessage?.attachments ?? [];
@@ -2516,7 +2517,7 @@ function renderFeedEntry(
           message.context,
           attachments.length > 0 ? attachments : pendingAttachments,
         )
-      : presentation.text;
+      : personal.withoutVoiceMarkers(presentation.text);
     const hasReviewCommentContext = presentation.text.includes("<review_comment");
     // Android does not reposition children after maxWidth clamps bubbles; definite width prevents wide-block overlap.
     const hasWideBlock = hasWideMarkdownBlock(renderedText, WIDE_MARKDOWN_BLOCK_OPTIONS);
@@ -2970,6 +2971,7 @@ function renderFeedEntry(
             />
           </MarkdownImageAvailableWidthContext>
         ) : null}
+        <personal.VoiceContinueLine text={presentation.text} />
         <MessageAttachmentList
           attachments={attachments}
           environmentId={props.environmentId}
@@ -4286,6 +4288,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const [setupDetailsThreadId, setSetupDetailsThreadId] = useState<string | null>(null);
   const setupDetailsOpen = setupDetailsThreadId === props.threadId && !!props.worktreeSetup;
   const openSetupDetails = () => setSetupDetailsThreadId(props.threadId);
+  const williamMessageIds = personal.useWilliamMessageIds(props.environmentId, props.threadId);
   const listAppearanceData = {
     // Rows hold translated text, so a language switch has to invalidate them.
     locale,
@@ -4312,6 +4315,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     contentWidth,
     skills: props.skills,
     workflowOpening,
+    williamMessageIds,
   };
   const reportHeaderMaterialVisibility = (visible: boolean) => {
     if (headerMaterialVisibleRef.current === visible) {
@@ -5183,6 +5187,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             workRowSizing,
             workGroupScrollPositions,
             terminalAssistantMessageIds,
+            williamMessageIds,
             unsettledTurnId,
             compactionLabelsByEntryId,
             locale,
@@ -5299,7 +5304,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
               ) {
                 return "message:assistant-progress";
               }
-              const { attribution } = resolveUserMessagePresentation(entry.message);
+              const { attribution } = personal.presentMessage(entry.message, williamMessageIds);
               return attribution === "automation" || attribution === "agent"
                 ? `message:${attribution}`
                 : `message:${entry.message.role}`;
