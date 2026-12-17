@@ -214,18 +214,37 @@ const normalized = (text: string) =>
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
 
+const NOISE_WORDS =
+  "cough|coughs|coughing|clears? throat|clearing throat|throat clear|sniff|sniffs|sniffing|sneeze|sneezes|laugh|laughs|laughing|chuckles?|sighs?|breath|breathing|inhales?|exhales?|noise|background noise|inaudible|silence|music|static|blank_audio|clicks?|typing";
+
+/**
+ * Drops the sound tags the transcriber writes into William's words ("[cough ]", "[clear throat",
+ * "(laughs)", "*sniff*"), so the thread gets only what he said. Brackets are never speech; an
+ * unclosed one at the end is a tag cut off by the turn ending.
+ */
+export function withoutNoises(text: string): string {
+  return text
+    .replace(/\[[^\]\n]{0,40}(?:\]|$)/g, " ")
+    .replace(new RegExp(`[(*]\\s*(?:${NOISE_WORDS})\\s*[)*]`, "gi"), " ")
+    .replace(/\s+([,.!?])/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^[\s,.!?-]+$/, "");
+}
+
 /** Hands the transcript before the waiting delegation to the relay as one utterance. */
 function finishDelegation(state: CallState, now: number): CallStep {
   const waiting = state.waiting;
   if (waiting === null) return { state, outputs: [] };
   // Speech long before the delegation was small talk the voice already handled.
-  const words = state.fragments
+  const heard = state.fragments
     .filter((fragment) => fragment.endMs >= waiting.offsetMs - STALE_SPEECH_MS)
     .map((fragment) => fragment.text)
-    .join("")
-    .replace(/\s+/g, " ")
-    .trim();
+    .join("");
+  const words = withoutNoises(heard);
   const next: CallState = { ...state, waiting: null, fragments: [], lastActivityAt: now };
+  // Only a cough or a throat clear: nothing to answer.
+  if (words === "" && heard.trim() !== "") return { state: next, outputs: [] };
   if (words === "")
     return {
       state: next,
@@ -313,8 +332,10 @@ export function onReconnected(state: CallState, now: number): CallStep {
  */
 function heardUtterance(state: CallState, id: string, rawText: string, now: number): CallStep {
   // Words a dropped connection held open his next turn.
-  const text = state.carry === "" ? rawText : `${state.carry} ${rawText}`;
+  const text = withoutNoises(state.carry === "" ? rawText : `${state.carry} ${rawText}`);
   if (state.carry !== "") state = { ...state, carry: "" };
+  // A cough or a throat clear alone isn't a turn.
+  if (text === "") return { state, outputs: [] };
   if (state.endOfTurnMs <= 0) return actOn(state, id, text, now);
   const joined = state.settling === null ? text : `${state.settling.text} ${text}`;
   return {
