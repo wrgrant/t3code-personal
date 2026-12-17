@@ -40,8 +40,11 @@ export interface VoiceEngineSession {
   readonly attach: (
     onEvent: (event: VoiceEngineEvent, eventId: string | undefined) => void,
   ) => Effect.Effect<void, VoiceEngineError>;
-  /** Something for the voice to say, paraphrased; tied to a delegation when it answers one. */
-  readonly say: (text: string, delegationId: string | null) => void;
+  /**
+   * Something for the voice to say, paraphrased; tied to a delegation when it answers one.
+   * `exact`: a fixed line, such as an answered ring's opening, said word for word.
+   */
+  readonly say: (text: string, delegationId: string | null, exact?: boolean) => void;
   /** A behavior instruction for the voice, such as "the next answer is about this approval". */
   readonly instruct: (text: string) => void;
   readonly close: () => void;

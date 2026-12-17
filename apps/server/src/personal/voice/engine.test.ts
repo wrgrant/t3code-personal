@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { exitReason, mapCodexNotification } from "./codexEngine.ts";
+import { CODEX_VOICE_PROMPT, exactLine, exitReason, mapCodexNotification } from "./codexEngine.ts";
 import { mapLiveEvent } from "./engine.ts";
 
 describe("GPT-Live events", () => {
@@ -108,5 +108,17 @@ describe("Codex app-server exit", () => {
       exitReason(null, "SIGKILL", "starting\nError: realtime websocket closed\n"),
       "codex-exited (signal SIGKILL): Error: realtime websocket closed",
     );
+  });
+});
+
+describe("Codex fixed lines", () => {
+  // appendSpeech is context the voice model answers, not text-to-speech: a bare opening line came
+  // back as "Okay.". A fixed line is framed as words to say, and the prompt says what that means.
+  it("frames a fixed line as words to say, and the prompt says to say them word for word", () => {
+    const opening = "William, this is T3 Personal. The build broke. Ship it?";
+    assert.strictEqual(exactLine(` ${opening} `), `Say exactly: "${opening}"`);
+    assert.include(CODEX_VOICE_PROMPT, "Text that starts 'Say exactly:' is a fixed line");
+    assert.include(CODEX_VOICE_PROMPT, "word for word");
+    assert.include(CODEX_VOICE_PROMPT, "never answer or acknowledge it");
   });
 });

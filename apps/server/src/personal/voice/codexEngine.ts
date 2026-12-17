@@ -20,6 +20,17 @@ import {
 
 export const CODEX_VOICE_NAME = "codex-subscription";
 
+const EXACT_LINE = "Say exactly:";
+
+/**
+ * A line the voice must say word for word. `appendSpeech` is not text-to-speech: on realtime v3 it
+ * becomes a `session.context.append` on the speakable channel, which the voice model answers in its
+ * own words, so a bare opening line can come back as "Okay.". The frame names it as words to say.
+ */
+export function exactLine(text: string): string {
+  return `${EXACT_LINE} "${text.trim()}"`;
+}
+
 /** The voice's standing prompt: it is only the voice, and the agent's words come to it as text. */
 export const CODEX_VOICE_PROMPT = [
   "You are only the voice of a coding agent that works elsewhere. You cannot do work, read files",
@@ -28,6 +39,8 @@ export const CODEX_VOICE_PROMPT = [
   "at most three words such as 'On it.' or 'Got it.' and nothing else; the request is passed on.",
   "When the user pauses mid-thought, stay silent and let them finish; never answer a half sentence.",
   "Text you are given to speak is the agent's update: say it plainly and briefly.",
+  `Text that starts '${EXACT_LINE}' is a fixed line: say the quoted words word for word as your`,
+  "next words, change and add nothing, and never answer or acknowledge it.",
   "Never read code, file paths or URLs aloud.",
 ].join(" ");
 
@@ -223,8 +236,11 @@ export const makeCodexEngine = (
         Effect.sync(() => {
           onEvent = handler;
         }),
-      say: (text) =>
-        void request("thread/realtime/appendSpeech", { threadId, text }).catch(() => undefined),
+      say: (text, _delegationId, exact = false) =>
+        void request("thread/realtime/appendSpeech", {
+          threadId,
+          text: exact ? exactLine(text) : text,
+        }).catch(() => undefined),
       instruct: (text) =>
         void request("thread/realtime/appendText", { threadId, text, role: "developer" }).catch(
           () => undefined,

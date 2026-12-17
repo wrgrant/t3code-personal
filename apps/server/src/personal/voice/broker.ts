@@ -240,7 +240,11 @@ interface LiveCall {
   endReason: string | null;
   fiber: Fiber.Fiber<void> | null;
   /** What the voice is to say while the client's audio link isn't up yet; null once it is. */
-  heldSays: Array<{ readonly text: string; readonly delegationId: string | null }> | null;
+  heldSays: Array<{
+    readonly text: string;
+    readonly delegationId: string | null;
+    readonly exact: boolean;
+  }> | null;
   /** When the held words go: the fallback, or just after the client reports its link up. */
   sayAt: number;
 }
@@ -347,9 +351,9 @@ export function makeVoiceBroker(deps: BrokerDeps) {
       startFastCall(threadId, callId, yield* deps.descriptors);
 
     /** Says it now, or holds it until the client's audio link is up. */
-    const say = (text: string, delegationId: string | null) => {
-      if (call.heldSays === null) call.session.say(text, delegationId);
-      else call.heldSays.push({ text, delegationId });
+    const say = (text: string, delegationId: string | null, exact = false) => {
+      if (call.heldSays === null) call.session.say(text, delegationId, exact);
+      else call.heldSays.push({ text, delegationId, exact });
     };
     const sayHeld = Effect.fnUntraced(function* (now: number) {
       const held = call.heldSays;
@@ -360,7 +364,7 @@ export function makeVoiceBroker(deps: BrokerDeps) {
         waitedMs: now - startedAt,
         held: held.length,
       });
-      for (const { text, delegationId } of held) call.session.say(text, delegationId);
+      for (const { text, delegationId, exact } of held) call.session.say(text, delegationId, exact);
     });
     yield* Effect.logInfo("Voice call started", {
       callId,
@@ -493,7 +497,7 @@ export function makeVoiceBroker(deps: BrokerDeps) {
       return yield* Effect.fail<VoiceCallError>({ reason: "engine", message: "attach failed" });
     }
     // An answered ring says who is calling, why, and what needs deciding, before anything else.
-    if (opening !== undefined && opening !== "") say(opening, null);
+    if (opening !== undefined && opening !== "") say(opening, null, true);
     // A call that picks up after a cut-off says so before anything else.
     if (continuesFrom !== undefined && continuesFrom !== engine.name)
       say(continuedLine(continuesFrom), null);

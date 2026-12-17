@@ -36,7 +36,8 @@ const EFFORT_DESCRIPTOR = {
 
 /** A voice engine that records what the broker tells it and lets the test speak for OpenAI. */
 function fakeEngine(finalTranscripts = false) {
-  const said: Array<{ text: string; delegationId: string | null }> = [];
+  /** What the voice was told to say; `exact` only on a fixed line said word for word. */
+  const said: Array<{ text: string; delegationId: string | null; exact?: true }> = [];
   const instructions: string[] = [];
   const starts: Array<{ apiKey: string; sdpOffer: string }> = [];
   let closed = 0;
@@ -57,7 +58,8 @@ function fakeEngine(finalTranscripts = false) {
             Effect.sync(() => {
               channels.push((event, eventId) => onEvent(event, eventId));
             }),
-          say: (text, delegationId) => said.push({ text, delegationId }),
+          say: (text, delegationId, exact) =>
+            said.push(exact === true ? { text, delegationId, exact } : { text, delegationId }),
           instruct: (text) => instructions.push(text),
           close: () => {
             closed++;
@@ -206,8 +208,10 @@ describe("voice call broker", () => {
       yield* TestClock.adjust(READY_SETTLE_MS + 300);
       yield* settle;
       assert.strictEqual(fake.said.length, 2);
-      assert.deepStrictEqual(fake.said[0], { text: opening, delegationId: null });
+      // The opening is a fixed line, said word for word; the approval is said as usual.
+      assert.deepStrictEqual(fake.said[0], { text: opening, delegationId: null, exact: true });
       assert.match(fake.said[1]?.text ?? "", /needs approval: Delete the build folder/);
+      assert.isUndefined(fake.said[1]?.exact);
       // Once the link is up, the voice speaks straight away; a second report changes nothing.
       yield* broker.ready(started.callId);
       yield* settle;
@@ -234,7 +238,7 @@ describe("voice call broker", () => {
       assert.deepStrictEqual(fake.said, []);
       yield* TestClock.adjust("1 second");
       yield* settle;
-      assert.deepStrictEqual(fake.said, [{ text: "Hi.", delegationId: null }]);
+      assert.deepStrictEqual(fake.said, [{ text: "Hi.", delegationId: null, exact: true }]);
     }),
   );
 
@@ -244,7 +248,7 @@ describe("voice call broker", () => {
       Effect.gen(function* () {
         const { broker, fake } = yield* setup();
         yield* broker.start("thread-1", "offer", "openai", undefined, undefined, undefined, "Hi.");
-        assert.deepStrictEqual(fake.said, [{ text: "Hi.", delegationId: null }]);
+        assert.deepStrictEqual(fake.said, [{ text: "Hi.", delegationId: null, exact: true }]);
       }),
   );
 
