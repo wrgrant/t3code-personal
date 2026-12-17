@@ -14,6 +14,7 @@ import {
   DEFAULT_DYNAMIC_TURN,
   DEFAULT_END_OF_TURN_MS,
   DEFAULT_FAST_ANSWERS,
+  DEFAULT_KEEP_CALL_AUDIO,
   DEFAULT_TURN_CUES,
   localCallVoice,
   useVoiceCallSettings,
@@ -51,7 +52,8 @@ function apply(body: unknown) {
     current.endOfTurnMs === settings.endOfTurnMs &&
     current.turnCues === settings.turnCues &&
     current.dynamicTurn === settings.dynamicTurn &&
-    current.fastAnswers === settings.fastAnswers
+    current.fastAnswers === settings.fastAnswers &&
+    current.keepCallAudio === settings.keepCallAudio
   )
     return;
   applying = true;
@@ -61,6 +63,7 @@ function apply(body: unknown) {
     turnCues: settings.turnCues,
     dynamicTurn: settings.dynamicTurn,
     fastAnswers: settings.fastAnswers,
+    keepCallAudio: settings.keepCallAudio,
   });
   applying = false;
 }
@@ -108,7 +111,8 @@ export function VoiceSettingsSync() {
         next.endOfTurnMs === previous.endOfTurnMs &&
         next.turnCues === previous.turnCues &&
         next.dynamicTurn === previous.dynamicTurn &&
-        next.fastAnswers === previous.fastAnswers
+        next.fastAnswers === previous.fastAnswers &&
+        next.keepCallAudio === previous.keepCallAudio
       )
         return;
       void requestEnvironmentRoute(server, VOICE_SETTINGS_ROUTE, {
@@ -119,6 +123,7 @@ export function VoiceSettingsSync() {
           turnCues: next.turnCues ?? DEFAULT_TURN_CUES,
           dynamicTurn: next.dynamicTurn ?? DEFAULT_DYNAMIC_TURN,
           fastAnswers: next.fastAnswers ?? DEFAULT_FAST_ANSWERS,
+          keepCallAudio: next.keepCallAudio ?? DEFAULT_KEEP_CALL_AUDIO,
         }),
       }).catch(() => undefined);
     });

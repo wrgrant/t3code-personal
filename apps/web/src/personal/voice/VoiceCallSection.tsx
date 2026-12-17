@@ -14,6 +14,7 @@ import {
   DEFAULT_DYNAMIC_TURN,
   DEFAULT_END_OF_TURN_MS,
   DEFAULT_FAST_ANSWERS,
+  DEFAULT_KEEP_CALL_AUDIO,
   DEFAULT_TURN_CUES,
   END_OF_TURN_CHOICES_MS,
   type VoiceCallEngine,
@@ -35,6 +36,9 @@ export function VoiceCallSection() {
   );
   const fastAnswers = useVoiceCallSettings(
     (settings) => settings.fastAnswers ?? DEFAULT_FAST_ANSWERS,
+  );
+  const keepCallAudio = useVoiceCallSettings(
+    (settings) => settings.keepCallAudio ?? DEFAULT_KEEP_CALL_AUDIO,
   );
   const labels: Record<VoiceCallEngine, string> = {
     codex: gt`Codex subscription`,
@@ -130,6 +134,18 @@ export function VoiceCallSection() {
             checked={turnCues}
             aria-label={gt`Turn cues`}
             onCheckedChange={(enabled) => useVoiceCallSettings.setState({ turnCues: enabled })}
+          />
+        }
+      />
+      <SettingsRow
+        id="personal-voice-call-keep-audio"
+        title={gt`Keep call audio for tuning`}
+        description={gt`Your side of each call is kept on this computer, never synced or uploaded, to tune when a call decides you've finished. Up to 5 GB; the oldest calls are deleted first. Applies from your next call. Shared with the phone.`}
+        control={
+          <Switch
+            checked={keepCallAudio}
+            aria-label={gt`Keep call audio for tuning`}
+            onCheckedChange={(enabled) => useVoiceCallSettings.setState({ keepCallAudio: enabled })}
           />
         }
       />

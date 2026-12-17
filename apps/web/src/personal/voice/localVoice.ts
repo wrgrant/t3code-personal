@@ -5,6 +5,7 @@ import {
   type LocalVoiceRoutes,
 } from "@t3tools/shared/personal/voiceCall";
 import workletUrl from "~/speech/pcmWorklet.ts?worker&url";
+import type { CallAudioUpload } from "./callAudioUpload";
 import { createElementPlayer } from "./elementPlayer";
 
 /**
@@ -104,6 +105,8 @@ export async function startLocalVoice(input: {
 export async function watchSpeech(
   microphone: MediaStream,
   onChange: (speaking: boolean) => void,
+  /** The voice turn lab's copy of the mic (Settings › Personal › Keep call audio for tuning). */
+  keep?: CallAudioUpload,
 ): Promise<() => void> {
   const context = new AudioContext();
   await context.audioWorklet.addModule(workletUrl);
@@ -112,11 +115,14 @@ export async function watchSpeech(
   source.connect(node);
   const activity = createSpeechActivity({ onChange });
   node.port.onmessage = ({ data }: MessageEvent<Float32Array | number | string>) => {
-    if (data instanceof Float32Array) activity.push(data);
+    if (!(data instanceof Float32Array)) return;
+    activity.push(data);
+    keep?.push(data);
   };
   // oxlint-disable-next-line unicorn/require-post-message-target-origin -- AudioWorklet MessagePorts do not accept a target origin
   node.port.postMessage("start");
   return () => {
+    keep?.stop();
     // oxlint-disable-next-line unicorn/require-post-message-target-origin -- AudioWorklet MessagePorts do not accept a target origin
     node.port.postMessage("stop");
     node.disconnect();

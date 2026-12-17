@@ -37,6 +37,12 @@ export interface VoiceSettings {
    */
   readonly localVoiceModel: string;
   readonly localVoice: string;
+  /**
+   * Keep call audio for tuning: William's mic on each call is kept on the server, 16 kHz FLAC with
+   * a timeline, for the voice turn lab (`apps/server/src/personal/voice/lab/`). Local only, capped
+   * at `CALL_AUDIO_CAP_BYTES`, oldest calls pruned first. On by default.
+   */
+  readonly keepCallAudio: boolean;
   /** When any changed, so a client knows the server's copy is newer than its own. */
   readonly updatedAt: string;
 }
@@ -49,8 +55,12 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   fastAnswers: false,
   localVoiceModel: "",
   localVoice: "",
+  keepCallAudio: true,
   updatedAt: "",
 };
+
+/** The most kept call audio may take on disk; the oldest calls go first past it. */
+export const CALL_AUDIO_CAP_BYTES = 5 * 1024 ** 3;
 
 const voiceName = (value: unknown) =>
   typeof value === "string" && value.length <= 160 ? value : undefined;
@@ -66,6 +76,8 @@ export function readVoiceSettings(raw: unknown, base: VoiceSettings = DEFAULT_VO
     fastAnswers: typeof value.fastAnswers === "boolean" ? value.fastAnswers : base.fastAnswers,
     localVoiceModel: voiceName(value.localVoiceModel) ?? base.localVoiceModel,
     localVoice: voiceName(value.localVoice) ?? base.localVoice,
+    keepCallAudio:
+      typeof value.keepCallAudio === "boolean" ? value.keepCallAudio : base.keepCallAudio,
     updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : base.updatedAt,
   } satisfies VoiceSettings;
 }

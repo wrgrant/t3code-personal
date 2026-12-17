@@ -1407,6 +1407,34 @@ server's end reason first, so the idle hangup never shows as a cut-off.
 
 Files: `apps/server/src/personal/voice/`, `apps/web/src/personal/voice/`, `apps/server/src/server.ts`, `apps/web/src/components/ChatView.tsx`, `apps/web/src/components/chat/ComposerControlsBar.tsx`, `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`, `packages/shared/src/personal/voiceMarkers.ts`, `packages/shared/package.json`, `apps/web/src/session-logic.ts`, `apps/web/src/components/chat/TimelineAssistantRows.tsx`, `packages/client-runtime/src/state/turnItemPresentation.ts`, `apps/mobile/src/personal/threadFeed/`, `apps/mobile/src/features/threads/ThreadFeed.tsx`
 
+### `voiceTurnLab`
+
+Data for tuning when a call decides William has finished. With **Keep call audio for tuning** on
+(Settings › Personal, on by default, shared with the phone through the voice settings), the server
+keeps his side of each call in `~/.t3/userdata/personal/voice-lab/<callId>/`: never synced or
+uploaded, `chmod 700`, capped at 5 GB with the oldest calls pruned (`lab/callAudio.ts`). The
+setting is read at a call's first sound and holds for that call.
+
+- **Local engine, desktop and phone:** the pieces the client already posts to `local/hear` are
+  placed on one clock, so the phone needs no update.
+- **Codex and OpenAI on the desktop:** the audio goes to the model over WebRTC, so the speech watch
+  streams the same 100 ms chunks to `/api/personal/voice/lab/audio` every 5 s
+  (`callAudioUpload.ts`). The phone's peer calls have no mic PCM in JS and aren't kept.
+- At hang-up the audio becomes 16 kHz FLAC (`lab/flac.ts`, no dependency) and `timeline.json`:
+  speech segments, every pause of 300 ms or more with its label, sends, replies and taps, aligned
+  to the call record by `audioStartedAt` and `recordOffsetMs`. A call a server stop left half
+  written is finished from its `events.jsonl` at the next call.
+- **Labels** (`lab/labels.ts`, shapes in `packages/shared/src/personal/voiceCall/turnLabels.ts`):
+  a tap or Space in "Label my turns" mode posts a `TurnTap` to `/api/personal/voice/lab/tap`, and
+  is `reply-now`; every other pause in a tapped call is `keep-listening`. Untapped calls are
+  labelled from what he did: `keep-going`, `true-end`, `cut-in`, `wrong-end` or `unclear`.
+- **Replay harness:** `apps/server/scripts/personal/voiceLab/replay.ts` scores today's judge
+  (`turnEnd.ts`, unchanged) and Smart Turn v3.2 (downloaded to `voice-lab/models`) on the kept
+  calls, back-labels the saved call records as text-only points, and writes `results.md` to the
+  vault's `outputs/t3-personal-voice-turn-lab/`. Run it under `taskpolicy -b nice`.
+
+Files: `apps/server/src/personal/voice/lab/`, `apps/server/src/personal/voice/VoiceCall.ts`, `apps/server/scripts/personal/voiceLab/`, `apps/web/src/personal/voice/`, `packages/shared/src/personal/voiceCall/turnLabels.ts`, `packages/shared/src/personal/voiceSettings.ts`
+
 ### `callAnywhere`
 
 Call controls outside the window, so William can run a voice call from any app. While a call is
