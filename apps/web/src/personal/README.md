@@ -1293,6 +1293,31 @@ option's number or label answers a question. Anything unclear is asked again, ne
   goes as the next message. Receipt: `outputs/t3-personal-dynamic-turn/` in the vault. Only replies from his own runs (started by the call's `personal-voice:` messages, or
   spoken into by him) are read out during his exchange; other agents' and workers' updates are
   held and offered once his run finishes ("Two updates came in. Want them?"; yes reads, no drops).
+- **Fast answers** (Settings › Personal › Voice calls › Fast answers, `fastAnswers` in the shared
+  voice settings, off by default, read at call start, desktop and phone): while the call is live,
+  each turn William speaks runs on the thread's own model at low reasoning effort, with a voice
+  brief after his words that asks for the answer first, in plain speech, before any tool call, with
+  no talk of tools, models, threads or handoffs, and no question he already answered. Record
+  updates come after the answer, silently (`[[quiet]]` when nothing new came of them).
+  - **Routine or consequential: the agent decides.** Every spoken turn starts fast. The brief
+    names what is consequential (code or config changes, messages to people, money, merges,
+    deploys, deletions, anything irreversible, research beyond two or three lookups); for those
+    the agent says in one sentence what it will do and ends with `[[continue: the task]]`. The call
+    queues that as a follow-up message (`personal-voice:<call>:continue-<message>`, `createdBy:
+    agent`, `queue_after_active`), which runs at the thread's own effort with the thread's usual
+    approvals, and whose outcome is read out when it's ready (its run is William's, like any the
+    call starts). Typed messages, wakes and other agents' messages never run fast.
+  - **Only the turn's input changes** (`personal/voice/fastTurn.ts`): `turnSelection` swaps the
+    effort option for that provider turn; the thread's saved selection, the run, its context and
+    the provider session stay as they are. The effort control comes from the model's option
+    descriptors (`reasoningEffort` for Codex, `effort` for Claude and Cursor, `thinking` for Pi, an
+    ACP agent's `role: "reasoning"` option for Grok and Gemini); a model with no "low" choice runs
+    as before and still gets the brief. Claude's live process and ACP sessions keep the last effort
+    they were given, so the thread's next turn after a fast one names its own effort explicitly.
+  - **Spoken:** the relay takes the markers out and drops chatter sentences (handoffs, delegation,
+    workers, tool calls, effort, "another agent", a model named as the means, a signature such as
+    "Elios · Area owner"); a sent turn is no longer confirmed with "Sent to the agent."
+  - Receipt: `outputs/t3-personal-voice-fast/` in the vault.
 - **Turn cues** (local engine only, `packages/shared/src/personal/voiceCall/turnCues.ts`; Settings ›
   Personal › Voice calls › Turn cues, `turnCues` in the shared voice settings, on by default, one
   switch for the desktop and phone): short clips in the call's own voice. "Received" ("Got it",
@@ -1343,7 +1368,12 @@ stay until dismissed, with one tap to continue the same thread on the local engi
 first words are that the call was cut off and the thread is as he left it. A closed link reads the
 server's end reason first, so the idle hangup never shows as a cut-off.
 
-Files: `apps/server/src/personal/voice/`, `apps/web/src/personal/voice/`, `apps/server/src/server.ts`, `apps/web/src/components/ChatView.tsx`, `apps/web/src/components/chat/ComposerControlsBar.tsx`
+- **Core edit:** `ProviderTurnStartService.ts` passes the turn's model selection through
+  `WorkItems.turnSelection` (`orchestratorHooks.ts`), one line where the provider turn input is
+  built: the only place a single turn's effort can differ from the run's without a model switch,
+  which would rewrite the thread's saved selection. Any other turn passes through untouched.
+
+Files: `apps/server/src/personal/voice/`, `apps/web/src/personal/voice/`, `apps/server/src/server.ts`, `apps/web/src/components/ChatView.tsx`, `apps/web/src/components/chat/ComposerControlsBar.tsx`, `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`
 
 ### `callAnywhere`
 

@@ -12,6 +12,7 @@ import {
 import {
   DEFAULT_DYNAMIC_TURN,
   DEFAULT_END_OF_TURN_MS,
+  DEFAULT_FAST_ANSWERS,
   DEFAULT_TURN_CUES,
   useVoiceCallSettings,
 } from "./voiceCallSettings";
@@ -26,7 +27,8 @@ function apply(body: unknown) {
     current.engine === settings.engine &&
     current.endOfTurnMs === settings.endOfTurnMs &&
     current.turnCues === settings.turnCues &&
-    current.dynamicTurn === settings.dynamicTurn
+    current.dynamicTurn === settings.dynamicTurn &&
+    current.fastAnswers === settings.fastAnswers
   )
     return;
   applying = true;
@@ -35,6 +37,7 @@ function apply(body: unknown) {
     endOfTurnMs: settings.endOfTurnMs,
     turnCues: settings.turnCues,
     dynamicTurn: settings.dynamicTurn,
+    fastAnswers: settings.fastAnswers,
   });
   applying = false;
 }
@@ -69,7 +72,8 @@ export function VoiceSettingsSync() {
         next.engine === previous.engine &&
         next.endOfTurnMs === previous.endOfTurnMs &&
         next.turnCues === previous.turnCues &&
-        next.dynamicTurn === previous.dynamicTurn
+        next.dynamicTurn === previous.dynamicTurn &&
+        next.fastAnswers === previous.fastAnswers
       )
         return;
       void requestEnvironmentRoute(server, VOICE_SETTINGS_ROUTE, {
@@ -79,6 +83,7 @@ export function VoiceSettingsSync() {
           endOfTurnMs: next.endOfTurnMs ?? DEFAULT_END_OF_TURN_MS,
           turnCues: next.turnCues ?? DEFAULT_TURN_CUES,
           dynamicTurn: next.dynamicTurn ?? DEFAULT_DYNAMIC_TURN,
+          fastAnswers: next.fastAnswers ?? DEFAULT_FAST_ANSWERS,
         }),
       }).catch(() => undefined);
     });

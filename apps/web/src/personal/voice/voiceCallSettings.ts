@@ -21,6 +21,8 @@ export const DEFAULT_END_OF_TURN_MS = DEFAULT_PAUSE_MS;
 export const DEFAULT_TURN_CUES = true;
 /** Dynamic end of turn: finished sentences go sooner than the pause. On by default. */
 export const DEFAULT_DYNAMIC_TURN = true;
+/** Fast answers: spoken turns run at low effort and answer first. Opt-in. */
+export const DEFAULT_FAST_ANSWERS = false;
 
 export interface VoiceCallSettings {
   readonly engine: VoiceCallEngine;
@@ -30,6 +32,8 @@ export interface VoiceCallSettings {
   readonly turnCues?: boolean;
   /** Finished sentences go sooner than the pause, which stays the ceiling; older settings lack it. */
   readonly dynamicTurn?: boolean;
+  /** Spoken turns run at low effort and answer first; older saved settings lack it. */
+  readonly fastAnswers?: boolean;
 }
 
 export const useVoiceCallSettings = create<VoiceCallSettings>()(
@@ -39,6 +43,7 @@ export const useVoiceCallSettings = create<VoiceCallSettings>()(
       endOfTurnMs: DEFAULT_END_OF_TURN_MS,
       turnCues: DEFAULT_TURN_CUES,
       dynamicTurn: DEFAULT_DYNAMIC_TURN,
+      fastAnswers: DEFAULT_FAST_ANSWERS,
     }),
     {
       name: "t3-personal:voice-call-settings",

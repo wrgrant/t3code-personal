@@ -30,6 +30,8 @@ export const MAX_CALL_MS = 30 * 60_000;
  * words that follow join the same message. Each call can set its own (Settings › Personal).
  */
 export const DEFAULT_END_OF_TURN_MS = 1_500;
+/** A follow-up the agent asked for on a fast call (`[[continue: …]]`) reads this way in the thread. */
+export const FOLLOW_UP_PREFIX = "Follow-up from the voice call: ";
 /** Commands the call sends carry ids with this prefix, so the call knows its own runs. */
 export const VOICE_COMMAND_PREFIX = "personal-voice:";
 /** An exchange whose reply never started (the send failed) stops holding updates after this. */
@@ -366,7 +368,9 @@ function actOn(state: CallState, id: string, text: string, now: number): CallSte
 function describeAction(action: VoiceAction): string {
   switch (action.type) {
     case "message":
-      return `Sent to the thread: ${action.text}`;
+      return action.queued === true
+        ? `Follow-up queued: ${action.text}`
+        : `Sent to the thread: ${action.text}`;
     case "interrupt":
       return "Interrupted the agent";
     case "respond":
@@ -512,7 +516,18 @@ export function onThreadEvent(
   const step = relayEvent(tracked.relay, event);
   let next: CallState = { ...tracked, relay: step.state };
   if (step.working !== undefined) next = { ...next, working: step.working, lastActivityAt: now };
-  if (step.speak === null) return { state: next, outputs: [] };
+  // The agent handed consequential work on: it follows this turn at the thread's own effort.
+  const follow: CallOutput[] = [];
+  if (step.follow !== undefined && isOwnSpeech(tracked, event)) {
+    const action: VoiceAction = {
+      type: "message",
+      text: `${FOLLOW_UP_PREFIX}${step.follow.task}`,
+      queued: true,
+    };
+    next = line(next, now, "call", describeAction(action));
+    follow.push({ type: "act", action, delegationId: `continue-${step.follow.messageId}` });
+  }
+  if (step.speak === null) return { state: next, outputs: follow };
   if (!isOwnSpeech(tracked, event)) {
     // Another agent or a worker: never read out over William; offered when he is free.
     return {
@@ -525,7 +540,7 @@ export function onThreadEvent(
       outputs: [],
     };
   }
-  const outputs: CallOutput[] = [];
+  const outputs: CallOutput[] = [...follow];
   next = line(
     { ...next, lastActivityAt: now, lastSpokenAt: now },
     now,
@@ -542,8 +557,12 @@ export function onThreadEvent(
         "to it to the client. An approval needs a clear yes or no.",
     });
   // Nothing is spoken over William, or into a dropped link: it waits until he can hear it.
+  // A follow-up goes to the thread at once; only what is said waits.
   if (isSpeaking(next, now) || next.dropped !== null)
-    return { state: { ...next, deferred: [...next.deferred, ...outputs] }, outputs: [] };
+    return {
+      state: { ...next, deferred: [...next.deferred, ...outputs.slice(follow.length)] },
+      outputs: follow,
+    };
   return { state: next, outputs };
 }
 

@@ -34,3 +34,29 @@ it("offers Dynamic beside the pause, on by default, and saves the switch", async
   await expect.element(dynamic).not.toBeChecked();
   await screen.unmount();
 });
+
+it("offers Fast answers next to Dynamic, off by default, and saves the switch", async () => {
+  useVoiceCallSettings.setState({ engine: "codex", dynamicTurn: true, fastAnswers: false });
+  await page.viewport(820, 700);
+  const screen = await render(
+    <div style={{ width: 760, padding: 24 }}>
+      <VoiceCallSection />
+    </div>,
+  );
+  const fast = screen.getByRole("switch", { name: "Fast answers" });
+  await expect.element(fast).not.toBeChecked();
+
+  if (import.meta.env.VITE_VOICE_CALL_SHOTS === "1")
+    for (const theme of ["light", "dark"] as const) {
+      document.documentElement.classList.toggle("dark", theme === "dark");
+      document.body.style.background = theme === "dark" ? "#0b0b0c" : "#ffffff";
+      await page.screenshot({ path: `__screenshots__/settings-fast-${theme}.png` });
+    }
+  document.documentElement.classList.remove("dark");
+  document.body.style.background = "";
+
+  await userEvent.click(fast);
+  expect(useVoiceCallSettings.getState().fastAnswers).toBe(true);
+  await expect.element(fast).toBeChecked();
+  await screen.unmount();
+});

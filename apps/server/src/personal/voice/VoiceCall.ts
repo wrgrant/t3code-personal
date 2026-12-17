@@ -26,6 +26,7 @@ import { makeVoiceBroker, VOICE_ENGINES, type VoiceBroker, type VoiceCallError }
 import { makeCodexEngine } from "./codexEngine.ts";
 import { makeGptLiveEngine, VoiceEngineError } from "./engine.ts";
 import { CodexInstallation } from "../../provider/CodexInstallation.ts";
+import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import { initialRelayState, type RelayState } from "./relay.ts";
 import { type LocalVoiceSession, makeLocalEngine } from "./localEngine.ts";
 import * as LocalSpeechSynthesis from "../../speech/LocalSpeechSynthesis.ts";
@@ -182,6 +183,7 @@ const make = Effect.gen(function* () {
 
   const http = yield* HttpClient.HttpClient;
   const codex = yield* CodexInstallation;
+  const providers = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const broker = makeVoiceBroker({
     engines: {
       codex: makeCodexEngine(
@@ -214,6 +216,16 @@ const make = Effect.gen(function* () {
           }).pipe(Effect.as(false)),
         ),
       ),
+    fastAnswers: Effect.sync(() => VoiceSettings.current().fastAnswers),
+    // Read once per call: which effort options each model offers, for its fast turns.
+    descriptors: Effect.gen(function* () {
+      if (providers._tag === "None") return () => undefined;
+      const snapshot = yield* providers.value.getProviders;
+      return (instanceId: string, model: string) =>
+        snapshot
+          .find((provider) => provider.instanceId === instanceId)
+          ?.models.find((entry) => entry.slug === model)?.capabilities?.optionDescriptors;
+    }).pipe(Effect.orElseSucceed(() => () => undefined)),
     saveRecord: (snapshot) =>
       writeFileStringAtomically({
         filePath: path.join(recordDir, `${snapshot.callId}.json`),

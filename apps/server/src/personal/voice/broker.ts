@@ -35,6 +35,7 @@ import {
   type VoiceEngineEvent,
   type VoiceEngineSession,
 } from "./engine.ts";
+import { type DescriptorLookup, endFastCall, startFastCall } from "./fastTurn.ts";
 import type { RelayState, VoiceAction } from "./relay.ts";
 
 /**
@@ -43,7 +44,8 @@ import type { RelayState, VoiceAction } from "./relay.ts";
  * performs what comes out. Every dependency is passed in, so tests drive it with a fake engine.
  */
 
-const TICK = "250 millis";
+/** How often the call checks the clock: the most a turn end or a held word waits past its time. */
+const TICK = "100 millis";
 
 /**
  * A peer call's first words wait for the client's audio link: words the Codex voice is given
@@ -121,6 +123,10 @@ export interface BrokerDeps {
   /** Sends a command to the thread; false when the thread refused it. */
   readonly dispatch: (command: VoiceDispatch) => Effect.Effect<boolean>;
   readonly saveRecord: (snapshot: CallSnapshot) => Effect.Effect<void>;
+  /** Fast answers (the shared voice setting), read at call start; omitted, off. */
+  readonly fastAnswers?: Effect.Effect<boolean>;
+  /** The models' option descriptors, for lowering a fast turn's effort; omitted, none lowered. */
+  readonly descriptors?: Effect.Effect<DescriptorLookup>;
 }
 
 type Input =
@@ -151,18 +157,31 @@ export function commandFor(
   const thread = ThreadId.make(threadId);
   switch (action.type) {
     case "message":
-      return {
-        type: "message.dispatch",
-        commandId,
-        threadId: thread,
-        messageId: MessageId.make(commandId),
-        text: action.text,
-        attachments: [],
-        deliveryIntent: "auto",
-        dispatchMode: { type: "start_immediately" },
-        createdBy: "user",
-        creationSource: "web",
-      };
+      // A follow-up the agent asked for waits for its turn to finish; William's words steer.
+      return action.queued === true
+        ? {
+            type: "message.dispatch",
+            commandId,
+            threadId: thread,
+            messageId: MessageId.make(commandId),
+            text: action.text,
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            createdBy: "agent",
+            creationSource: "mcp",
+          }
+        : {
+            type: "message.dispatch",
+            commandId,
+            threadId: thread,
+            messageId: MessageId.make(commandId),
+            text: action.text,
+            attachments: [],
+            deliveryIntent: "auto",
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          };
     case "interrupt":
       return {
         type: "run.interrupt",
@@ -185,11 +204,14 @@ export function commandFor(
   }
 }
 
-/** What the voice says once an action has gone to the thread. */
-function confirmation(action: VoiceAction): string {
+/**
+ * What the voice says once an action has gone to the thread. A fast call says nothing for a sent
+ * message: the answer itself follows in seconds, and a follow-up is the agent's own business.
+ */
+function confirmation(action: VoiceAction, fast: boolean): string {
   switch (action.type) {
     case "message":
-      return "Sent to the agent.";
+      return fast || action.queued === true ? "" : "Sent to the agent.";
     case "interrupt":
       return "Stopping the agent.";
     case "respond":
@@ -276,8 +298,10 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     // One call at a time keeps the cost and the audio obvious.
     for (const call of calls.values())
       if (call.endReason === null) return yield* Effect.fail<VoiceCallError>({ reason: "busy" });
-    const relay = yield* deps.initialRelay(threadId);
-    if (relay === null) return yield* Effect.fail<VoiceCallError>({ reason: "no-thread" });
+    const initial = yield* deps.initialRelay(threadId);
+    if (initial === null) return yield* Effect.fail<VoiceCallError>({ reason: "no-thread" });
+    const fast = deps.fastAnswers === undefined ? false : yield* deps.fastAnswers;
+    const relay: RelayState = fast ? { ...initial, fast } : initial;
     const engine = deps.engines[engineName];
     if (engine === undefined) return yield* Effect.fail<VoiceCallError>({ reason: "no-engine" });
     const apiKey = engine.needsApiKey ? yield* deps.apiKey : null;
@@ -318,6 +342,9 @@ export function makeVoiceBroker(deps: BrokerDeps) {
       sayAt: startedAt + READY_FALLBACK_MS,
     };
     calls.set(callId, call);
+    // Fast answers: William's turns on this thread run at low effort until the call ends.
+    if (fast && deps.descriptors !== undefined)
+      startFastCall(threadId, callId, yield* deps.descriptors);
 
     /** Says it now, or holds it until the client's audio link is up. */
     const say = (text: string, delegationId: string | null) => {
@@ -335,7 +362,12 @@ export function makeVoiceBroker(deps: BrokerDeps) {
       });
       for (const { text, delegationId } of held) call.session.say(text, delegationId);
     });
-    yield* Effect.logInfo("Voice call started", { callId, threadId, engine: engine.name });
+    yield* Effect.logInfo("Voice call started", {
+      callId,
+      threadId,
+      engine: engine.name,
+      fastAnswers: fast,
+    });
 
     const perform = Effect.fnUntraced(function* (output: CallOutput) {
       switch (output.type) {
@@ -370,7 +402,8 @@ export function makeVoiceBroker(deps: BrokerDeps) {
               return;
             }
           }
-          say(confirmation(action), output.delegationId);
+          const confirm = confirmation(action, call.state.relay.fast === true);
+          if (confirm !== "") say(confirm, output.delegationId);
           return;
         }
         case "hangup":
@@ -439,6 +472,7 @@ export function makeVoiceBroker(deps: BrokerDeps) {
       const feeders = yield* Effect.forkChild(Effect.all([feedThread, ticks], { concurrency: 2 }));
       yield* loop;
       yield* Fiber.interrupt(feeders);
+      endFastCall(threadId, callId);
       call.session.close();
       const ended = snapshot(call, yield* Clock.currentTimeMillis);
       yield* Effect.logInfo("Voice call ended", {

@@ -20,6 +20,10 @@ const Json = Schema.fromJsonString(Schema.Unknown);
 const decodeJson = Schema.decodeUnknownEffect(Json);
 const encodeJson = Schema.encodeEffect(Json);
 
+let latest: VoiceSettings = readVoiceSettings(undefined);
+/** The shared voice settings as last read or saved; the defaults until the routes load them. */
+export const current = (): VoiceSettings => latest;
+
 /**
  * The call's engine and pause, kept in `<stateDir>/personal/voice-settings.json` so Settings ›
  * Personal on the desktop and on the phone read and write one copy. A missing file is the defaults.
@@ -35,6 +39,7 @@ export const routes = Layer.unwrap(
       Effect.map((raw) => readVoiceSettings(raw)),
       Effect.orElseSucceed(() => readVoiceSettings(undefined)),
     );
+    latest = settings;
     const save = Effect.suspend(() => encodeJson(settings)).pipe(
       Effect.flatMap((contents) => writeFileStringAtomically({ filePath, contents })),
       Effect.provideService(FileSystem.FileSystem, fs),
@@ -65,6 +70,7 @@ export const routes = Layer.unwrap(
             ...readVoiceSettings(body.value, settings),
             updatedAt: DateTime.formatIso(yield* DateTime.now),
           };
+          latest = settings;
           yield* save;
           return HttpServerResponse.jsonUnsafe(settings);
         }),

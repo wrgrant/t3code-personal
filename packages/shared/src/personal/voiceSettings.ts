@@ -25,6 +25,12 @@ export interface VoiceSettings {
    * "I want you to") wait the whole `endOfTurnMs`. Off, every turn waits `endOfTurnMs`.
    */
   readonly dynamicTurn: boolean;
+  /**
+   * Fast answers: while a call is live, each spoken turn runs on the thread's model at low
+   * reasoning effort and speaks its answer first; consequential work follows at the thread's own
+   * effort (`apps/server/src/personal/voice/fastTurn.ts`). Opt-in, off by default.
+   */
+  readonly fastAnswers: boolean;
   /** When any changed, so a client knows the server's copy is newer than its own. */
   readonly updatedAt: string;
 }
@@ -34,6 +40,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   endOfTurnMs: DEFAULT_PAUSE_MS,
   turnCues: true,
   dynamicTurn: true,
+  fastAnswers: false,
   updatedAt: "",
 };
 
@@ -45,6 +52,7 @@ export function readVoiceSettings(raw: unknown, base: VoiceSettings = DEFAULT_VO
     endOfTurnMs: value.endOfTurnMs === undefined ? base.endOfTurnMs : clampPause(value.endOfTurnMs),
     turnCues: typeof value.turnCues === "boolean" ? value.turnCues : base.turnCues,
     dynamicTurn: typeof value.dynamicTurn === "boolean" ? value.dynamicTurn : base.dynamicTurn,
+    fastAnswers: typeof value.fastAnswers === "boolean" ? value.fastAnswers : base.fastAnswers,
     updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : base.updatedAt,
   } satisfies VoiceSettings;
 }

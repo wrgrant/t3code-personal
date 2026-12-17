@@ -21,7 +21,18 @@ import {
   PROGRESS_EVERY_MS,
 } from "./callSession.ts";
 import type { VoiceEngine, VoiceEngineEvent } from "./engine.ts";
+import { isFastCall, resetFastTurns, turnModelSelection } from "./fastTurn.ts";
 import { initialRelayState, type RelayState } from "./relay.ts";
+
+const EFFORT_DESCRIPTOR = {
+  id: "reasoningEffort",
+  label: "Reasoning",
+  type: "select" as const,
+  options: [
+    { id: "low", label: "Low" },
+    { id: "high", label: "High", isDefault: true },
+  ],
+};
 
 /** A voice engine that records what the broker tells it and lets the test speak for OpenAI. */
 function fakeEngine(finalTranscripts = false) {
@@ -70,7 +81,12 @@ const threadEvent = (type: string, payload: Record<string, unknown>, threadId = 
   ({ type, threadId, payload }) as unknown as OrchestrationV2DomainEvent;
 
 const setup = (
-  options: { relay?: RelayState | null; apiKey?: string | null; finalTranscripts?: boolean } = {},
+  options: {
+    relay?: RelayState | null;
+    apiKey?: string | null;
+    finalTranscripts?: boolean;
+    fastAnswers?: boolean;
+  } = {},
 ) =>
   Effect.gen(function* () {
     const fake = fakeEngine(options.finalTranscripts === true);
@@ -85,6 +101,8 @@ const setup = (
       threadEvents: Stream.fromQueue(events),
       dispatch: (command) => Effect.sync(() => (dispatched.push(command), true)),
       saveRecord: (snapshot) => Effect.sync(() => void records.push(snapshot)),
+      fastAnswers: Effect.succeed(options.fastAnswers === true),
+      descriptors: Effect.succeed(() => [EFFORT_DESCRIPTOR]),
     });
     // Lets the call's fiber take what was just offered.
     const settle = Effect.gen(function* () {
@@ -184,7 +202,7 @@ describe("voice call broker", () => {
       assert.deepStrictEqual(fake.said, []);
       assert.isTrue(yield* broker.ready(started.callId));
       yield* settle;
-      // Said on the first tick (every 250 ms) after the settle.
+      // Said on the first tick (every 100 ms) after the settle.
       yield* TestClock.adjust(READY_SETTLE_MS + 300);
       yield* settle;
       assert.strictEqual(fake.said.length, 2);
@@ -522,4 +540,152 @@ describe("voice call broker", () => {
       assert.isFalse(yield* broker.micActivity("no-such-call", true));
     }),
   );
+
+  describe("fast answers", () => {
+    const selection = { instanceId: "codex", model: "gpt-6.2-sol" } as never;
+
+    it.effect("runs William's turns low while the call is live, and says no handoff", () =>
+      Effect.gen(function* () {
+        resetFastTurns();
+        const { broker, fake, dispatched, speak } = yield* setup({ fastAnswers: true });
+        yield* broker.start("thread-1", "offer", "openai");
+        assert.isTrue(isFastCall("thread-1"));
+        yield* speak("Are we playing tomorrow?", "del_1", 4_000);
+        const command = dispatched[0];
+        assert.strictEqual(command?.type, "message.dispatch");
+        if (command?.type !== "message.dispatch") return;
+        // No "Sent to the agent.": the answer itself is seconds away.
+        assert.deepStrictEqual(fake.said, []);
+        assert.deepStrictEqual(
+          turnModelSelection("thread-1", command.messageId, selection).options,
+          [{ id: "reasoningEffort", value: "low" }],
+        );
+        yield* broker.hangup("live_1");
+        assert.isFalse(isFastCall("thread-1"));
+        // After the call the thread's next turn names its own effort again.
+        assert.deepStrictEqual(turnModelSelection("thread-1", "typed-message", selection).options, [
+          { id: "reasoningEffort", value: "high" },
+        ]);
+      }),
+    );
+
+    it.effect("queues the agent's follow-up at full effort and speaks only the answer", () =>
+      Effect.gen(function* () {
+        resetFastTurns();
+        const { broker, fake, events, dispatched, speak, settle } = yield* setup({
+          fastAnswers: true,
+        });
+        yield* broker.start("thread-1", "offer", "openai");
+        yield* speak("Send Coach Mike a note that we're in.", "del_1", 4_000);
+        yield* Queue.offer(
+          events,
+          threadEvent("run.updated", {
+            id: "run-1",
+            status: "running",
+            userMessageId: "personal-voice:live_1:del_1",
+          }),
+        );
+        yield* Queue.offer(
+          events,
+          threadEvent("message.updated", {
+            id: "m1",
+            runId: "run-1",
+            role: "assistant",
+            text: "I'll send Coach Mike that note.",
+            streaming: false,
+          }),
+        );
+        // Codex repeats its commitment above the follow-up: said once.
+        yield* Queue.offer(
+          events,
+          threadEvent("message.updated", {
+            id: "m1b",
+            runId: "run-1",
+            role: "assistant",
+            text: "I'll send Coach Mike that note.\n[[continue: Email Coach Mike that William's family is in for tomorrow's game.]]",
+            streaming: false,
+          }),
+        );
+        yield* settle;
+        assert.deepStrictEqual(
+          fake.said.map((line) => line.text),
+          ["I'll send Coach Mike that note."],
+        );
+        const follow = dispatched.at(-1);
+        assert.strictEqual(follow?.type, "message.dispatch");
+        if (follow?.type !== "message.dispatch") return;
+        assert.strictEqual(follow.commandId, "personal-voice:live_1:continue-m1b");
+        assert.deepStrictEqual(follow.dispatchMode, { type: "queue_after_active" });
+        assert.strictEqual(follow.createdBy, "agent");
+        assert.match(follow.text, /Email Coach Mike/);
+        // The follow-up runs at the thread's own effort, never low.
+        assert.isUndefined(turnModelSelection("thread-1", follow.messageId, selection).options);
+        // Its outcome is William's: read out when it's ready, chatter dropped.
+        yield* Queue.offer(
+          events,
+          threadEvent("run.updated", {
+            id: "run-2",
+            status: "running",
+            userMessageId: follow.messageId,
+          }),
+        );
+        yield* Queue.offer(
+          events,
+          threadEvent("message.updated", {
+            id: "m2",
+            runId: "run-2",
+            role: "assistant",
+            text: "I handed this to the mail worker. Coach Mike has the note. Elios · Area owner.",
+            streaming: false,
+          }),
+        );
+        yield* settle;
+        assert.strictEqual(fake.said.at(-1)?.text, "Coach Mike has the note.");
+        // A replayed message never queues it twice.
+        yield* Queue.offer(
+          events,
+          threadEvent("message.updated", {
+            id: "m1b",
+            runId: "run-1",
+            role: "assistant",
+            text: "[[continue: again]]",
+            streaming: false,
+          }),
+        );
+        yield* settle;
+        assert.strictEqual(
+          dispatched.filter((command) => command.commandId.includes("continue-")).length,
+          1,
+        );
+        yield* broker.hangup("live_1");
+      }),
+    );
+
+    it.effect("off, the call is as before", () =>
+      Effect.gen(function* () {
+        resetFastTurns();
+        const { broker, fake, events, dispatched, speak, settle } = yield* setup();
+        yield* broker.start("thread-1", "offer", "openai");
+        assert.isFalse(isFastCall("thread-1"));
+        yield* speak("Run the tests.", "del_1", 4_000);
+        assert.strictEqual(fake.said.at(-1)?.text, "Sent to the agent.");
+        const command = dispatched[0];
+        if (command?.type !== "message.dispatch") return assert.fail("no message");
+        assert.isUndefined(turnModelSelection("thread-1", command.messageId, selection).options);
+        yield* Queue.offer(
+          events,
+          threadEvent("message.updated", {
+            id: "m1",
+            runId: null,
+            role: "assistant",
+            text: "Done. [[continue: x]]",
+            streaming: false,
+          }),
+        );
+        yield* settle;
+        assert.strictEqual(dispatched.length, 1);
+        yield* broker.hangup("live_1");
+      }),
+    );
+  });
 });

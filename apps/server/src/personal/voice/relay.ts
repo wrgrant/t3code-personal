@@ -44,6 +44,13 @@ export interface RelayState {
   readonly spokenMessageIds: ReadonlySet<string>;
   /** Requests already answered; their items keep updating afterwards and aren't asked again. */
   readonly settledRequestIds: ReadonlySet<string>;
+  /**
+   * Fast answers (`fastTurn.ts`): replies drop handoff, tool and model chatter, `[[quiet]]` says
+   * nothing, and a `[[continue: …]]` task becomes a follow-up turn at the thread's own effort.
+   */
+  readonly fast?: boolean;
+  /** The last reply said, so one repeated in the agent's next message isn't said twice. */
+  readonly lastSpoken?: string;
 }
 
 export const initialRelayState: RelayState = {
@@ -59,6 +66,8 @@ export interface RelayStep {
   readonly speak: string | null;
   /** Set when the event changes whether the agent is working. */
   readonly working?: boolean;
+  /** A follow-up the agent asked for with `[[continue: …]]`, and the message that asked. */
+  readonly follow?: { readonly task: string; readonly messageId: string };
 }
 
 /** Run statuses that mean the run is still going (queued or working). */
@@ -74,6 +83,38 @@ export function spokenSummary(markdown: string, limit = MAX_SPOKEN_CHARS): strin
     .trim();
   if (prose.length <= limit) return prose;
   return splitReadAloudSpans(prose, limit)[0]?.text ?? prose.slice(0, limit);
+}
+
+/** `[[continue: the task]]`: the agent hands consequential work to a full-effort follow-up. */
+const CONTINUE_MARK = /\[\[\s*continue\s*:\s*([\s\S]*?)\]\]/gi;
+/** `[[quiet]]`: the agent's quiet work after its answer left nothing new to say. */
+const QUIET_MARK = /\[\[\s*quiet\s*\]\]/gi;
+/**
+ * A sentence that narrates the machinery rather than answering: handoffs, delegation, workers,
+ * tools, effort, another agent or thread, a model named as the means, an agent's signature
+ * ("Elios · Area owner"), or a note to itself ("Need to read the file first."). The voice brief
+ * asks for none; this catches what slips through.
+ */
+const CHATTER =
+  /\b(?:hand(?:ed|ing|s)?\s+(?:\S+\s+){0,4}?off|handoff|delegat\w*|sub-?agents?|workers?|tool[- ]?calls?|MCP|reasoning effort|(?:low|full|normal|high) effort|(?:area|standing) owner|another (?:agent|thread)|(?:using|via|with|on|asked|switch(?:ing|ed)? to)\s+(?:GPT|Claude|Codex|Opus|Sonnet|Haiku|Gemini|Grok|Sol)\b)|\s·\s|^(?:I\s+)?(?:need to|have to)\s+(?:read|check|open|search|look (?:at|through))\s+(?:the|that|this)\s+(?:file|files|list|notes?)\b/i;
+
+/**
+ * What a reply sounds like on the call. On a fast call the markers come out (a continue task is
+ * returned to send), and chatter sentences are dropped; elsewhere it's `spokenSummary` as before.
+ */
+export function voiceSpeech(
+  markdown: string,
+  fast: boolean,
+): { readonly speak: string; readonly tasks: ReadonlyArray<string> } {
+  if (!fast) return { speak: spokenSummary(markdown), tasks: [] };
+  const tasks = [...markdown.matchAll(CONTINUE_MARK)]
+    .map((match) => (match[1] ?? "").replace(/\s+/g, " ").trim())
+    .filter((task) => task !== "");
+  const unmarked = markdown.replace(CONTINUE_MARK, " ").replace(QUIET_MARK, " ");
+  const sentences = spokenSummary(unmarked, Number.MAX_SAFE_INTEGER)
+    .split(/(?<=[.!?])\s+/)
+    .filter((sentence) => sentence.trim() !== "" && !CHATTER.test(sentence));
+  return { speak: spokenSummary(sentences.join(" ")), tasks };
 }
 
 function describeQuestion(question: OrchestrationV2UserInputQuestion): string {
@@ -102,12 +143,19 @@ export function relayEvent(state: RelayState, event: OrchestrationV2DomainEvent)
       const message = event.payload;
       if (message.role !== "assistant" || message.streaming) return { state, speak: null };
       if (state.spokenMessageIds.has(message.id)) return { state, speak: null };
-      const speak = spokenSummary(message.text);
-      if (speak === "") return { state, speak: null };
-      return {
-        state: { ...state, spokenMessageIds: new Set([...state.spokenMessageIds, message.id]) },
-        speak,
+      const { speak, tasks } = voiceSpeech(message.text, state.fast === true);
+      const spoken = {
+        ...state,
+        spokenMessageIds: new Set([...state.spokenMessageIds, message.id]),
+        ...(speak === "" ? {} : { lastSpoken: speak }),
       };
+      const task = tasks.join(" Then: ");
+      const follow = task === "" ? {} : { follow: { task, messageId: message.id } };
+      // A fast agent often repeats its one-line commitment above the follow-up it asks for.
+      const repeated = state.fast === true && speak === state.lastSpoken;
+      if (speak === "" || repeated)
+        return { state: task === "" && !repeated ? state : spoken, speak: null, ...follow };
+      return { state: spoken, speak, ...follow };
     }
     case "turn-item.updated": {
       const item = event.payload;
@@ -161,7 +209,12 @@ export function relayEvent(state: RelayState, event: OrchestrationV2DomainEvent)
 
 /** What a spoken request does to the thread. */
 export type VoiceAction =
-  | { readonly type: "message"; readonly text: string }
+  | {
+      readonly type: "message";
+      readonly text: string;
+      /** A follow-up the agent asked for: it waits for the running turn instead of steering it. */
+      readonly queued?: boolean;
+    }
   | { readonly type: "interrupt"; readonly runId: string }
   | {
       readonly type: "respond";

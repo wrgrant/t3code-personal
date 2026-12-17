@@ -22,6 +22,7 @@ import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { requestEnvironmentRoute } from "../environmentRoute";
 import {
   setVoiceCallDynamicTurn,
+  setVoiceCallFastAnswers,
   setVoiceCallEngine,
   setVoiceCallPause,
   useVoiceCall,
@@ -70,6 +71,7 @@ function VoiceCallSection() {
   const engine = useVoiceCall((state) => state.engine);
   const pauseMs = useVoiceCall((state) => state.pauseMs);
   const dynamicTurn = useVoiceCall((state) => state.dynamicTurn);
+  const fastAnswers = useVoiceCall((state) => state.fastAnswers);
   const shared = useVoiceSettingsShared();
   const labels: Record<VoiceCallEngine, string> = {
     codex: gt`Codex subscription`,
@@ -128,6 +130,16 @@ function VoiceCallSection() {
           label={gt`Dynamic`}
           value={dynamicTurn}
           onValueChange={setVoiceCallDynamicTurn}
+        />
+      </SettingsSection>
+      <SettingsSection
+        title={gt`Fast answers`}
+        footer={gt`On a call, your turns run at low reasoning effort and the answer comes first. Bigger work carries on at the thread's usual effort and is read out when ready. Applies from your next call.`}
+      >
+        <SettingsSwitchRow
+          label={gt`Fast answers`}
+          value={fastAnswers}
+          onValueChange={setVoiceCallFastAnswers}
         />
       </SettingsSection>
     </>

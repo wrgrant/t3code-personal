@@ -231,9 +231,9 @@
       "why": "Runtime requests, queued runs and their commit under the thread lock belong to the orchestrator and have no seam, so one-line hooks plan the fork's extension.dispatch command, refuse a late answer to a withdrawn decision card with its reason before upstream's not-pending check, shape a decision answer, revalidate a queued work-item wake, allow those commands to commit no events, and keep work-item cards open when the thread is settled; the logic is in personal/workItems/orchestratorHooks.ts. A delegated_task.request that names another project builds its child thread in that project's root, never the parent's checkout (4 lines where the child is built)."
     },
     "apps/server/src/orchestration-v2/ProviderTurnStartService.ts": {
-      "lines": 14,
-      "feature": ["workItems", "memoryRecall"],
-      "why": "The provider turn's text is built only here, so the fork's turn context (first-message recall, then the state-of-play block) and the decision preface (derived from the answer's message id) wrap it with one call each; the call passes the message so recall knows the user's own words and its id."
+      "lines": 16,
+      "feature": ["workItems", "memoryRecall", "voiceCall"],
+      "why": "The provider turn's text and model selection are built only here, so the fork's turn context (first-message recall, the state-of-play block, a fast voice call's brief) and the decision preface wrap the text with one call each, and one call picks a fast voice turn's effort without changing the thread's saved selection."
     },
     "apps/server/src/orchestration-v2/ThreadManagementService.ts": {
       "lines": 4,

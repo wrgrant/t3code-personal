@@ -13,6 +13,7 @@ import { Switch } from "~/components/ui/switch";
 import {
   DEFAULT_DYNAMIC_TURN,
   DEFAULT_END_OF_TURN_MS,
+  DEFAULT_FAST_ANSWERS,
   DEFAULT_TURN_CUES,
   END_OF_TURN_CHOICES_MS,
   type VoiceCallEngine,
@@ -31,6 +32,9 @@ export function VoiceCallSection() {
   const turnCues = useVoiceCallSettings((settings) => settings.turnCues ?? DEFAULT_TURN_CUES);
   const dynamicTurn = useVoiceCallSettings(
     (settings) => settings.dynamicTurn ?? DEFAULT_DYNAMIC_TURN,
+  );
+  const fastAnswers = useVoiceCallSettings(
+    (settings) => settings.fastAnswers ?? DEFAULT_FAST_ANSWERS,
   );
   const labels: Record<VoiceCallEngine, string> = {
     codex: gt`Codex subscription`,
@@ -102,6 +106,18 @@ export function VoiceCallSection() {
             checked={dynamicTurn}
             aria-label={gt`Dynamic`}
             onCheckedChange={(enabled) => useVoiceCallSettings.setState({ dynamicTurn: enabled })}
+          />
+        }
+      />
+      <SettingsRow
+        id="personal-voice-call-fast-answers"
+        title={gt`Fast answers`}
+        description={gt`On a call, your turns run on the thread's model at low reasoning effort and the answer is spoken first. Bigger work (changes, messages to people, deeper research) carries on at the thread's usual effort with the usual approvals, and its outcome is read out when ready. Typed messages are unchanged. Applies from your next call. Shared with the phone.`}
+        control={
+          <Switch
+            checked={fastAnswers}
+            aria-label={gt`Fast answers`}
+            onCheckedChange={(enabled) => useVoiceCallSettings.setState({ fastAnswers: enabled })}
           />
         }
       />

@@ -39,7 +39,7 @@ const acts = (outputs: ReadonlyArray<CallOutput>) =>
     output.type === "act" && output.action.type === "message" ? [output.action.text] : [],
   );
 
-/** Ticks every 250 ms like the broker, collecting the messages sent. */
+/** Ticks every 250 ms (coarser than the broker's 100 ms), collecting the messages sent. */
 function run(state: CallState, from: number, to: number) {
   const sent: Array<{ at: number; text: string }> = [];
   for (let now = from; now <= to; now += 250) {

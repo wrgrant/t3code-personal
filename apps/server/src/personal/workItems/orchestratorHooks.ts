@@ -44,6 +44,7 @@ import { attachmentFallback } from "./cardAttachments.ts";
 import * as Rules from "./rules.ts";
 import * as WorkItems from "./WorkItems.ts";
 import * as MemoryRecall from "../memoryRecall/MemoryRecall.ts";
+import * as FastTurn from "../voice/fastTurn.ts";
 import { WITHDRAWN_STATES } from "./WorkItemStore.ts";
 
 export { decisionAnswerText, isDecisionRequestId, isWakeMessageId } from "./schemas.ts";
@@ -55,7 +56,8 @@ export const withDecisionAnswerText = <M extends { readonly id: string; readonly
 
 /**
  * Everything the fork adds after the user's words in a turn's text, for every provider: a
- * thread's first message gets its memory recall, then every turn its state-of-play block.
+ * thread's first message gets its memory recall, then every turn its state-of-play block, and a
+ * turn spoken on a fast voice call its voice brief.
  */
 export const withTurnContext = (
   threadId: string,
@@ -65,7 +67,17 @@ export const withTurnContext = (
 ) =>
   MemoryRecall.withRecall(threadId, skip, message, text).pipe(
     Effect.flatMap((recalled) => WorkItems.withTurnContext(threadId, skip, recalled, message?.id)),
+    Effect.map((withContext) => {
+      const brief = skip ? undefined : FastTurn.voiceBrief(threadId, message?.id);
+      return brief === undefined ? withContext : `${withContext}\n\n${brief}`;
+    }),
   );
+
+/**
+ * The model selection a provider turn starts with: a turn spoken on a fast voice call runs at low
+ * effort, and the thread's next turn restores its own explicitly. Anything else passes through.
+ */
+export const turnSelection = FastTurn.turnModelSelection;
 
 type ExtensionDispatch = Extract<
   OrchestrationV2ServerCommand,

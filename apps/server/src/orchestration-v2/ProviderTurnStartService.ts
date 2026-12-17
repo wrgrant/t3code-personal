@@ -3431,7 +3431,7 @@ export const layer: Layer.Layer<
             ? {}
             : { senderThreadId: message.senderThreadId }),
         },
-        modelSelection: run.modelSelection,
+        modelSelection: WorkItems.turnSelection(threadId, message.id, run.modelSelection),
         runtimePolicy: resolvedRuntimePolicy,
       });
     });

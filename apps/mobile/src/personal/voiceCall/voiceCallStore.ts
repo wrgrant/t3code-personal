@@ -39,13 +39,18 @@ export type PhoneCallState = VoiceCallState<ScopedThreadRef> & {
   readonly pauseMs: number;
   /** Finished sentences go sooner than the pause, which stays the ceiling (the shared setting). */
   readonly dynamicTurn: boolean;
+  /** Spoken turns run at low effort and answer first (the shared setting); off by default. */
+  readonly fastAnswers: boolean;
 };
 
 const ENGINE_KEY = "t3personal.voiceCallEngine";
 const DYNAMIC_TURN_KEY = "t3personal.voiceCallDynamicTurn";
+const FAST_ANSWERS_KEY = "t3personal.voiceCallFastAnswers";
 
 /** Saved on the phone too, so a server without the shared settings keeps the choice; on by default. */
 const savedDynamicTurn = () => Settings.get(DYNAMIC_TURN_KEY) !== false;
+/** Opt-in: off until turned on here or on the desktop. */
+const savedFastAnswers = () => Settings.get(FAST_ANSWERS_KEY) === true;
 
 function savedEngine(): VoiceCallEngine {
   const saved: unknown = Settings.get(ENGINE_KEY);
@@ -72,6 +77,7 @@ let state: PhoneCallState = {
   engine: savedEngine(),
   pauseMs: pauseSetting.read(),
   dynamicTurn: savedDynamicTurn(),
+  fastAnswers: savedFastAnswers(),
 };
 const listeners = new Set<() => void>();
 
@@ -113,6 +119,17 @@ export function setVoiceCallDynamicTurn(enabled: boolean) {
   pushVoiceSettings();
 }
 
+/** Turns fast answers on or off; the server applies it from the next call. */
+export function setVoiceCallFastAnswers(enabled: boolean) {
+  saveFastAnswers(enabled);
+  pushVoiceSettings();
+}
+
+function saveFastAnswers(enabled: boolean) {
+  Settings.set({ [FAST_ANSWERS_KEY]: enabled });
+  store.setState({ fastAnswers: enabled } as Partial<PhoneCallState>);
+}
+
 function saveDynamicTurn(enabled: boolean) {
   Settings.set({ [DYNAMIC_TURN_KEY]: enabled });
   store.setState({ dynamicTurn: enabled } as Partial<PhoneCallState>);
@@ -128,11 +145,12 @@ function saveEngine(engine: VoiceCallEngine) {
   store.setState({ engine } as Partial<PhoneCallState>);
 }
 
-/** The engine, pause and dynamic switch, as the shared voice settings carry them. */
+/** The engine, pause, dynamic and fast switches, as the shared voice settings carry them. */
 export const voiceSettingsNow = () => ({
   engine: state.engine,
   endOfTurnMs: state.pauseMs,
   dynamicTurn: state.dynamicTurn,
+  fastAnswers: state.fastAnswers,
 });
 
 /**
@@ -147,10 +165,13 @@ export function applyVoiceSettings(settings: {
   readonly endOfTurnMs: number;
   readonly turnCues?: boolean;
   readonly dynamicTurn?: boolean;
+  readonly fastAnswers?: boolean;
 }) {
   if (settings.turnCues !== undefined) turnCues = settings.turnCues;
   if (settings.dynamicTurn !== undefined && settings.dynamicTurn !== state.dynamicTurn)
     saveDynamicTurn(settings.dynamicTurn);
+  if (settings.fastAnswers !== undefined && settings.fastAnswers !== state.fastAnswers)
+    saveFastAnswers(settings.fastAnswers);
   if (settings.engine !== state.engine) saveEngine(settings.engine);
   if (settings.endOfTurnMs !== state.pauseMs) pauseSetting.set(settings.endOfTurnMs);
 }
