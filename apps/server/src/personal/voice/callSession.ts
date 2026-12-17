@@ -78,11 +78,34 @@ export interface TranscriptLine {
 
 export type CallOutput =
   | { readonly type: "act"; readonly action: VoiceAction; readonly delegationId: string }
-  | { readonly type: "say"; readonly text: string; readonly delegationId: string | null }
+  | {
+      readonly type: "say";
+      readonly text: string;
+      readonly delegationId: string | null;
+      readonly exact?: boolean;
+    }
   | { readonly type: "instruct"; readonly text: string }
   | { readonly type: "hangup"; readonly reason: "idle" | "max-duration" | "engine-closed" }
   /** The voice connection closed under the call; the call waits for a reconnect or a switch. */
   | { readonly type: "dropped"; readonly reason: string };
+
+/** One thread transition during a live call, recorded in chronological order. */
+export interface ThreadSwitch {
+  readonly fromThreadId: string;
+  readonly fromTitle: string;
+  readonly toThreadId: string;
+  readonly toTitle: string;
+  readonly at: number;
+  readonly by: "sidebar" | "tool";
+}
+
+/** A previously active thread in this call, kept alive so in-flight replies are never lost. */
+export interface BackgroundThread {
+  readonly threadId: string;
+  readonly title: string;
+  readonly relay: RelayState;
+  readonly ownRunIds: ReadonlySet<string>;
+}
 
 interface Fragment {
   readonly text: string;
@@ -155,6 +178,10 @@ export interface CallState {
   readonly maxCallMs: number | null;
   readonly idleWarnedAt: number | null;
   readonly maxWarned: boolean;
+  /** Thread switch history for this call ("back" returns to the last entry's `fromThreadId`). */
+  readonly switches: ReadonlyArray<ThreadSwitch>;
+  /** Threads visited earlier in this call, watched for late replies and requests. */
+  readonly backgroundThreads: ReadonlyMap<string, BackgroundThread>;
 }
 
 export interface CallOptions {
@@ -192,6 +219,8 @@ export function initialCallState(
     offered: false,
     idleWarnedAt: null,
     maxWarned: false,
+    switches: [],
+    backgroundThreads: new Map(),
     finalTranscripts,
     unsent: "",
     lastHeardAt: now,
@@ -796,4 +825,165 @@ export function onLabelTurns(state: CallState, on: boolean, now: number): CallSt
 export function onEndTurnTap(state: CallState, now: number): CallStep {
   if (state.ended) return { state, outputs: [] };
   return onTick({ ...state, endTurnAt: now, lastActivityAt: now }, now);
+}
+
+export interface ThreadSwitchInput {
+  readonly fromThreadId: string;
+  readonly fromTitle: string;
+  readonly toThreadId: string;
+  readonly toTitle: string;
+  readonly toRelay: RelayState;
+  readonly by: "sidebar" | "tool";
+}
+
+/**
+ * Moves the live call's target thread without disconnecting the voice session. Saves the old
+ * thread's relay state into `backgroundThreads` so replies still in flight are summarized and
+ * queued rather than lost, restores prior state if switching back, instructs the realtime voice
+ * model, and speaks a short verbatim confirmation cue.
+ */
+export function onThreadSwitch(state: CallState, input: ThreadSwitchInput, now: number): CallStep {
+  if (state.ended || input.fromThreadId === input.toThreadId) return { state, outputs: [] };
+  const backgroundThreads = new Map(state.backgroundThreads);
+  backgroundThreads.set(input.fromThreadId, {
+    threadId: input.fromThreadId,
+    title: input.fromTitle,
+    relay: state.relay,
+    ownRunIds: state.ownRunIds,
+  });
+
+  const previousTarget = backgroundThreads.get(input.toThreadId);
+  backgroundThreads.delete(input.toThreadId);
+
+  const mergedRelay: RelayState =
+    previousTarget === undefined
+      ? {
+          ...input.toRelay,
+          ...(state.relay.fast === undefined ? {} : { fast: state.relay.fast }),
+        }
+      : {
+          ...input.toRelay,
+          spokenMessageIds: previousTarget.relay.spokenMessageIds,
+          settledRequestIds: previousTarget.relay.settledRequestIds,
+          ...(previousTarget.relay.lastSpoken === undefined
+            ? {}
+            : { lastSpoken: previousTarget.relay.lastSpoken }),
+          ...(state.relay.fast === undefined ? {} : { fast: state.relay.fast }),
+        };
+
+  const entry: ThreadSwitch = {
+    fromThreadId: input.fromThreadId,
+    fromTitle: input.fromTitle,
+    toThreadId: input.toThreadId,
+    toTitle: input.toTitle,
+    at: now,
+    by: input.by,
+  };
+
+  let next: CallState = {
+    ...state,
+    relay: mergedRelay,
+    working: mergedRelay.activeRunId !== null,
+    ownRunIds: previousTarget?.ownRunIds ?? new Set(),
+    liveOwnRunIds: new Set(),
+    exchange: null,
+    offered: false,
+    switches: [...state.switches, entry],
+    backgroundThreads,
+    lastActivityAt: now,
+    lastSpokenAt: now,
+  };
+  next = line(next, now, "call", `Switched to ${input.toTitle} (from ${input.fromTitle})`);
+
+  const outputs: CallOutput[] = [
+    {
+      type: "instruct",
+      text: `The user switched the call to "${input.toTitle}". Acknowledge briefly; requests now go to "${input.toTitle}".`,
+    },
+    {
+      type: "say",
+      text: `Now in ${input.toTitle}.`,
+      delegationId: null,
+      exact: true,
+    },
+  ];
+  if (mergedRelay.pending?.kind === "approval") {
+    outputs.push({
+      type: "say",
+      text: `The agent needs approval: ${mergedRelay.pending.prompt}. Approve or deny?`,
+      delegationId: null,
+    });
+  } else if (mergedRelay.pending?.kind === "question") {
+    outputs.push({
+      type: "say",
+      text: `The agent asks: ${mergedRelay.pending.question.question}`,
+      delegationId: null,
+    });
+  }
+  return { state: next, outputs };
+}
+
+/**
+ * Folds an event from a previously visited thread in this call. Completed replies, failures, and
+ * blocking requests are summarized with the thread's name and queued into `held` so they are never
+ * lost and never talk over the new thread.
+ */
+export function onBackgroundThreadEvent(
+  state: CallState,
+  event: OrchestrationV2DomainEvent,
+  now: number,
+): CallStep {
+  if (state.ended) return { state, outputs: [] };
+  const bg = state.backgroundThreads.get(event.threadId);
+  if (bg === undefined) return { state, outputs: [] };
+
+  let ownRunIds = bg.ownRunIds;
+  if (event.type === "run.created" || event.type === "run.updated") {
+    const run = event.payload;
+    const userMessageId = (run as { readonly userMessageId?: string }).userMessageId ?? "";
+    if (ownRunIds.has(run.id) || userMessageId.startsWith(VOICE_COMMAND_PREFIX)) {
+      ownRunIds = withRun(ownRunIds, run.id);
+    }
+  }
+
+  // Ignore streaming partials from background threads; wait for the finished reply.
+  if (event.type === "message.updated" && event.payload.streaming) {
+    if (ownRunIds === bg.ownRunIds) return { state, outputs: [] };
+    const backgroundThreads = new Map(state.backgroundThreads);
+    backgroundThreads.set(event.threadId, { ...bg, ownRunIds });
+    return { state: { ...state, backgroundThreads }, outputs: [] };
+  }
+
+  const step = relayEvent(bg.relay, event);
+  const backgroundThreads = new Map(state.backgroundThreads);
+  backgroundThreads.set(event.threadId, { ...bg, relay: step.state, ownRunIds });
+
+  if (step.speak === null) return { state: { ...state, backgroundThreads }, outputs: [] };
+
+  const isOwn =
+    event.type === "message.updated"
+      ? event.payload.runId !== null && ownRunIds.has(event.payload.runId)
+      : event.type === "run.updated" || event.type === "run.created"
+        ? ownRunIds.has(event.payload.id)
+        : true;
+  if (!isOwn) return { state: { ...state, backgroundThreads }, outputs: [] };
+
+  const summary =
+    event.type === "message.updated"
+      ? `${bg.title} finished: ${step.speak}`
+      : `${bg.title}: ${step.speak}`;
+
+  const next = line(
+    {
+      ...state,
+      backgroundThreads,
+      held: [...state.held, summary],
+      offered: false,
+      lastActivityAt: now,
+    },
+    now,
+    "call",
+    `Held (${bg.title}): ${summary}`,
+  );
+  return { state: next, outputs: [] };
 }

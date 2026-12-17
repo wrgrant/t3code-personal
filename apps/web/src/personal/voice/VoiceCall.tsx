@@ -1,5 +1,5 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useParams, useRouter } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import {
   ArrowLeftIcon,
@@ -8,12 +8,13 @@ import {
   MicOffIcon,
   PhoneIcon,
   PhoneOffIcon,
+  PinIcon,
   RefreshCwIcon,
   Settings2Icon,
   TriangleAlertIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 
 import {
@@ -36,8 +37,11 @@ import {
   hangUp,
   reconnect,
   refreshCall,
+  setFollowLocked,
   setLabelTurns,
   startCall,
+  subscribeThreadSwitch,
+  switchThread,
   toggleMute,
   useVoiceCallStore,
   type VoiceCallState,
@@ -160,6 +164,8 @@ type PopoverSide = "top" | "bottom";
 export interface CallBarBackTo {
   readonly title: string;
   readonly open: () => void;
+  /** Moves the live call to the thread currently on screen. */
+  readonly moveHere?: () => void;
 }
 
 /**
@@ -317,15 +323,26 @@ export function CallBar({
           <div className="flex flex-col gap-3">
             <CallTranscript state={state} />
             {state.phase === "live" ? (
-              <label className="flex items-center justify-between gap-3 border-t pt-2 text-sm">
-                <span>{gt`Label my turns`}</span>
-                <Switch
-                  size="sm"
-                  checked={state.labelTurns}
-                  onCheckedChange={(on) => void setLabelTurns(on)}
-                  data-voice-call-label-turns
-                />
-              </label>
+              <>
+                <label className="flex items-center justify-between gap-3 border-t pt-2 text-sm">
+                  <span>{gt`Keep call here`}</span>
+                  <Switch
+                    size="sm"
+                    checked={state.followLocked}
+                    onCheckedChange={(locked) => setFollowLocked(locked)}
+                    data-voice-call-follow-lock
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-3 border-t pt-2 text-sm">
+                  <span>{gt`Label my turns`}</span>
+                  <Switch
+                    size="sm"
+                    checked={state.labelTurns}
+                    onCheckedChange={(on) => void setLabelTurns(on)}
+                    data-voice-call-label-turns
+                  />
+                </label>
+              </>
             ) : null}
           </div>
         </PopoverPopup>
@@ -333,6 +350,17 @@ export function CallBar({
       <span role="status" className="sr-only">
         {label(status)}
       </span>
+      {state.phase === "live" && state.followLocked ? (
+        <ComposerControl
+          size={size}
+          aria-label={gt`Call pinned to this thread. Click to let it follow you`}
+          title={gt`Pinned to this thread. Click to follow`}
+          onClick={() => setFollowLocked(false)}
+          data-voice-call-pinned
+        >
+          <ComposerControlIcon icon={PinIcon} size={size} />
+        </ComposerControl>
+      ) : null}
       {backTo === undefined ? (
         <span
           className="min-w-[5ch] px-1 text-center text-muted-foreground text-sm tabular-nums"
@@ -342,22 +370,39 @@ export function CallBar({
           {formatCallTime(elapsed)}
         </span>
       ) : (
-        <ComposerControl
-          size={size}
-          className="min-w-0"
-          aria-label={gt`Back to the call in ${backTo.title}`}
-          title={gt`Back to the call`}
-          onClick={backTo.open}
-          data-voice-call-back
-        >
-          <ComposerControlIcon icon={ArrowLeftIcon} size={size} />
-          <span data-composer-control-label className="max-w-48 truncate">
-            {backTo.title}
-          </span>
-          <span className="min-w-[6ch] text-start text-muted-foreground tabular-nums" role="timer">
-            · {formatCallTime(elapsed)}
-          </span>
-        </ComposerControl>
+        <>
+          <ComposerControl
+            size={size}
+            className="min-w-0"
+            aria-label={gt`Back to the call in ${backTo.title}`}
+            title={gt`Back to the call`}
+            onClick={backTo.open}
+            data-voice-call-back
+          >
+            <ComposerControlIcon icon={ArrowLeftIcon} size={size} />
+            <span data-composer-control-label className="max-w-48 truncate">
+              {backTo.title}
+            </span>
+            <span
+              className="min-w-[6ch] text-start text-muted-foreground tabular-nums"
+              role="timer"
+            >
+              · {formatCallTime(elapsed)}
+            </span>
+          </ComposerControl>
+          {backTo.moveHere !== undefined ? (
+            <ComposerControl
+              size={size}
+              className="shrink-0"
+              aria-label={gt`Move call here`}
+              title={gt`Move call to this thread`}
+              onClick={backTo.moveHere}
+              data-voice-call-move-here
+            >
+              <span data-composer-control-label>{gt`Move here`}</span>
+            </ComposerControl>
+          ) : null}
+        </>
       )}
       {state.phase === "live" && state.voiceProblem !== null ? (
         <VoiceProblem key={state.voiceProblem} message={state.voiceProblem} side={side} />
@@ -501,13 +546,19 @@ export function VoiceCallPill(props: { threadRef: ScopedThreadRef | null }) {
     return () => useCallPills.setState((state) => ({ count: state.count - 1 }));
   }, [shown]);
   if (!shown) return null;
-  const backTo = {
+  const viewedThread = props.threadRef;
+  const canMoveHere =
+    phase === "live" &&
+    viewedThread !== null &&
+    viewedThread.environmentId === callThread.environmentId;
+  const backTo: CallBarBackTo = {
     title: callTitle,
     open: () =>
       void navigate({
         to: "/$environmentId/$threadId",
         params: { environmentId: callThread.environmentId, threadId: callThread.threadId },
       }),
+    ...(canMoveHere ? { moveHere: () => void switchThread(viewedThread) } : {}),
   };
   return (
     <div className="flex shrink-0 justify-center px-3 pt-2 pb-1" data-voice-call-pill>
@@ -538,11 +589,56 @@ function useEndTurnKey(active: boolean) {
   }, [active]);
 }
 
+/** Follows sidebar thread navigation and agent-initiated thread switches when inside a router. */
+function VoiceCallRouteFollow() {
+  const navigate = useNavigate();
+  const params = useParams({ strict: false }) as { environmentId?: string; threadId?: string };
+  const phase = useVoiceCallStore((state) => state.phase);
+  const followLocked = useVoiceCallStore((state) => state.followLocked);
+  const lastRouteThreadRef = useRef<string | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses the UI when an agent tool moves the live call on the server
+  useEffect(() => {
+    return subscribeThreadSwitch((nextRef) => {
+      lastRouteThreadRef.current = `${nextRef.environmentId}:${nextRef.threadId}`;
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: nextRef.environmentId, threadId: nextRef.threadId },
+      });
+    });
+  }, [navigate]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows sidebar thread navigation while a call is live and unlocked
+  useEffect(() => {
+    const routeKey =
+      params.environmentId !== undefined && params.threadId !== undefined
+        ? `${params.environmentId}:${params.threadId}`
+        : null;
+    if (phase !== "live") {
+      lastRouteThreadRef.current = routeKey;
+      return;
+    }
+    if (routeKey === null || routeKey === lastRouteThreadRef.current) return;
+    lastRouteThreadRef.current = routeKey;
+    if (followLocked) return;
+    const active = useVoiceCallStore.getState().threadRef;
+    if (active === null || active.environmentId !== params.environmentId) return;
+    if (active.threadId === params.threadId) return;
+    void switchThread({
+      environmentId: params.environmentId as ScopedThreadRef["environmentId"],
+      threadId: params.threadId as ScopedThreadRef["threadId"],
+    });
+  }, [phase, followLocked, params.environmentId, params.threadId]);
+
+  return null;
+}
+
 /**
  * Mounted once in `PersonalHost`: keeps a live call's state current from the server, clears an
  * ended call's bar, and floats the call bar on a page with no chat (Settings), where no pill is.
  */
 export function VoiceCallHost() {
+  const router = useRouter({ warn: false });
   const phase = useVoiceCallStore((state) => state.phase);
   // A failure or a cut-off stays until dismissed, so it can be read and acted on.
   const failed = useVoiceCallStore((state) => state.error !== null || cutOffEngine(state) !== null);
@@ -567,10 +663,14 @@ export function VoiceCallHost() {
     return () => window.clearTimeout(timer);
   }, [phase, failed]);
 
-  if (phase === "idle" || inline > 0) return null;
   return (
-    <div className="fixed bottom-4 left-1/2 z-50 -translate-x-1/2" data-voice-call-floating>
-      <CallBar floating />
-    </div>
+    <>
+      {router !== null ? <VoiceCallRouteFollow /> : null}
+      {phase !== "idle" && inline === 0 ? (
+        <div className="fixed bottom-4 left-1/2 z-50 -translate-x-1/2" data-voice-call-floating>
+          <CallBar floating />
+        </div>
+      ) : null}
+    </>
   );
 }

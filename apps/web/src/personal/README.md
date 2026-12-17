@@ -1432,12 +1432,22 @@ stay until dismissed, with one tap to continue the same thread on the local engi
 first words are that the call was cut off and the thread is as he left it. A closed link reads the
 server's end reason first, so the idle hangup never shows as a cut-off.
 
+**Follow across threads (W124).** A live call follows William as he switches threads in the
+sidebar, and agents can move the call with `voice_call_switch_thread` (`apps/server/src/personal/voice/switchTool.ts`,
+registered in `McpHttpServer.ts`) using fuzzy resolution over thread titles, agent soul slugs,
+project names, or `"back"` (`threadMatch.ts`). The voice engine session stays open without
+reconnecting (Codex realtime rebinds via `instruct`), the call speaks `"Now in <thread>."`,
+spoken turns in the new thread get the voice-call prompt plus a one-time switch note, and replies
+still finishing in previously visited threads are summarized (`"<Title> finished: …"`) and queued
+in `held` so none are lost. The call bar popover offers a **Keep call here** opt-out toggle; when
+pinned, `VoiceCallPill` shows a **Move here** button in other threads.
+
 - **Core edit:** `ProviderTurnStartService.ts` passes the turn's model selection through
   `WorkItems.turnSelection` (`orchestratorHooks.ts`), one line where the provider turn input is
   built: the only place a single turn's effort can differ from the run's without a model switch,
   which would rewrite the thread's saved selection. Any other turn passes through untouched.
 
-Files: `apps/server/src/personal/voice/`, `apps/web/src/personal/voice/`, `apps/server/src/server.ts`, `apps/server/src/speech/LocalSpeechSynthesis.ts`, `apps/web/src/components/ChatView.tsx`, `apps/web/src/components/chat/ComposerControlsBar.tsx`, `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`, `packages/shared/src/personal/voiceMarkers.ts`, `packages/shared/package.json`, `apps/web/src/session-logic.ts`, `apps/web/src/components/chat/TimelineAssistantRows.tsx`, `packages/client-runtime/src/state/turnItemPresentation.ts`, `apps/mobile/src/personal/threadFeed/`, `apps/mobile/src/features/threads/ThreadFeed.tsx`
+Files: `apps/server/src/personal/voice/`, `apps/web/src/personal/voice/`, `apps/server/src/server.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/speech/LocalSpeechSynthesis.ts`, `apps/web/src/components/ChatView.tsx`, `apps/web/src/components/chat/ComposerControlsBar.tsx`, `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`, `packages/shared/src/personal/voiceMarkers.ts`, `packages/shared/package.json`, `apps/web/src/session-logic.ts`, `apps/web/src/components/chat/TimelineAssistantRows.tsx`, `packages/client-runtime/src/state/turnItemPresentation.ts`, `apps/mobile/src/personal/threadFeed/`, `apps/mobile/src/features/threads/ThreadFeed.tsx`
 
 ### `voiceTurnLab`
 

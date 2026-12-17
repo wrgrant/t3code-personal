@@ -8,6 +8,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
@@ -22,13 +23,16 @@ import {
   initialCallState,
   JOIN_TRAILING_MS,
   MAX_CALL_MS,
+  onBackgroundThreadEvent,
   onEndTurnTap,
   onEngineEvent,
   onLabelTurns,
   onMicActivity,
   onReconnected,
   onThreadEvent,
+  onThreadSwitch,
   onTick,
+  type ThreadSwitch,
   type TranscriptLine,
   VOICE_COMMAND_PREFIX,
 } from "./callSession.ts";
@@ -38,7 +42,13 @@ import {
   type VoiceEngineEvent,
   type VoiceEngineSession,
 } from "./engine.ts";
-import { type DescriptorLookup, endFastCall, startFastCall } from "./fastTurn.ts";
+import {
+  type DescriptorLookup,
+  moveVoiceCall,
+  registerVoiceCall,
+  startFastCall,
+  unregisterVoiceCall,
+} from "./fastTurn.ts";
 import type { RelayState, VoiceAction } from "./relay.ts";
 
 /**
@@ -62,6 +72,7 @@ export const READY_FALLBACK_MS = 15_000;
 
 export type VoiceCallError =
   | { readonly reason: "no-thread" }
+  | { readonly reason: "archived" }
   | { readonly reason: "no-key" }
   | { readonly reason: "busy" }
   | { readonly reason: "no-engine" }
@@ -87,6 +98,11 @@ export function continuedLine(from: VoiceEngineName): string {
 export interface CallSnapshot {
   readonly callId: string;
   readonly threadId: string;
+  /** Title of the active target thread. */
+  readonly threadTitle: string;
+  /** Monotonic counter incremented on every thread switch, so clients follow tool-driven switches. */
+  readonly switchCount: number;
+  readonly switches: ReadonlyArray<ThreadSwitch>;
   readonly engine: string;
   readonly live: boolean;
   readonly endReason: string | null;
@@ -124,6 +140,10 @@ export interface BrokerDeps {
   readonly apiKey: Effect.Effect<string | null>;
   /** The relay's starting point for a thread (its working run, a pending request); null when gone. */
   readonly initialRelay: (threadId: string) => Effect.Effect<RelayState | null>;
+  /** Human-readable title for a thread (for spoken cues and background-reply prefixes). */
+  readonly threadTitle?: (threadId: string) => Effect.Effect<string | null>;
+  /** Whether a thread is archived and must not be switched into. */
+  readonly isArchived?: (threadId: string) => Effect.Effect<boolean>;
   readonly threadEvents: Stream.Stream<OrchestrationV2DomainEvent>;
   /** Sends a command to the thread; false when the thread refused it. */
   readonly dispatch: (command: VoiceDispatch) => Effect.Effect<boolean>;
@@ -147,6 +167,15 @@ type Input =
   /** The client's audio link is up: the held first words can be said. */
   | { readonly type: "ready" }
   | { readonly type: "thread"; readonly event: OrchestrationV2DomainEvent }
+  | { readonly type: "background-thread"; readonly event: OrchestrationV2DomainEvent }
+  | {
+      readonly type: "switch";
+      readonly toThreadId: string;
+      readonly toTitle: string;
+      readonly toRelay: RelayState;
+      readonly by: "sidebar" | "tool";
+      readonly done: Deferred.Deferred<void>;
+    }
   | { readonly type: "tick" }
   | { readonly type: "pause"; readonly ms: number }
   | { readonly type: "label-turns"; readonly on: boolean }
@@ -232,7 +261,9 @@ function confirmation(action: VoiceAction, fast: boolean): string {
 
 interface LiveCall {
   readonly callId: string;
-  readonly threadId: string;
+  /** The active target thread; changes when William or an agent switches threads. */
+  threadId: string;
+  threadTitle: string;
   readonly engine: string;
   readonly engineName: VoiceEngineName;
   readonly inputs: Queue.Queue<Input>;
@@ -262,6 +293,9 @@ export function makeVoiceBroker(deps: BrokerDeps) {
   const snapshot = (call: LiveCall, now: number): CallSnapshot => ({
     callId: call.callId,
     threadId: call.threadId,
+    threadTitle: call.threadTitle,
+    switchCount: call.state.switches.length,
+    switches: call.state.switches,
     engine: call.engine,
     live: call.endReason === null,
     endReason: call.endReason,
@@ -329,9 +363,11 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     const previous = continuesCallId === undefined ? undefined : calls.get(continuesCallId);
     const carry = previous === undefined ? "" : heldWords(previous.state);
     const startedAt = yield* Clock.currentTimeMillis;
+    const initialTitle = deps.threadTitle === undefined ? null : yield* deps.threadTitle(threadId);
     const call: LiveCall = {
       callId,
       threadId,
+      threadTitle: initialTitle ?? threadId,
       engine: engine.name,
       engineName,
       inputs,
@@ -356,7 +392,8 @@ export function makeVoiceBroker(deps: BrokerDeps) {
       sayAt: startedAt + READY_FALLBACK_MS,
     };
     calls.set(callId, call);
-    // Fast answers: William's turns on this thread run at low effort until the call ends.
+    // Register voice-call prompt context (and fast-turn effort lowering when enabled).
+    registerVoiceCall(threadId, callId, { fast });
     if (fast && deps.descriptors !== undefined)
       startFastCall(threadId, callId, yield* deps.descriptors);
 
@@ -387,7 +424,7 @@ export function makeVoiceBroker(deps: BrokerDeps) {
       switch (output.type) {
         case "say":
           yield* Effect.logInfo("Voice call says", { callId, text: output.text });
-          say(output.text, output.delegationId);
+          say(output.text, output.delegationId, output.exact === true);
           return;
         case "instruct":
           call.session.instruct(output.text);
@@ -406,10 +443,10 @@ export function makeVoiceBroker(deps: BrokerDeps) {
         case "act": {
           const action = output.action;
           if (action.type === "ignore") return;
-          yield* Effect.logInfo("Voice call acts", { callId, action });
+          yield* Effect.logInfo("Voice call acts", { callId, threadId: call.threadId, action });
           if (action.type !== "clarify") {
             const sent = yield* deps.dispatch(
-              commandFor(callId, threadId, output.delegationId, action),
+              commandFor(callId, call.threadId, output.delegationId, action),
             );
             if (!sent) {
               say("That didn't reach the agent.", output.delegationId);
@@ -447,6 +484,37 @@ export function makeVoiceBroker(deps: BrokerDeps) {
             call.state = { ...call.state, endOfTurnMs: input.ms };
           continue;
         }
+        if (input.type === "switch") {
+          const fromThreadId = call.threadId;
+          const fromTitle = call.threadTitle;
+          const step = onThreadSwitch(
+            call.state,
+            {
+              fromThreadId,
+              fromTitle,
+              toThreadId: input.toThreadId,
+              toTitle: input.toTitle,
+              toRelay: input.toRelay,
+              by: input.by,
+            },
+            now,
+          );
+          call.state = step.state;
+          call.threadId = input.toThreadId;
+          call.threadTitle = input.toTitle;
+          moveVoiceCall(fromThreadId, input.toThreadId, callId, fromTitle);
+          yield* Effect.logInfo("Voice call switched thread", {
+            callId,
+            fromThreadId,
+            toThreadId: input.toThreadId,
+            toTitle: input.toTitle,
+            by: input.by,
+          });
+          yield* sayHeld(now);
+          for (const output of step.outputs) yield* perform(output);
+          Deferred.doneUnsafe(input.done, Effect.void);
+          continue;
+        }
         if (input.type === "engine") {
           // A replaced session's late events (its own close among them) aren't this call's.
           if (input.generation !== call.generation) continue;
@@ -463,15 +531,17 @@ export function makeVoiceBroker(deps: BrokerDeps) {
             ? onEngineEvent(call.state, input.event, input.eventId, now)
             : input.type === "thread"
               ? onThreadEvent(call.state, input.event, now)
-              : input.type === "mic"
-                ? onMicActivity(call.state, input.speaking, now)
-                : input.type === "reconnected"
-                  ? onReconnected(call.state, now)
-                  : input.type === "label-turns"
-                    ? onLabelTurns(call.state, input.on, now)
-                    : input.type === "end-turn"
-                      ? onEndTurnTap(call.state, now)
-                      : onTick(call.state, now);
+              : input.type === "background-thread"
+                ? onBackgroundThreadEvent(call.state, input.event, now)
+                : input.type === "mic"
+                  ? onMicActivity(call.state, input.speaking, now)
+                  : input.type === "reconnected"
+                    ? onReconnected(call.state, now)
+                    : input.type === "label-turns"
+                      ? onLabelTurns(call.state, input.on, now)
+                      : input.type === "end-turn"
+                        ? onEndTurnTap(call.state, now)
+                        : onTick(call.state, now);
         call.state = step.state;
         yield* sayHeld(now);
         for (const output of step.outputs) yield* perform(output);
@@ -479,7 +549,11 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     });
 
     const feedThread = Stream.runForEach(deps.threadEvents, (event) =>
-      event.threadId === threadId ? Queue.offer(inputs, { type: "thread", event }) : Effect.void,
+      event.threadId === call.threadId
+        ? Queue.offer(inputs, { type: "thread", event })
+        : call.state.backgroundThreads.has(event.threadId)
+          ? Queue.offer(inputs, { type: "background-thread", event })
+          : Effect.void,
     );
     const ticks = Queue.offer(inputs, { type: "tick" }).pipe(
       Effect.repeat(Schedule.spaced(TICK)),
@@ -490,7 +564,7 @@ export function makeVoiceBroker(deps: BrokerDeps) {
       const feeders = yield* Effect.forkChild(Effect.all([feedThread, ticks], { concurrency: 2 }));
       yield* loop;
       yield* Fiber.interrupt(feeders);
-      endFastCall(threadId, callId);
+      unregisterVoiceCall(call.threadId, callId);
       call.session.close();
       const ended = snapshot(call, yield* Clock.currentTimeMillis);
       yield* Effect.logInfo("Voice call ended", {
@@ -616,6 +690,70 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     return true;
   });
 
+  /**
+   * Moves a live call to a new target thread without reconnecting the voice engine.
+   * Refuses missing or archived threads; switching to the already-active thread is a no-op.
+   */
+  const switchThread = Effect.fnUntraced(function* (
+    callId: string,
+    toThreadId: string,
+    by: "sidebar" | "tool" = "sidebar",
+  ) {
+    const call = calls.get(callId);
+    if (call === undefined || call.endReason !== null)
+      return yield* Effect.fail<VoiceCallError>({ reason: "no-call" });
+    if (call.threadId === toThreadId) {
+      return {
+        threadId: call.threadId,
+        title: call.threadTitle,
+        previousThreadId: call.threadId,
+        previousTitle: call.threadTitle,
+        switched: false,
+      };
+    }
+    if (deps.isArchived !== undefined && (yield* deps.isArchived(toThreadId))) {
+      return yield* Effect.fail<VoiceCallError>({ reason: "archived" });
+    }
+    const toRelay = yield* deps.initialRelay(toThreadId);
+    if (toRelay === null) return yield* Effect.fail<VoiceCallError>({ reason: "no-thread" });
+    const toTitle =
+      (deps.threadTitle === undefined ? null : yield* deps.threadTitle(toThreadId)) ?? toThreadId;
+    const previousThreadId = call.threadId;
+    const previousTitle = call.threadTitle;
+    const done = Deferred.makeUnsafe<void>();
+    yield* Queue.offer(call.inputs, {
+      type: "switch",
+      toThreadId,
+      toTitle,
+      toRelay,
+      by,
+      done,
+    });
+    yield* Deferred.await(done);
+    return {
+      threadId: toThreadId,
+      title: toTitle,
+      previousThreadId,
+      previousTitle,
+      switched: true,
+    };
+  });
+
+  /** The currently live call, if any (one call runs at a time). */
+  const activeCall = () => {
+    for (const call of calls.values()) {
+      if (call.endReason === null) {
+        return {
+          callId: call.callId,
+          threadId: call.threadId,
+          threadTitle: call.threadTitle,
+          switches: call.state.switches,
+        };
+      }
+    }
+    return null;
+  };
+
   const get = Effect.fnUntraced(function* (callId: string) {
     const call = calls.get(callId);
     return call === undefined ? null : snapshot(call, yield* Clock.currentTimeMillis);
@@ -627,6 +765,8 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     start,
     hangup,
     reconnect,
+    switchThread,
+    activeCall,
     micActivity,
     ready,
     setPause,
