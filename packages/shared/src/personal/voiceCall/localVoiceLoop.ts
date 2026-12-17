@@ -152,7 +152,7 @@ export function createLocalVoiceLoop(input: {
           if (stopped) return;
           after?.(result);
           if (continues) return;
-          if (result?.turn === true) cues?.turnAccepted();
+          if (result?.turn === true) cues?.turnAccepted(result.reacted === true);
           else cues?.turnRejected();
         },
         (error: unknown) => {

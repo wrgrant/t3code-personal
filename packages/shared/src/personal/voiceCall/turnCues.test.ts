@@ -122,6 +122,16 @@ describe("turn cues", () => {
     expect(m.played()).toHaveLength(1);
   });
 
+  it("plays no 'received' cue for a turn the voice track already reacted to", async () => {
+    const m = machine({ pending: () => true });
+    m.cues.turnAccepted(true);
+    await m.advance(RECEIVED_GRACE_MS * 3);
+    expect(m.played()).toEqual([]);
+    // The line stays open: a long quiet wait still gets its "waiting" cue.
+    await m.advance(WAITING_AFTER_MS);
+    expect(m.played().map((event) => event.kind)).toEqual(["waiting"]);
+  });
+
   it("skips the cue when real reply audio starts within the grace", async () => {
     const m = machine();
     m.cues.turnAccepted();

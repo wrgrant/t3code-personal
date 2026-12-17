@@ -1347,6 +1347,19 @@ option's number or label answers a question. Anything unclear is asked again, ne
   to back. A cue makes no message, transcript line, wake or "Speaking" state; real audio, William's
   speech, mute, an error, a newer turn or hang-up stops it at once, and the next utterance sends
   the cue's words (`alsoSaid`) so the server drops their echo.
+- **Voice reactions** (local engine only, `apps/server/src/personal/voice/voiceBrain.ts`; Settings ›
+  Personal › Voice calls › Voice reactions, `voiceReactions` in the shared voice settings, on by
+  default): one warm `claude -p` process per call (Haiku 5.5, low effort, no tools, MCP, settings
+  or saved session, on the signed-in CLI with any `ANTHROPIC_API_KEY` removed) starts at ring time
+  and says one short sentence reflecting each turn ("Got it, asking the agent about the build").
+  `hear` sends the turn to the thread first, verbatim, then waits at most 1.5 s for the reaction and
+  answers `reacted: true`, so the client skips its "received" cue. The broker's "Sent to the
+  agent." for that turn is held while the reaction comes and dropped once it is spoken. Stop,
+  approvals, yes or no and turns under three words get no reaction. A reaction that is slow,
+  failed, longer than 25 words or claims an outcome, cause, time or decision (`promisesOutcome`) is
+  dropped and the call behaves as before. The process ends at hang-up. Latency harness, run by
+  hand: `node scripts/personal/voice-reaction-harness.ts <report.md>`; receipt in the vault at
+  `outputs/t3-personal-voice-reactions/`.
 - **Cost guard:** one call at a time; three minutes with no speech either way and no agent at work
   hangs up, after a spoken warning 30 seconds before. Only the billed engine (OpenAI key) has a
   30-minute ceiling, also warned. The call bar shows the running minutes. Each ended call's

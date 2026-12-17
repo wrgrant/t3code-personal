@@ -3,6 +3,7 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 
 import type { VoiceEngine, VoiceEngineEvent, VoiceEngineSession } from "./engine.ts";
+import { reactWithin, shouldReact, type VoiceBrain } from "./voiceBrain.ts";
 
 /**
  * The on-device engine, $0: the renderer detects each utterance and posts its 16 kHz PCM; the
@@ -30,6 +31,11 @@ export interface LocalHeard {
    * client can judge whether he has finished (dynamic end of turn).
    */
   readonly soFar?: string;
+  /**
+   * The voice track reacted to the turn ("Got it, asking about the build."): the reaction is in
+   * `speech`, so the client skips its canned "received" cue.
+   */
+  readonly reacted?: boolean;
 }
 
 export interface LocalVoiceSession extends VoiceEngineSession {
@@ -78,7 +84,15 @@ export interface LocalEngineDeps {
   readonly voice?: Effect.Effect<LocalCallVoice | null>;
   /** Why nothing can be synthesized (no voice installed), checked at call start; null when fine. */
   readonly synthesisProblem?: Effect.Effect<string | null>;
+  /**
+   * The call's voice track (`voiceBrain.ts`), started at call start; null when it is off. Each
+   * turn still goes to the thread verbatim; a reaction only adds a short spoken acknowledgement.
+   */
+  readonly brain?: Effect.Effect<VoiceBrain | null>;
 }
+
+/** The broker's spoken confirmation for a sent message; a reaction already said the turn landed. */
+export const SENT_CONFIRMATION = "Sent to the agent.";
 
 /** Spoken items kept for the renderer to fetch; older ones are long played or skipped. */
 const KEEP_ITEMS = 20;
@@ -142,6 +156,14 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
           (() => Effect.fail({ message: problem ?? "No local voice is installed." })),
         notice: () => null,
       };
+      const brain = deps.brain === undefined ? null : yield* deps.brain;
+      /**
+       * What the broker says about a turn while its reaction is coming, held so the reaction goes
+       * first; a spoken reaction already said "Sent to the agent.", so that line is then dropped.
+       */
+      const heldForReaction = new Map<string, Array<string>>();
+      /** Turns a reaction acknowledged, for a confirmation the broker sends later (a held turn). */
+      const reactedTo = new Set<string>();
       let onEvent: ((event: VoiceEngineEvent, eventId: string | undefined) => void) | null = null;
       let items: Array<LocalSpeechItem> = [];
       let nextItem = 0;
@@ -151,9 +173,16 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
       let heldRaw = "";
       const clean = deps.clean ?? ((text: string) => text);
       const audio = new Map<number, Uint8Array>();
-      const say = (text: string) => {
+      const say = (text: string, delegationId: string | null = null) => {
         const trimmed = text.trim();
         if (trimmed === "") return;
+        if (trimmed === SENT_CONFIRMATION && delegationId !== null && reactedTo.has(delegationId))
+          return;
+        const held = delegationId === null ? undefined : heldForReaction.get(delegationId);
+        if (held !== undefined) {
+          held.push(trimmed);
+          return;
+        }
         const item = { id: ++nextItem, text: trimmed };
         items = [...items, item].slice(-KEEP_ITEMS);
         onEvent?.({ type: "output-transcript", delta: ` ${trimmed}` }, undefined);
@@ -170,13 +199,14 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
         instruct: () => undefined,
         problem: () => problem ?? callVoice.notice(),
         close: () => {
+          brain?.close();
           onEvent = null;
           sessions.delete(id);
         },
         hear: (pcm, continues = false, alsoSaid = []) =>
           // A turn's end after a judged pause is only silence: nothing to transcribe.
           (pcm.byteLength === 0 ? Effect.succeed("") : deps.transcribe(pcm)).pipe(
-            Effect.map((text): LocalHeard => {
+            Effect.flatMap((text) => {
               const raw = text.trim();
               const recent = [
                 ...items.slice(-ECHO_WINDOW_ITEMS).map((item) => item.text),
@@ -193,17 +223,52 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
               if (continues) {
                 held = joinPiece(held, heard);
                 heldRaw = `${heldRaw} ${said}`.trim();
-                return { text: heard, echo, turn: false, soFar: heldRaw };
+                return Effect.succeed<LocalHeard>({
+                  text: heard,
+                  echo,
+                  turn: false,
+                  soFar: heldRaw,
+                });
               }
               const turn = joinPiece(held, heard).trim();
               held = "";
               heldRaw = "";
-              if (turn !== "")
-                onEvent?.(
-                  { type: "delegation", id: `utt-${++utterances}`, offsetMs: 0, text: turn },
-                  undefined,
-                );
-              return { text: heard, echo, turn: turn !== "" };
+              if (turn === "")
+                return Effect.succeed<LocalHeard>({ text: heard, echo, turn: false });
+              // His words go to the thread first and verbatim; the reaction only follows them.
+              const delegationId = `utt-${++utterances}`;
+              onEvent?.(
+                { type: "delegation", id: delegationId, offsetMs: 0, text: turn },
+                undefined,
+              );
+              const done: LocalHeard = { text: heard, echo, turn: true };
+              if (brain === null || !shouldReact(turn)) return Effect.succeed(done);
+              heldForReaction.set(delegationId, []);
+              // After the reaction (or none), the broker's held lines; `say` drops a repeat confirmation.
+              const release = () => {
+                const lines = heldForReaction.get(delegationId) ?? [];
+                heldForReaction.delete(delegationId);
+                for (const line of lines) say(line, delegationId);
+              };
+              return Effect.gen(function* () {
+                const startedAt = yield* Clock.currentTimeMillis;
+                const reaction = yield* reactWithin(brain, turn);
+                const reactionMs = (yield* Clock.currentTimeMillis) - startedAt;
+                yield* Effect.logInfo("Voice reaction", {
+                  callId: id,
+                  delegationId,
+                  reactionMs,
+                  spoken: reaction !== null,
+                });
+                if (reaction === null || onEvent === null) {
+                  release();
+                  return done;
+                }
+                say(reaction);
+                reactedTo.add(delegationId);
+                release();
+                return { ...done, reacted: true };
+              }).pipe(Effect.onInterrupt(() => Effect.sync(() => release())));
             }),
           ),
         cue: Effect.fn("LocalVoice.cue")(function* (kind: TurnCueKind, index: number) {

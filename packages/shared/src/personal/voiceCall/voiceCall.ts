@@ -280,6 +280,8 @@ export interface LocalHearResult {
    * client's dynamic end of turn to judge. Older servers leave it out.
    */
   readonly soFar?: string;
+  /** The voice track reacted to the turn, so no canned "received" cue plays. Older servers leave it out. */
+  readonly reacted?: boolean;
 }
 
 /** The local engine's running audio loop. */

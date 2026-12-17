@@ -24,6 +24,8 @@ export const DEFAULT_TURN_CUES = true;
 export const DEFAULT_DYNAMIC_TURN = true;
 /** Fast answers: spoken turns run at low effort and answer first. Opt-in. */
 export const DEFAULT_FAST_ANSWERS = false;
+/** Voice reactions: on a local call, a fast model acknowledges each turn. On by default. */
+export const DEFAULT_VOICE_REACTIONS = true;
 
 export interface VoiceCallSettings {
   readonly engine: VoiceCallEngine;
@@ -35,6 +37,8 @@ export interface VoiceCallSettings {
   readonly dynamicTurn?: boolean;
   /** Spoken turns run at low effort and answer first; older saved settings lack it. */
   readonly fastAnswers?: boolean;
+  /** A fast model acknowledges each turn on a local call; older saved settings lack it. */
+  readonly voiceReactions?: boolean;
 }
 
 export const useVoiceCallSettings = create<VoiceCallSettings>()(
@@ -45,6 +49,7 @@ export const useVoiceCallSettings = create<VoiceCallSettings>()(
       turnCues: DEFAULT_TURN_CUES,
       dynamicTurn: DEFAULT_DYNAMIC_TURN,
       fastAnswers: DEFAULT_FAST_ANSWERS,
+      voiceReactions: DEFAULT_VOICE_REACTIONS,
     }),
     {
       name: "t3-personal:voice-call-settings",

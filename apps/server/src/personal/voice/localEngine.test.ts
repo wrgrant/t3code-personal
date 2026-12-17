@@ -3,7 +3,11 @@ import * as Effect from "effect/Effect";
 import * as Logger from "effect/Logger";
 
 import type { VoiceEngineEvent } from "./engine.ts";
-import { isEcho, joinPiece, makeLocalEngine } from "./localEngine.ts";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
+
+import { isEcho, joinPiece, makeLocalEngine, SENT_CONFIRMATION } from "./localEngine.ts";
+import type { VoiceBrain } from "./voiceBrain.ts";
 
 const encoder = new TextEncoder();
 
@@ -227,4 +231,143 @@ describe("local engine", () => {
       assert.isNull(session.problem?.() ?? null);
     }),
   );
+
+  describe("voice reactions", () => {
+    const withBrain = (react: VoiceBrain["react"]) => {
+      const asked: Array<string> = [];
+      let closed = 0;
+      const brain: VoiceBrain = {
+        react: (turn) => {
+          asked.push(turn);
+          return react(turn);
+        },
+        close: () => {
+          closed++;
+        },
+      };
+      const local = makeLocalEngine({
+        transcribe: (pcm) => Effect.succeed(new TextDecoder().decode(pcm)),
+        synthesize: (text) => Effect.succeed(encoder.encode(`mp3:${text}`)),
+        brain: Effect.succeed(brain),
+      });
+      return { local, asked, closed: () => closed };
+    };
+    const start = (local: ReturnType<typeof makeLocalEngine>) =>
+      Effect.gen(function* () {
+        const session = yield* local.engine.start({ apiKey: null, sdpOffer: "", instructions: "" });
+        const events: Array<VoiceEngineEvent> = [];
+        yield* session.attach((event) => events.push(event));
+        return { session, events, local: local.session(session.id)! };
+      });
+    const words = "um, it cut me off again, can you get the agent to look at why?";
+
+    it.effect(
+      "sends his words verbatim first, then speaks the reaction instead of the confirmation",
+      () =>
+        Effect.gen(function* () {
+          const { local, asked, closed } = withBrain(() =>
+            Effect.succeed("Got it, asking the agent why you keep getting cut off."),
+          );
+          const call = yield* start(local);
+          const heard = yield* call.local.hear(encoder.encode(words));
+          assert.deepStrictEqual(heard, { text: words, echo: false, turn: true, reacted: true });
+          const delegations = call.events.filter((event) => event.type === "delegation");
+          assert.deepStrictEqual(delegations, [
+            { type: "delegation", id: "utt-1", offsetMs: 0, text: words },
+          ]);
+          assert.deepStrictEqual(asked, [words]);
+          // The broker's confirmation for that turn would repeat what the reaction said.
+          call.session.say(SENT_CONFIRMATION, "utt-1");
+          assert.deepStrictEqual(call.local.speech(0), [
+            { id: 1, text: "Got it, asking the agent why you keep getting cut off." },
+          ]);
+          // The reaction coming back through the mic is echo, not a new turn.
+          const echo = yield* call.local.hear(
+            encoder.encode("asking the agent why you keep getting cut off"),
+          );
+          assert.isTrue(echo.echo);
+          assert.isFalse(echo.turn);
+          call.session.close();
+          assert.strictEqual(closed(), 1);
+        }),
+    );
+
+    it.effect("holds the confirmation while the reaction comes, then drops it", () =>
+      Effect.gen(function* () {
+        const { local } = withBrain(() =>
+          Effect.succeed("I'll pass on the row height.").pipe(Effect.delay("500 millis")),
+        );
+        const call = yield* start(local);
+        const fiber = yield* Effect.forkChild(
+          call.local.hear(encoder.encode("make the sidebar rows a bit shorter")),
+        );
+        yield* TestClock.adjust("100 millis");
+        call.session.say(SENT_CONFIRMATION, "utt-1");
+        assert.deepStrictEqual(call.local.speech(0), []);
+        yield* TestClock.adjust("400 millis");
+        assert.isTrue((yield* Fiber.join(fiber)).reacted);
+        assert.deepStrictEqual(
+          call.local.speech(0).map((item) => item.text),
+          ["I'll pass on the row height."],
+        );
+      }),
+    );
+
+    it.effect("falls back to today's call when the reaction is too slow", () =>
+      Effect.gen(function* () {
+        const { local } = withBrain(() => Effect.never);
+        const call = yield* start(local);
+        const fiber = yield* Effect.forkChild(
+          call.local.hear(encoder.encode("check whether the tests passed")),
+        );
+        yield* TestClock.adjust("100 millis");
+        call.session.say(SENT_CONFIRMATION, "utt-1");
+        yield* TestClock.adjust("1400 millis");
+        const heard = yield* Fiber.join(fiber);
+        assert.deepStrictEqual(heard, {
+          text: "check whether the tests passed",
+          echo: false,
+          turn: true,
+        });
+        assert.deepStrictEqual(
+          call.events.filter((event) => event.type === "delegation").map((event) => event.text),
+          ["check whether the tests passed"],
+        );
+        assert.deepStrictEqual(
+          call.local.speech(0).map((item) => item.text),
+          [SENT_CONFIRMATION],
+        );
+      }),
+    );
+
+    it.effect("falls back when the model crashes or promises an outcome", () =>
+      Effect.gen(function* () {
+        for (const react of [
+          () => Effect.fail({ message: "Voice brain exited (1)" }),
+          () => Effect.succeed("Done, that's fixed now."),
+        ] satisfies Array<VoiceBrain["react"]>) {
+          const { local } = withBrain(react);
+          const call = yield* start(local);
+          const heard = yield* call.local.hear(encoder.encode("look at the cut off bug"));
+          assert.isUndefined(heard.reacted);
+          assert.deepStrictEqual(call.local.speech(0), []);
+          assert.deepStrictEqual(
+            call.events.filter((event) => event.type === "delegation").map((event) => event.text),
+            ["look at the cut off bug"],
+          );
+        }
+      }),
+    );
+
+    it.effect("leaves stop and yes or no to the deterministic path", () =>
+      Effect.gen(function* () {
+        const { local, asked } = withBrain(() => Effect.succeed("Stopping."));
+        const call = yield* start(local);
+        const heard = yield* call.local.hear(encoder.encode("Stop."));
+        assert.isTrue(heard.turn);
+        assert.isUndefined(heard.reacted);
+        assert.deepStrictEqual(asked, []);
+      }),
+    );
+  });
 });

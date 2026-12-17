@@ -30,6 +30,7 @@ import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import { initialRelayState, type RelayState } from "./relay.ts";
 import { type LocalVoiceSession, makeLocalEngine } from "./localEngine.ts";
 import { type CallVoicePick, makeCallVoice, planCallVoice } from "./callVoice.ts";
+import { startClaudeVoiceBrain } from "./voiceBrain.ts";
 import * as LocalSpeechSynthesis from "../../speech/LocalSpeechSynthesis.ts";
 import { removeSpeechFillerWords } from "../../speech/fillerWords.ts";
 import * as SpeechService from "../../speech/SpeechService.ts";
@@ -186,6 +187,10 @@ const make = Effect.gen(function* () {
         })
         .pipe(Effect.mapError((error) => ({ message: error.message }))),
     clean: (text) => removeSpeechFillerWords(text, "en"),
+    // Haiku reacts to each turn on the signed-in Claude CLI; off, or failing, the call is as before.
+    brain: Effect.sync(() =>
+      VoiceSettings.current().voiceReactions ? startClaudeVoiceBrain() : null,
+    ).pipe(Effect.catchCause(() => Effect.succeed(null))),
   });
 
   const http = yield* HttpClient.HttpClient;
