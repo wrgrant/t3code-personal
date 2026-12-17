@@ -591,6 +591,9 @@ export function onThreadEvent(
 ): CallStep {
   if (state.ended) return { state, outputs: [] };
   const tracked = trackRuns(state, event, now);
+  // Another agent's reply is held whole once it is finished; only his own is said as it streams.
+  if (event.type === "message.updated" && event.payload.streaming && !isOwnSpeech(tracked, event))
+    return { state: tracked, outputs: [] };
   const step = relayEvent(tracked.relay, event);
   let next: CallState = { ...tracked, relay: step.state };
   if (step.working !== undefined) next = { ...next, working: step.working, lastActivityAt: now };

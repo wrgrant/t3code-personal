@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { createElementPlayer, DUCK_VOLUME, type PlayerElement } from "./elementPlayer";
+import {
+  createElementPlayer,
+  DUCK_VOLUME,
+  type PlayerElement,
+  type StreamSource,
+} from "./elementPlayer";
 
 /**
  * An audio element that never makes a sound: `play()` resolves or rejects as the test says, and
@@ -59,7 +64,7 @@ function objectUrls() {
   return {
     live,
     urls: {
-      createObjectURL: (_blob: Blob) => {
+      createObjectURL: (_source: Blob | MediaSource) => {
         const url = `blob:t3://app/${++next}`;
         live.add(url);
         return url;
@@ -163,5 +168,76 @@ describe("the local call's audio element player", () => {
     player.duck?.(true);
     player.stop();
     expect(element.volume).toBe(1);
+  });
+
+  it("plays every clip at the call's rate with the pitch kept", async () => {
+    const element = fakeElement() as ReturnType<typeof fakeElement> & Partial<PlayerElement>;
+    const player = createElementPlayer(element as unknown as PlayerElement, objectUrls().urls);
+    player.setRate?.(1.5);
+    void player.play(MP3);
+    await settle();
+    expect([element.playbackRate, element.defaultPlaybackRate, element.preservesPitch]).toEqual([
+      1.5,
+      1.5,
+      true,
+    ]);
+    player.setRate?.(1);
+    void player.play(MP3);
+    expect(element.playbackRate).toBe(1);
+  });
+
+  it("streams a clip's parts into one MediaSource as they arrive, then ends it", async () => {
+    const element = fakeElement();
+    const appended: Array<string> = [];
+    let open: (() => void) | null = null;
+    let ended = false;
+    const source: StreamSource = {
+      readyState: "open",
+      addEventListener: (_type, listener) => {
+        open = listener;
+      },
+      endOfStream: () => {
+        ended = true;
+      },
+      addSourceBuffer: () => {
+        let updated: (() => void) | null = null;
+        return {
+          mode: "segments",
+          addEventListener: (type, listener) => {
+            if (type === "updateend") updated = listener;
+          },
+          appendBuffer: (bytes) => {
+            appended.push(new TextDecoder().decode(bytes as Uint8Array));
+            queueMicrotask(() => updated?.());
+          },
+        };
+      },
+    };
+    const player = createElementPlayer(
+      element as unknown as PlayerElement,
+      objectUrls().urls,
+      () => source,
+    );
+    let release: ((part: string | null) => void) | null = null;
+    const parts = ["second", null];
+    const done = player.playStream!(btoa("first"), () =>
+      parts.length === 2
+        ? new Promise((resolve) => {
+            release = (part) => resolve(part);
+            parts.shift();
+          })
+        : Promise.resolve(parts.shift() ?? null),
+    );
+    open!();
+    await settle();
+    // The first part plays while the next is still being synthesized.
+    expect(appended).toEqual(["first"]);
+    expect(element.srcs[0]).toMatch(/^blob:/);
+    release!(btoa("second"));
+    await settle();
+    expect(appended).toEqual(["first", "second"]);
+    expect(ended).toBe(true);
+    element.end();
+    await expect(done).resolves.toBeUndefined();
   });
 });

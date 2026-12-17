@@ -1,9 +1,13 @@
 import { isTurnCueText, TURN_CUES, type TurnCueKind } from "@t3tools/shared/personal/voiceCall";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Queue from "effect/Queue";
 
 import type { VoiceEngine, VoiceEngineEvent, VoiceEngineSession } from "./engine.ts";
-import { reactWithin, shouldReact, type VoiceBrain } from "./voiceBrain.ts";
+import { REACTION_GATE, reactTo, shouldReact, type VoiceBrain } from "./voiceBrain.ts";
 
 /**
  * The on-device engine, $0: the renderer detects each utterance and posts its 16 kHz PCM; the
@@ -16,6 +20,18 @@ export const LOCAL_VOICE_NAME = "local";
 export interface LocalSpeechItem {
   readonly id: number;
   readonly text: string;
+  /** How much faster to play it, pitch kept, for a model that can't speak at Read aloud's speed. */
+  readonly rate?: number;
+}
+
+/** Part of an item's MP3, as it is synthesized. */
+export interface LocalAudioPart {
+  /** The bytes from the asked offset; empty when none came within the wait. */
+  readonly mp3: Uint8Array;
+  /** The offset to ask from next. */
+  readonly next: number;
+  /** The item is fully synthesized: no bytes after `next`. */
+  readonly done: boolean;
 }
 
 /** What one heard utterance came to. */
@@ -32,10 +48,12 @@ export interface LocalHeard {
    */
   readonly soFar?: string;
   /**
-   * The voice track reacted to the turn ("Got it, asking about the build."): the reaction is in
-   * `speech`, so the client skips its canned "received" cue.
+   * The agent's reply was slow, so the voice track filled the wait ("Got it, asking about the
+   * build."): the reaction is in `speech`, so the client skips its canned "received" cue.
    */
   readonly reacted?: boolean;
+  /** How much faster the client plays this call's voice, cues included; omitted at 1. */
+  readonly rate?: number;
 }
 
 export interface LocalVoiceSession extends VoiceEngineSession {
@@ -56,8 +74,16 @@ export interface LocalVoiceSession extends VoiceEngineSession {
   ) => Effect.Effect<Uint8Array | null, LocalVoiceError>;
   /** What the voice has said after `after`, oldest first. */
   readonly speech: (after: number) => ReadonlyArray<LocalSpeechItem>;
-  /** One item's audio as MP3. */
+  /** One item's audio as MP3, once it is fully synthesized; null for no such item, or one skipped. */
   readonly audio: (id: number) => Effect.Effect<Uint8Array | null, LocalVoiceError>;
+  /**
+   * One item's MP3 from byte `from` as it is synthesized, waiting up to `AUDIO_PART_WAIT` for new
+   * bytes; null for no such item, or one skipped. The client plays it as it comes.
+   */
+  readonly audioPart: (
+    id: number,
+    from: number,
+  ) => Effect.Effect<LocalAudioPart | null, LocalVoiceError>;
 }
 
 export interface LocalVoiceError {
@@ -68,9 +94,15 @@ export interface LocalVoiceError {
 export interface LocalCallVoice {
   /** The model and voice speaking now; cue clips are cached under it. */
   readonly key: () => string;
-  readonly synthesize: (text: string) => Effect.Effect<Uint8Array, LocalVoiceError>;
+  /** The whole MP3; `onBytes` gets each part as it is synthesized. */
+  readonly synthesize: (
+    text: string,
+    onBytes?: (bytes: Uint8Array) => void,
+  ) => Effect.Effect<Uint8Array, LocalVoiceError>;
   /** Why the call isn't speaking with the chosen voice, for the call bar; null when it is. */
   readonly notice: () => string | null;
+  /** How much faster the client plays this voice (Read aloud's speed, when the model ignores it). */
+  readonly playbackRate?: () => number;
 }
 
 export interface LocalEngineDeps {
@@ -79,14 +111,14 @@ export interface LocalEngineDeps {
   /** The words as sent to the thread, fillers removed; omitted, sent as heard. */
   readonly clean?: (text: string) => string;
   /** One voice for every call; `voice` replaces it. */
-  readonly synthesize?: (text: string) => Effect.Effect<Uint8Array, LocalVoiceError>;
+  readonly synthesize?: LocalCallVoice["synthesize"];
   /** Each call's voice, read at call start; null when no local voice is installed. */
   readonly voice?: Effect.Effect<LocalCallVoice | null>;
   /** Why nothing can be synthesized (no voice installed), checked at call start; null when fine. */
   readonly synthesisProblem?: Effect.Effect<string | null>;
   /**
    * The call's voice track (`voiceBrain.ts`), started at call start; null when it is off. Each
-   * turn still goes to the thread verbatim; a reaction only adds a short spoken acknowledgement.
+   * turn still goes to the thread verbatim; a reaction only fills a wait for the agent's reply.
    */
   readonly brain?: Effect.Effect<VoiceBrain | null>;
 }
@@ -96,6 +128,36 @@ export const SENT_CONFIRMATION = "Sent to the agent.";
 
 /** Spoken items kept for the renderer to fetch; older ones are long played or skipped. */
 const KEEP_ITEMS = 20;
+/** How long a request for an item's next audio waits for new bytes before answering empty. */
+export const AUDIO_PART_WAIT = Duration.millis(2_000);
+
+/** One item's audio, synthesized as soon as the item is said, in order. */
+interface ItemAudio {
+  readonly text: string;
+  readonly parts: Array<Uint8Array>;
+  size: number;
+  /** Fully synthesized (`mp3`), failed (`error`) or skipped (neither). */
+  done: boolean;
+  mp3: Uint8Array | null;
+  error: LocalVoiceError | null;
+  /** Woken on each new part and at the end. */
+  changed: Deferred.Deferred<void>;
+}
+
+const joinParts = (parts: ReadonlyArray<Uint8Array>, size: number, from = 0) => {
+  const bytes = new Uint8Array(Math.max(0, size - from));
+  let offset = 0;
+  let at = 0;
+  for (const part of parts) {
+    const start = Math.max(0, from - at);
+    if (start < part.byteLength) {
+      bytes.set(part.subarray(start), offset);
+      offset += part.byteLength - start;
+    }
+    at += part.byteLength;
+  }
+  return bytes;
+};
 /** An utterance this much made of the voice's recent words is its own echo from the speakers. */
 const ECHO_OVERLAP = 0.7;
 const ECHO_WINDOW_ITEMS = 3;
@@ -158,12 +220,18 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
       };
       const brain = deps.brain === undefined ? null : yield* deps.brain;
       /**
-       * What the broker says about a turn while its reaction is coming, held so the reaction goes
-       * first; a spoken reaction already said "Sent to the agent.", so that line is then dropped.
+       * What the broker says about a turn inside its reaction gate, held so a reaction can go
+       * first. Any line but the confirmation is the agent's reply, which opens the gate at once
+       * (`replied`); a spoken reaction already said "Sent to the agent.", so that line is dropped.
        */
-      const heldForReaction = new Map<string, Array<string>>();
+      const heldForReaction = new Map<
+        string,
+        { readonly lines: Array<string>; readonly replied: Deferred.Deferred<void> }
+      >();
       /** Turns a reaction acknowledged, for a confirmation the broker sends later (a held turn). */
       const reactedTo = new Set<string>();
+      /** Haiku is still answering an earlier turn: its next turn would queue behind it, so skip. */
+      let brainBusy = false;
       let onEvent: ((event: VoiceEngineEvent, eventId: string | undefined) => void) | null = null;
       let items: Array<LocalSpeechItem> = [];
       let nextItem = 0;
@@ -172,19 +240,84 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
       let held = "";
       let heldRaw = "";
       const clean = deps.clean ?? ((text: string) => text);
-      const audio = new Map<number, Uint8Array>();
+      const audio = new Map<number, ItemAudio>();
+      /** Items waiting to be synthesized, in the order they were said. */
+      const toSynthesize = yield* Queue.make<number, Cause.Done>();
+      const changed = (state: ItemAudio) => {
+        const waking = state.changed;
+        state.changed = Deferred.makeUnsafe<void>();
+        Deferred.doneUnsafe(waking, Effect.void);
+      };
+      const finish = (state: ItemAudio, result: { mp3?: Uint8Array; error?: LocalVoiceError }) => {
+        if (state.done) return;
+        state.done = true;
+        state.mp3 = result.mp3 ?? null;
+        state.error = result.error ?? null;
+        changed(state);
+      };
+      // One item at a time, as soon as it is said: the next sentence is ready while this one plays.
+      yield* Queue.take(toSynthesize).pipe(
+        Effect.flatMap((itemId) => {
+          const state = audio.get(itemId);
+          if (state === undefined || state.done) return Effect.void;
+          return callVoice
+            .synthesize(state.text, (bytes) => {
+              if (state.done || bytes.byteLength === 0) return;
+              state.parts.push(bytes);
+              state.size += bytes.byteLength;
+              changed(state);
+            })
+            .pipe(
+              Effect.tap((mp3) =>
+                Effect.sync(() => {
+                  problem = null;
+                  finish(state, { mp3 });
+                }),
+              ),
+              Effect.catch((error) =>
+                Effect.sync(() => finish(state, { error })).pipe(
+                  Effect.andThen(logProblem(error.message)),
+                ),
+              ),
+            );
+        }),
+        Effect.forever,
+        Effect.ignoreCause,
+        Effect.forkDetach,
+      );
+      /** Skips every item not yet synthesized: a new turn makes what was queued stale. */
+      const skipQueued = () => {
+        for (const state of audio.values()) if (state.parts.length === 0) finish(state, {});
+      };
       const say = (text: string, delegationId: string | null = null) => {
         const trimmed = text.trim();
         if (trimmed === "") return;
         if (trimmed === SENT_CONFIRMATION && delegationId !== null && reactedTo.has(delegationId))
           return;
-        const held = delegationId === null ? undefined : heldForReaction.get(delegationId);
-        if (held !== undefined) {
-          held.push(trimmed);
+        const gate = delegationId === null ? undefined : heldForReaction.get(delegationId);
+        if (gate !== undefined) {
+          gate.lines.push(trimmed);
+          if (trimmed !== SENT_CONFIRMATION) Deferred.doneUnsafe(gate.replied, Effect.void);
           return;
         }
-        const item = { id: ++nextItem, text: trimmed };
+        const rate = callVoice.playbackRate?.() ?? 1;
+        const item: LocalSpeechItem = {
+          id: ++nextItem,
+          text: trimmed,
+          ...(rate === 1 ? {} : { rate }),
+        };
         items = [...items, item].slice(-KEEP_ITEMS);
+        audio.set(item.id, {
+          text: trimmed,
+          parts: [],
+          size: 0,
+          done: false,
+          mp3: null,
+          error: null,
+          changed: Deferred.makeUnsafe<void>(),
+        });
+        for (const key of audio.keys()) if (key <= item.id - KEEP_ITEMS) audio.delete(key);
+        Queue.offerUnsafe(toSynthesize, item.id);
         onEvent?.({ type: "output-transcript", delta: ` ${trimmed}` }, undefined);
       };
       const session: LocalVoiceSession = {
@@ -194,12 +327,13 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
           Effect.sync(() => {
             onEvent = handler;
           }),
-        say,
+        say: (text, delegationId) => say(text, delegationId),
         // The local voice says only what it is given, so it needs no steering.
         instruct: () => undefined,
         problem: () => problem ?? callVoice.notice(),
         close: () => {
           brain?.close();
+          Queue.endUnsafe(toSynthesize);
           onEvent = null;
           sessions.delete(id);
         },
@@ -235,6 +369,8 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
               heldRaw = "";
               if (turn === "")
                 return Effect.succeed<LocalHeard>({ text: heard, echo, turn: false });
+              // What the voice had queued answered less than he has now said (the client drops it too).
+              skipQueued();
               // His words go to the thread first and verbatim; the reaction only follows them.
               const delegationId = `utt-${++utterances}`;
               onEvent?.(
@@ -243,32 +379,79 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
               );
               const done: LocalHeard = { text: heard, echo, turn: true };
               if (brain === null || !shouldReact(turn)) return Effect.succeed(done);
-              heldForReaction.set(delegationId, []);
-              // After the reaction (or none), the broker's held lines; `say` drops a repeat confirmation.
+              if (brainBusy)
+                return Effect.logInfo("Voice reaction", {
+                  callId: id,
+                  delegationId,
+                  outcome: "skipped-busy",
+                }).pipe(Effect.as(done));
+              const gate = { lines: [] as Array<string>, replied: Deferred.makeUnsafe<void>() };
+              heldForReaction.set(delegationId, gate);
+              // The broker's held lines, after the reaction or instead of it; `say` drops a repeat confirmation.
               const release = () => {
-                const lines = heldForReaction.get(delegationId) ?? [];
+                if (heldForReaction.get(delegationId) !== gate) return;
                 heldForReaction.delete(delegationId);
-                for (const line of lines) say(line, delegationId);
+                for (const line of gate.lines) say(line, delegationId);
               };
               return Effect.gen(function* () {
                 const startedAt = yield* Clock.currentTimeMillis;
-                const reaction = yield* reactWithin(brain, turn);
-                const reactionMs = (yield* Clock.currentTimeMillis) - startedAt;
+                // Haiku starts now, beside the agent; it stays busy until it answers, gate or not.
+                const reaction = Deferred.makeUnsafe<string | null>();
+                let reactionMs: number | null = null;
+                brainBusy = true;
+                yield* reactTo(brain, turn).pipe(
+                  Effect.flatMap((text) =>
+                    Effect.gen(function* () {
+                      reactionMs = (yield* Clock.currentTimeMillis) - startedAt;
+                      Deferred.doneUnsafe(reaction, Effect.succeed(text));
+                    }),
+                  ),
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      brainBusy = false;
+                    }),
+                  ),
+                  Effect.forkDetach,
+                );
+                // The agent's reply opens the gate early; otherwise it shuts at REACTION_GATE.
+                const replyFirst = yield* Deferred.await(gate.replied).pipe(
+                  Effect.as(true),
+                  Effect.timeoutOrElse({
+                    duration: REACTION_GATE,
+                    orElse: () => Effect.succeed(false),
+                  }),
+                );
+                const ready = Deferred.isDoneUnsafe(reaction)
+                  ? yield* Deferred.await(reaction)
+                  : null;
+                const spoken = !replyFirst && ready !== null && onEvent !== null;
                 yield* Effect.logInfo("Voice reaction", {
                   callId: id,
                   delegationId,
+                  gateMs: (yield* Clock.currentTimeMillis) - startedAt,
                   reactionMs,
-                  spoken: reaction !== null,
+                  outcome: replyFirst
+                    ? "reply-first"
+                    : spoken
+                      ? "spoken"
+                      : reactionMs === null
+                        ? "not-ready"
+                        : "dropped",
                 });
-                if (reaction === null || onEvent === null) {
+                if (!spoken) {
                   release();
                   return done;
                 }
-                say(reaction);
+                say(ready);
                 reactedTo.add(delegationId);
                 release();
                 return { ...done, reacted: true };
               }).pipe(Effect.onInterrupt(() => Effect.sync(() => release())));
+            }),
+            // The client plays cues at the call's rate too, so it learns it from every answer.
+            Effect.map((result): LocalHeard => {
+              const rate = callVoice.playbackRate?.() ?? 1;
+              return rate === 1 ? result : { ...result, rate };
             }),
           ),
         cue: Effect.fn("LocalVoice.cue")(function* (kind: TurnCueKind, index: number) {
@@ -282,22 +465,28 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
           return mp3;
         }),
         speech: (after) => items.filter((item) => item.id > after),
-        audio: (itemId) => {
-          const item = items.find((entry) => entry.id === itemId);
-          if (item === undefined) return Effect.succeed(null);
-          const cached = audio.get(itemId);
-          if (cached !== undefined) return Effect.succeed(cached);
-          return callVoice.synthesize(item.text).pipe(
-            Effect.tap((mp3) =>
-              Effect.sync(() => {
-                problem = null;
-                audio.set(itemId, mp3);
-                for (const key of audio.keys()) if (key <= itemId - KEEP_ITEMS) audio.delete(key);
-              }),
-            ),
-            Effect.tapError((error) => logProblem(error.message)),
-          );
-        },
+        audio: Effect.fn("LocalVoice.audio")(function* (itemId: number) {
+          const state = audio.get(itemId);
+          if (state === undefined) return null;
+          while (!state.done) yield* Deferred.await(state.changed);
+          if (state.error !== null) return yield* Effect.fail(state.error);
+          return state.mp3;
+        }),
+        audioPart: Effect.fn("LocalVoice.audioPart")(function* (itemId: number, from: number) {
+          const state = audio.get(itemId);
+          if (state === undefined) return null;
+          if (!state.done && state.size <= from)
+            yield* Deferred.await(state.changed).pipe(
+              Effect.timeoutOrElse({ duration: AUDIO_PART_WAIT, orElse: () => Effect.void }),
+            );
+          if (state.error !== null && state.size <= from) return yield* Effect.fail(state.error);
+          if (state.done && state.mp3 === null && state.error === null) return null;
+          return {
+            mp3: joinParts(state.parts, state.size, from),
+            next: Math.max(from, state.size),
+            done: state.done,
+          };
+        }),
       };
       sessions.set(id, session);
       return session;

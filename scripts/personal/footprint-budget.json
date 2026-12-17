@@ -720,6 +720,11 @@
       "feature": "voiceCall",
       "why": "Every timeline consumer (markdown, copy, Read aloud, reply) reads an assistant message's text as session-logic builds it, so one call there takes Fast answers' markers out for all of them."
     },
+    "apps/server/src/speech/LocalSpeechSynthesis.ts": {
+      "lines": 3,
+      "feature": "voiceCall",
+      "why": "The local synthesis service resolves each request's language against the model's here, so one call to the fork's voiceLanguage asks Kokoro for en-gb for its British voices, which refuse en-us, for Read aloud and calls alike."
+    },
     "packages/client-runtime/src/state/turnItemPresentation.ts": {
       "lines": 2,
       "feature": "voiceCall",

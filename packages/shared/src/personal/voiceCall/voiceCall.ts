@@ -282,6 +282,21 @@ export interface LocalVoiceRoutes {
   readonly speech: (after: number) => Promise<ReadonlyArray<LocalSpeechItem>>;
   /** MP3, base64. */
   readonly audio: (id: number) => Promise<string | null>;
+  /**
+   * One item's MP3 from byte `from`, as the server synthesizes it; null for no such item. Older
+   * servers have none, and the clip from `audio` plays instead.
+   */
+  readonly audioPart?: (id: number, from: number) => Promise<LocalAudioPart | null>;
+}
+
+/** Part of an item's MP3 as it is synthesized. */
+export interface LocalAudioPart {
+  /** Base64; "" when nothing new came within the server's wait. */
+  readonly mp3: string;
+  /** The byte offset to ask from next. */
+  readonly next: number;
+  /** No bytes follow `next`. */
+  readonly done: boolean;
 }
 
 export interface LocalHearResult {
@@ -294,6 +309,8 @@ export interface LocalHearResult {
   readonly soFar?: string;
   /** The voice track reacted to the turn, so no canned "received" cue plays. Older servers leave it out. */
   readonly reacted?: boolean;
+  /** How much faster the call's voice plays, cues included; omitted at 1. */
+  readonly rate?: number;
 }
 
 /** The local engine's running audio loop. */
@@ -310,6 +327,8 @@ export interface LocalVoiceHandle {
 export interface LocalSpeechItem {
   readonly id: number;
   readonly text: string;
+  /** How much faster to play it, pitch kept (Read aloud's speed, for a model that ignores it). */
+  readonly rate?: number;
 }
 
 /** What a client provides: its route request, microphone and audio links. */
@@ -714,10 +733,12 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
               }),
               timeoutMs: 30_000,
             },
-          )) as { turn?: boolean; soFar?: string } | null;
+          )) as { turn?: boolean; soFar?: string; reacted?: boolean; rate?: number } | null;
           return {
             turn: heard?.turn === true,
             ...(typeof heard?.soFar === "string" ? { soFar: heard.soFar } : {}),
+            ...(heard?.reacted === true ? { reacted: true } : {}),
+            ...(typeof heard?.rate === "number" ? { rate: heard.rate } : {}),
           };
         },
         cue: async (kind, index) =>
@@ -741,6 +762,16 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
               timeoutMs: 30_000,
             })) as { mp3?: string }
           ).mp3 ?? null,
+        audioPart: async (id, from) => {
+          const part = (await platform.request(
+            environmentId,
+            `${VOICE_LOCAL_ROUTE}/audio-part?${call}&id=${id}&from=${from}`,
+            { timeoutMs: 30_000 },
+          )) as Partial<LocalAudioPart> | null;
+          return typeof part?.mp3 === "string" && typeof part.next === "number"
+            ? { mp3: part.mp3, next: part.next, done: part.done === true }
+            : null;
+        },
       },
       {
         onHeard: () => store.setState({ heardAt: input.now() }),

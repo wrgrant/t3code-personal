@@ -306,3 +306,197 @@ describe("local voice loop barge-in", () => {
     h.loop.stop();
   });
 });
+
+/**
+ * A reply a sentence at a time: the reaction, then each sentence, each fetched while the one
+ * before plays, so the next starts the moment one ends. `synthMs` is how long the server takes to
+ * have an item's audio; a streaming player gets each item in two parts.
+ */
+describe("local voice loop: sentences back to back", () => {
+  const ROOM = 0.002;
+  const VOICE = 0.04;
+  const tone = (rmsLevel: number) =>
+    Float32Array.from({ length: 1_600 }, (_, i) => rmsLevel * Math.SQRT2 * Math.sin(i / 3));
+
+  /** Fake time: the loop's timers and the server's synthesis run in order as the test advances. */
+  function fakeClock() {
+    let now = 0;
+    let nextId = 0;
+    let timers: Array<{ id: number; at: number; run: () => void }> = [];
+    const settle = async () => {
+      for (let index = 0; index < 20; index++) await Promise.resolve();
+    };
+    const clock = {
+      now: () => now,
+      timers: {
+        setTimeout: (run: () => void, ms: number) => {
+          const id = ++nextId;
+          timers.push({ id, at: now + ms, run });
+          return id;
+        },
+        clearTimeout: (id: never) => {
+          timers = timers.filter((timer) => timer.id !== id);
+        },
+      },
+      settle,
+      advance: async (ms: number) => {
+        const end = now + ms;
+        await settle();
+        for (;;) {
+          const due = timers
+            .filter((timer) => timer.at <= end)
+            .toSorted((a, b) => a.at - b.at || a.id - b.id)[0];
+          if (due === undefined) break;
+          timers = timers.filter((timer) => timer.id !== due.id);
+          now = due.at;
+          due.run();
+          await settle();
+        }
+        now = end;
+        await settle();
+      },
+    };
+    return clock;
+  }
+
+  function sentenceHarness(options: { readonly stream: boolean; readonly synthMs: number }) {
+    const clock = fakeClock();
+    let items: Array<{ id: number; text: string }> = [];
+    const log: Array<string> = [];
+    const fetches: Array<string> = [];
+    let playing: string | null = null;
+    let finish: (() => void) | null = null;
+    const later = <A>(value: A, ms: number) =>
+      new Promise<A>((resolve) => clock.timers.setTimeout(() => resolve(value), ms));
+    const loop = createLocalVoiceLoop({
+      routes: {
+        hear: async (_pcm, continues) => ({ turn: !continues }),
+        speech: async (after) => items.filter((item) => item.id > after),
+        audio: (id) => {
+          fetches.push(`clip ${id}`);
+          return later(`${id}`, options.synthMs);
+        },
+        ...(options.stream
+          ? {
+              audioPart: (id: number, from: number) => {
+                fetches.push(`part ${id}@${from}`);
+                return later(
+                  from === 0
+                    ? { mp3: `${id}a`, next: 1, done: false }
+                    : { mp3: `${id}b`, next: 2, done: true },
+                  options.synthMs / 2,
+                );
+              },
+            }
+          : {}),
+      },
+      player: {
+        play: (mp3) =>
+          new Promise<void>((resolve) => {
+            log.push(`${clock.now()} play ${mp3}`);
+            playing = mp3;
+            finish = resolve;
+          }),
+        ...(options.stream
+          ? {
+              playStream: async (first: string, next: () => Promise<string | null>) => {
+                log.push(`${clock.now()} play ${first}`);
+                playing = first;
+                const ended = new Promise<void>((resolve) => {
+                  finish = resolve;
+                });
+                for (let part = await next(); part !== null; part = await next())
+                  log.push(`${clock.now()} part ${part}`);
+                await ended;
+              },
+            }
+          : {}),
+        stop: () => {
+          if (playing !== null) log.push(`${clock.now()} stop ${playing}`);
+          playing = null;
+          const current = finish;
+          finish = null;
+          current?.();
+        },
+      },
+      onHeard: () => undefined,
+      onSpeaking: () => undefined,
+      timers: clock.timers,
+      now: clock.now,
+    });
+    return {
+      loop,
+      advance: clock.advance,
+      log,
+      fetches,
+      playing: () => playing,
+      say: (...ids: ReadonlyArray<number>) => {
+        items = [...items, ...ids.map((id) => ({ id, text: `sentence ${id}` }))];
+      },
+      /** The playing clip reaches its end. */
+      end: async () => {
+        log.push(`${clock.now()} end ${playing}`);
+        playing = null;
+        const current = finish;
+        finish = null;
+        current?.();
+        await clock.settle();
+      },
+      hear: (william = 0) => loop.push(tone(Math.hypot(ROOM, william))),
+    };
+  }
+
+  it("plays the reaction, then each sentence the moment the one before ends", async () => {
+    const h = sentenceHarness({ stream: false, synthMs: 300 });
+    h.say(1);
+    await h.advance(700);
+    expect(h.log).toEqual(["700 play 1"]);
+    // The real reply's sentences arrive while the reaction plays: never cut, fetched meanwhile.
+    h.say(2, 3);
+    await h.advance(1_300);
+    expect(h.fetches).toEqual(["clip 1", "clip 2"]);
+    await h.end();
+    await h.advance(1_000);
+    await h.end();
+    expect(h.log).toEqual(["700 play 1", "2000 end 1", "2000 play 2", "3000 end 2", "3000 play 3"]);
+    expect(h.fetches).toEqual(["clip 1", "clip 2", "clip 3"]);
+    h.loop.stop();
+  });
+
+  it("streams each sentence's parts as they come, and the next starts with no gap", async () => {
+    const h = sentenceHarness({ stream: true, synthMs: 200 });
+    h.say(1, 2);
+    await h.advance(600);
+    // The first part plays before the item is fully synthesized; the next item is on its way.
+    expect(h.log).toEqual(["500 play 1a", "600 part 1b"]);
+    await h.advance(400);
+    await h.end();
+    await h.advance(100);
+    expect(h.log).toEqual([
+      "500 play 1a",
+      "600 part 1b",
+      "1000 end 1a",
+      "1000 play 2a",
+      "1000 part 2b",
+    ]);
+    expect(h.fetches).toEqual(["part 1@0", "part 1@1", "part 2@0", "part 2@1"]);
+    h.loop.stop();
+  });
+
+  it("barge-in stops the sentence playing and drops every one queued", async () => {
+    const h = sentenceHarness({ stream: true, synthMs: 200 });
+    for (let index = 0; index < 20; index++) h.hear();
+    h.say(1, 2, 3);
+    await h.advance(1_000);
+    expect(h.playing()).toBe("1a");
+    h.hear(VOICE);
+    h.hear(VOICE);
+    expect(h.log.at(-1)).toBe("1000 stop 1a");
+    for (let index = 0; index < 5; index++) h.hear(VOICE);
+    for (let index = 0; index < 16; index++) h.hear();
+    await h.advance(2_000);
+    expect(h.log.filter((entry) => entry.includes("play"))).toEqual(["500 play 1a"]);
+    expect(h.playing()).toBeNull();
+    h.loop.stop();
+  });
+});

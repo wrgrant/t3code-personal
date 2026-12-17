@@ -7,7 +7,7 @@ import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 
 import { isEcho, joinPiece, makeLocalEngine, SENT_CONFIRMATION } from "./localEngine.ts";
-import type { VoiceBrain } from "./voiceBrain.ts";
+import { REACTION_GATE, type VoiceBrain } from "./voiceBrain.ts";
 
 const encoder = new TextEncoder();
 
@@ -232,6 +232,96 @@ describe("local engine", () => {
     }),
   );
 
+  describe("speech as it is synthesized", () => {
+    /** A voice whose synthesis of each text sends two parts, 100 ms apart, then ends. */
+    const streaming = () => {
+      const started: Array<string> = [];
+      const local = makeLocalEngine({
+        transcribe: (pcm) => Effect.succeed(new TextDecoder().decode(pcm)),
+        synthesize: (text, onBytes) =>
+          Effect.gen(function* () {
+            started.push(text);
+            yield* Effect.sleep("100 millis");
+            onBytes?.(encoder.encode(`${text}|`));
+            yield* Effect.sleep("100 millis");
+            onBytes?.(encoder.encode("end"));
+            return encoder.encode(`${text}|end`);
+          }),
+      });
+      return { local, started };
+    };
+    const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+
+    it.effect("synthesizes each sentence as soon as it is said, in order", () =>
+      Effect.gen(function* () {
+        const { local, started } = streaming();
+        const session = yield* local.engine.start({ apiKey: null, sdpOffer: "", instructions: "" });
+        const call = local.session(session.id)!;
+        session.say("First sentence.", null);
+        session.say("Second sentence.", null);
+        yield* TestClock.adjust("1 millis");
+        // Nobody has asked for audio yet: the first is already being synthesized.
+        assert.deepStrictEqual(started, ["First sentence."]);
+        yield* TestClock.adjust("200 millis");
+        // The second starts the moment the first is done, while the first plays.
+        assert.deepStrictEqual(started, ["First sentence.", "Second sentence."]);
+        assert.strictEqual(decode((yield* call.audio(1))!), "First sentence.|end");
+        session.close();
+      }),
+    );
+
+    it.effect("serves an item's audio part by part as it is synthesized", () =>
+      Effect.gen(function* () {
+        const { local } = streaming();
+        const session = yield* local.engine.start({ apiKey: null, sdpOffer: "", instructions: "" });
+        const call = local.session(session.id)!;
+        session.say("Hello there.", null);
+        const first = yield* Effect.forkChild(call.audioPart(1, 0));
+        yield* TestClock.adjust("100 millis");
+        const part = (yield* Fiber.join(first))!;
+        assert.deepStrictEqual(
+          [decode(part.mp3), part.next, part.done],
+          ["Hello there.|", 13, false],
+        );
+        const second = yield* Effect.forkChild(call.audioPart(1, part.next));
+        yield* TestClock.adjust("100 millis");
+        const last = (yield* Fiber.join(second))!;
+        assert.deepStrictEqual([decode(last.mp3), last.next], ["end", 16]);
+        // Once it is done, asking again answers at once, with nothing more.
+        const end = (yield* call.audioPart(1, last.next))!;
+        assert.deepStrictEqual([end.mp3.byteLength, end.next, end.done], [0, 16, true]);
+        // Nothing new within the wait answers empty, not done, so the client asks again.
+        session.say("Next.", null);
+        yield* TestClock.adjust("200 millis");
+        session.say("And another.", null);
+        const idle = yield* Effect.forkChild(call.audioPart(3, 0));
+        yield* TestClock.adjust("50 millis");
+        assert.isUndefined(idle.pollUnsafe());
+        session.close();
+      }),
+    );
+
+    it.effect("drops what was queued once he takes a new turn", () =>
+      Effect.gen(function* () {
+        const { local, started } = streaming();
+        const session = yield* local.engine.start({ apiKey: null, sdpOffer: "", instructions: "" });
+        yield* session.attach(() => undefined);
+        const call = local.session(session.id)!;
+        session.say("One.", null);
+        session.say("Two.", null);
+        session.say("Three.", null);
+        yield* TestClock.adjust("150 millis");
+        yield* call.hear(encoder.encode("wait, do something else"));
+        yield* TestClock.adjust("1 second");
+        // "One." was already speaking; "Two." and "Three." are never synthesized.
+        assert.deepStrictEqual(started, ["One."]);
+        assert.isNull(yield* call.audio(2));
+        assert.isNull(yield* call.audioPart(3, 0));
+        session.close();
+      }),
+    );
+  });
+
   describe("voice reactions", () => {
     const withBrain = (react: VoiceBrain["react"]) => {
       const asked: Array<string> = [];
@@ -261,81 +351,111 @@ describe("local engine", () => {
       });
     const words = "um, it cut me off again, can you get the agent to look at why?";
 
-    it.effect(
-      "sends his words verbatim first, then speaks the reaction instead of the confirmation",
-      () =>
-        Effect.gen(function* () {
-          const { local, asked, closed } = withBrain(() =>
-            Effect.succeed("Got it, asking the agent why you keep getting cut off."),
-          );
-          const call = yield* start(local);
-          const heard = yield* call.local.hear(encoder.encode(words));
-          assert.deepStrictEqual(heard, { text: words, echo: false, turn: true, reacted: true });
-          const delegations = call.events.filter((event) => event.type === "delegation");
-          assert.deepStrictEqual(delegations, [
-            { type: "delegation", id: "utt-1", offsetMs: 0, text: words },
-          ]);
-          assert.deepStrictEqual(asked, [words]);
-          // The broker's confirmation for that turn would repeat what the reaction said.
-          call.session.say(SENT_CONFIRMATION, "utt-1");
-          assert.deepStrictEqual(call.local.speech(0), [
-            { id: 1, text: "Got it, asking the agent why you keep getting cut off." },
-          ]);
-          // The reaction coming back through the mic is echo, not a new turn.
-          const echo = yield* call.local.hear(
-            encoder.encode("asking the agent why you keep getting cut off"),
-          );
-          assert.isTrue(echo.echo);
-          assert.isFalse(echo.turn);
-          call.session.close();
-          assert.strictEqual(closed(), 1);
-        }),
-    );
+    /** Hears a turn on a fiber, as the client's request waits on the gate. */
+    const hearing = (call: Effect.Success<ReturnType<typeof start>>, said: string) =>
+      Effect.forkChild(call.local.hear(encoder.encode(said)));
+    const spoken = (call: Effect.Success<ReturnType<typeof start>>) =>
+      call.local.speech(0).map((item) => item.text);
 
-    it.effect("holds the confirmation while the reaction comes, then drops it", () =>
+    it.effect("says nothing extra when the agent's reply starts before the gate", () =>
       Effect.gen(function* () {
-        const { local } = withBrain(() =>
+        const { local, asked } = withBrain(() =>
           Effect.succeed("I'll pass on the row height.").pipe(Effect.delay("500 millis")),
         );
         const call = yield* start(local);
-        const fiber = yield* Effect.forkChild(
-          call.local.hear(encoder.encode("make the sidebar rows a bit shorter")),
-        );
+        const fiber = yield* hearing(call, "make the sidebar rows a bit shorter");
         yield* TestClock.adjust("100 millis");
-        call.session.say(SENT_CONFIRMATION, "utt-1");
-        assert.deepStrictEqual(call.local.speech(0), []);
-        yield* TestClock.adjust("400 millis");
-        assert.isTrue((yield* Fiber.join(fiber)).reacted);
+        // Haiku started beside the agent, and his words went first, verbatim.
+        assert.deepStrictEqual(asked, ["make the sidebar rows a bit shorter"]);
         assert.deepStrictEqual(
-          call.local.speech(0).map((item) => item.text),
-          ["I'll pass on the row height."],
+          call.events.filter((event) => event.type === "delegation").map((event) => event.text),
+          ["make the sidebar rows a bit shorter"],
         );
+        call.session.say(SENT_CONFIRMATION, "utt-1");
+        yield* TestClock.adjust("600 millis");
+        // The reaction is ready but held: the gate is still open.
+        assert.deepStrictEqual(spoken(call), []);
+        call.session.say("Done: the rows are 28 pixels now.", "utt-1");
+        const heard = yield* Fiber.join(fiber);
+        assert.isUndefined(heard.reacted);
+        assert.deepStrictEqual(spoken(call), [
+          SENT_CONFIRMATION,
+          "Done: the rows are 28 pixels now.",
+        ]);
+        yield* TestClock.adjust(REACTION_GATE);
+        assert.strictEqual(call.local.speech(0).length, 2, "no reaction after the gate either");
       }),
     );
 
-    it.effect("falls back to today's call when the reaction is too slow", () =>
+    it.effect("fills the wait with the reaction when the agent's reply is slow", () =>
+      Effect.gen(function* () {
+        const { local, closed } = withBrain(() =>
+          Effect.succeed("Got it, asking the agent why you keep getting cut off.").pipe(
+            Effect.delay("700 millis"),
+          ),
+        );
+        const call = yield* start(local);
+        const fiber = yield* hearing(call, words);
+        yield* TestClock.adjust("100 millis");
+        call.session.say(SENT_CONFIRMATION, "utt-1");
+        yield* TestClock.adjust("1899 millis");
+        assert.isUndefined(fiber.pollUnsafe());
+        assert.deepStrictEqual(spoken(call), []);
+        yield* TestClock.adjust("1 millis");
+        const heard = yield* Fiber.join(fiber);
+        assert.deepStrictEqual(heard, { text: words, echo: false, turn: true, reacted: true });
+        // The confirmation is dropped: the reaction already said the turn landed.
+        assert.deepStrictEqual(call.local.speech(0), [
+          { id: 1, text: "Got it, asking the agent why you keep getting cut off." },
+        ]);
+        call.session.say("I found it: the turn timer was too short.", "utt-1");
+        assert.deepStrictEqual(call.local.speech(1), [
+          { id: 2, text: "I found it: the turn timer was too short." },
+        ]);
+        // The reaction coming back through the mic is echo, not a new turn.
+        const echo = yield* call.local.hear(
+          encoder.encode("asking the agent why you keep getting cut off"),
+        );
+        assert.isTrue(echo.echo);
+        assert.isFalse(echo.turn);
+        call.session.close();
+        assert.strictEqual(closed(), 1);
+      }),
+    );
+
+    it.effect("falls back to today's call when the reaction isn't ready by the gate", () =>
       Effect.gen(function* () {
         const { local } = withBrain(() => Effect.never);
         const call = yield* start(local);
-        const fiber = yield* Effect.forkChild(
-          call.local.hear(encoder.encode("check whether the tests passed")),
-        );
+        const fiber = yield* hearing(call, "check whether the tests passed");
         yield* TestClock.adjust("100 millis");
         call.session.say(SENT_CONFIRMATION, "utt-1");
-        yield* TestClock.adjust("1400 millis");
+        yield* TestClock.adjust(REACTION_GATE);
         const heard = yield* Fiber.join(fiber);
         assert.deepStrictEqual(heard, {
           text: "check whether the tests passed",
           echo: false,
           turn: true,
         });
+        assert.deepStrictEqual(spoken(call), [SENT_CONFIRMATION]);
+      }),
+    );
+
+    it.effect("skips the reaction while Haiku is still answering the turn before", () =>
+      Effect.gen(function* () {
+        const { local, asked } = withBrain(() => Effect.never);
+        const call = yield* start(local);
+        const first = yield* hearing(call, "check whether the tests passed");
+        yield* TestClock.adjust(REACTION_GATE);
+        yield* Fiber.join(first);
+        // No gate this time: the turn is sent and answered at once, and Haiku isn't asked.
+        const heard = yield* call.local.hear(encoder.encode("and look at the lint errors too"));
+        assert.isTrue(heard.turn);
+        assert.isUndefined(heard.reacted);
+        assert.deepStrictEqual(asked, ["check whether the tests passed"]);
         assert.deepStrictEqual(
           call.events.filter((event) => event.type === "delegation").map((event) => event.text),
-          ["check whether the tests passed"],
-        );
-        assert.deepStrictEqual(
-          call.local.speech(0).map((item) => item.text),
-          [SENT_CONFIRMATION],
+          ["check whether the tests passed", "and look at the lint errors too"],
         );
       }),
     );
@@ -348,7 +468,9 @@ describe("local engine", () => {
         ] satisfies Array<VoiceBrain["react"]>) {
           const { local } = withBrain(react);
           const call = yield* start(local);
-          const heard = yield* call.local.hear(encoder.encode("look at the cut off bug"));
+          const fiber = yield* hearing(call, "look at the cut off bug");
+          yield* TestClock.adjust(REACTION_GATE);
+          const heard = yield* Fiber.join(fiber);
           assert.isUndefined(heard.reacted);
           assert.deepStrictEqual(call.local.speech(0), []);
           assert.deepStrictEqual(

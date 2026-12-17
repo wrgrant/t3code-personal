@@ -149,4 +149,43 @@ describe("call voice", () => {
       );
     }),
   );
+
+  it.effect(
+    "speaks at Read aloud's speed: in the model when it takes one, else played faster",
+    () =>
+      Effect.gen(function* () {
+        const asked: Array<string> = [];
+        const speedApplied = (model: string) => model === "kokoro-82m";
+        const voiceFor = (model: string) =>
+          makeCallVoice({
+            plan: planCallVoice([kokoro, qwen], { model, voice: "" }),
+            synthesize: (pick, text) => {
+              asked.push(`${pick.model}:${text}`);
+              return Effect.succeed(encode(pick, text));
+            },
+            speed: 1.5,
+            speedApplied,
+          })!;
+        const qwenVoice = voiceFor("qwen3-tts-0.6b");
+        assert.strictEqual(qwenVoice.playbackRate?.(), 1.5);
+        assert.strictEqual(qwenVoice.key(), "qwen3-tts-0.6b:female-1");
+        const kokoroVoice = voiceFor("kokoro-82m");
+        assert.strictEqual(kokoroVoice.playbackRate?.(), 1);
+        // Kokoro bakes the speed into its clips, so cached cues are kept per speed.
+        assert.strictEqual(kokoroVoice.key(), "kokoro-82m:af_heart@1.5");
+        // Items and every answer tell the client the rate, so reactions, replies and cues all play at it.
+        const local = makeLocalEngine({
+          transcribe: (pcm) => Effect.succeed(decoder.decode(pcm)),
+          voice: Effect.succeed(qwenVoice),
+        });
+        const session = yield* local.engine.start({ apiKey: null, sdpOffer: "", instructions: "" });
+        session.say("The build passes.", null);
+        assert.deepStrictEqual(local.session(session.id)!.speech(0), [
+          { id: 1, text: "The build passes.", rate: 1.5 },
+        ]);
+        const heard = yield* local.session(session.id)!.hear(new TextEncoder().encode("thanks"));
+        assert.strictEqual(heard.rate, 1.5);
+        session.close();
+      }),
+  );
 });

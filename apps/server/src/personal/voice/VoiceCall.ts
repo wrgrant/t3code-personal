@@ -60,6 +60,9 @@ const END_TURN_ROUTE = "/api/personal/voice/end-turn";
 const LOCAL_HEAR_ROUTE = "/api/personal/voice/local/hear";
 const LOCAL_SPEECH_ROUTE = "/api/personal/voice/local/speech";
 const LOCAL_AUDIO_ROUTE = "/api/personal/voice/local/audio";
+const LOCAL_AUDIO_PART_ROUTE = "/api/personal/voice/local/audio-part";
+/** Said once at call start and thrown away: the model's first synthesis pays its warm-up. */
+const WARM_UP_TEXT = "Ready.";
 /** A turn cue's clip in the call's voice (`turnCues.ts`): no transcript, no message. */
 const LOCAL_CUE_ROUTE = "/api/personal/voice/local/cue";
 
@@ -156,14 +159,25 @@ const make = Effect.gen(function* () {
     Effect.map((catalog) =>
       catalog.models
         .filter((model) => model.install?.state === "installed")
-        .map((model) => ({ id: model.id, name: model.name, voices: model.voices })),
+        .map((model) => ({
+          id: model.id,
+          name: model.name,
+          voices: model.voices,
+          speedApplied: model.speedAppliedByProvider !== false,
+        })),
     ),
   );
-  const synthesize = Effect.fn("synthesize")(function* (voice: CallVoicePick, text: string) {
+  const synthesize = Effect.fn("synthesize")(function* (
+    voice: CallVoicePick,
+    text: string,
+    speed: number,
+    onBytes?: (bytes: Uint8Array) => void,
+  ) {
     const parts = yield* synthesis
-      .stream({ text, model: voice.model, voice: voice.voice, speed: 1.1, language: "en" })
+      .stream({ text, model: voice.model, voice: voice.voice, speed, language: "en" })
       .pipe(
         Stream.filter((part): part is Uint8Array => part instanceof Uint8Array),
+        Stream.tap((part) => Effect.sync(() => onBytes?.(part))),
         Stream.runCollect,
         Effect.mapError((error) => ({ message: error.message })),
       );
@@ -183,14 +197,29 @@ const make = Effect.gen(function* () {
     ),
     // The model and voice Read aloud uses (Settings › Voice), with Kokoro standing by.
     voice: Effect.gen(function* () {
-      const { localVoiceModel, localVoice } = VoiceSettings.current();
-      const plan = planCallVoice(yield* installedVoices, {
+      const { localVoiceModel, localVoice, localVoiceSpeed } = VoiceSettings.current();
+      const installed = yield* installedVoices;
+      const plan = planCallVoice(installed, {
         model: localVoiceModel,
         voice: localVoice,
       });
-      // Loads the model while the call connects, so the first reply starts sooner.
-      if (plan.chosen !== null) yield* Effect.forkDetach(synthesis.prepare(plan.chosen.model));
-      return makeCallVoice({ plan, synthesize });
+      // Loads the model and pays its first-synthesis warm-up (Qwen3-TTS: about 10 s and 6 s)
+      // while the call connects, so the first reply starts at once.
+      if (plan.chosen !== null)
+        yield* Effect.forkDetach(
+          synthesis.prepare(plan.chosen.model).pipe(
+            Effect.andThen(synthesize(plan.chosen, WARM_UP_TEXT, localVoiceSpeed)),
+            Effect.catchCause(() => Effect.void),
+          ),
+        );
+      // Read aloud's speed: a model that takes one speaks at it, the client plays the rest faster.
+      return makeCallVoice({
+        plan,
+        synthesize: (pick, text, onBytes) => synthesize(pick, text, localVoiceSpeed, onBytes),
+        speed: localVoiceSpeed,
+        speedApplied: (model) =>
+          installed.find((entry) => entry.id === model)?.speedApplied !== false,
+      });
     }).pipe(Effect.catchCause(() => Effect.succeed(null))),
     // Fillers stay in what's heard ("um" says he hasn't finished) and leave what's sent.
     transcribe: (pcm) =>
@@ -410,6 +439,45 @@ const localRoutes = (
             ),
           ),
         ),
+    ),
+    // The same audio as it is synthesized, for a client that plays it as it comes.
+    localRoute(
+      localSession,
+      "GET",
+      LOCAL_AUDIO_PART_ROUTE,
+      AuthOrchestrationReadScope,
+      (session, request) => {
+        const id = Number(searchParam(request.url, "id"));
+        return session.audioPart(id, Number(searchParam(request.url, "from")) || 0).pipe(
+          Effect.tap((part) =>
+            part?.done === true
+              ? session.audio(id).pipe(
+                  Effect.tap((mp3) =>
+                    Effect.sync(() => {
+                      const text = session.speech(id - 1).find((item) => item.id === id)?.text;
+                      if (mp3 !== null) recorder.reply(session.id, mp3, text);
+                    }),
+                  ),
+                  Effect.ignore,
+                )
+              : Effect.void,
+          ),
+          Effect.map((part) =>
+            part === null
+              ? HttpServerResponse.text("Not Found", { status: 404 })
+              : HttpServerResponse.jsonUnsafe({
+                  mp3: Buffer.from(part.mp3).toString("base64"),
+                  next: part.next,
+                  done: part.done,
+                }),
+          ),
+          Effect.catch((error) =>
+            Effect.succeed(
+              HttpServerResponse.jsonUnsafe({ error: error.message }, { status: 502 }),
+            ),
+          ),
+        );
+      },
     ),
   );
 

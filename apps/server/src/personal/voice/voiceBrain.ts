@@ -7,13 +7,17 @@ import * as Effect from "effect/Effect";
 
 /**
  * A local call's voice track: one warm `claude -p` (Haiku) per call, on the signed-in CLI, says one
- * short acknowledgement of each turn. His words still go to the agent verbatim; a late, failed or
- * outcome-claiming reaction is dropped, and today's "received" cue plays instead.
+ * short acknowledgement of a turn only when the agent's own reply is slow (`REACTION_GATE`). His
+ * words still go to the agent verbatim; a failed or outcome-claiming reaction is dropped, and
+ * today's "received" cue plays instead.
  */
 
 export const VOICE_BRAIN_MODEL = "claude-haiku-5-5";
-/** A reaction later than this is dropped and the call carries on as it would without one. */
-export const REACTION_TIMEOUT = Duration.millis(1_500);
+/**
+ * How long after a turn ends the agent's reply has to start before a reaction fills the silence.
+ * A reply first, or a reaction not ready by then, and no reaction is spoken.
+ */
+export const REACTION_GATE = Duration.millis(2_000);
 /** A reaction longer than this many words is talking, not acknowledging. */
 const MAX_REACTION_WORDS = 25;
 
@@ -79,18 +83,13 @@ export interface VoiceBrain {
 }
 
 /**
- * A reaction to say, within `timeout`, or null: no reaction wanted, a slow or failed model, or a
- * reaction that claims an outcome. Never fails.
+ * A reaction to say, or null: no reaction wanted, a failed model, or a reaction that claims an
+ * outcome. Never fails; how long to wait for it is the caller's gate.
  */
-export const reactWithin = (
-  brain: VoiceBrain,
-  turn: string,
-  timeout: Duration.Input = REACTION_TIMEOUT,
-): Effect.Effect<string | null> =>
+export const reactTo = (brain: VoiceBrain, turn: string): Effect.Effect<string | null> =>
   shouldReact(turn)
     ? brain.react(turn).pipe(
         Effect.map(cleanReaction),
-        Effect.timeoutOrElse({ duration: timeout, orElse: () => Effect.succeed(null) }),
         Effect.catchCause(() => Effect.succeed(null)),
       )
     : Effect.succeed(null);

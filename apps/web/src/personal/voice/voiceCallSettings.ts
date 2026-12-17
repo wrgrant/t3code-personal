@@ -26,7 +26,7 @@ export const DEFAULT_DYNAMIC_TURN = true;
 export const DEFAULT_FAST_ANSWERS = false;
 /** Keep call audio for tuning the turn judge (the voice turn lab). On by default. */
 export const DEFAULT_KEEP_CALL_AUDIO = true;
-/** Voice reactions: on a local call, a fast model acknowledges each turn. On by default. */
+/** Voice reactions: on a local call, a fast model fills a long wait for the agent. On by default. */
 export const DEFAULT_VOICE_REACTIONS = true;
 
 export interface VoiceCallSettings {
@@ -41,7 +41,7 @@ export interface VoiceCallSettings {
   readonly fastAnswers?: boolean;
   /** His mic audio is kept on the server for the voice turn lab; older saved settings lack it. */
   readonly keepCallAudio?: boolean;
-  /** A fast model acknowledges each turn on a local call; older saved settings lack it. */
+  /** A fast model fills a long wait on a local call; older saved settings lack it. */
   readonly voiceReactions?: boolean;
 }
 
@@ -68,8 +68,16 @@ export const useVoiceCallSettings = create<VoiceCallSettings>()(
  * the fork server so calls on the desktop and the phone speak with it; null leaves the server's.
  */
 export function localCallVoice(
-  readAloud: Pick<ReadAloudSettings, "provider" | "model" | "voice">,
-): { readonly localVoiceModel: string; readonly localVoice: string } | null {
+  readAloud: Pick<ReadAloudSettings, "provider" | "model" | "voice" | "speed">,
+): {
+  readonly localVoiceModel: string;
+  readonly localVoice: string;
+  readonly localVoiceSpeed: number;
+} | null {
   if (readAloud.provider !== "local") return null;
-  return { localVoiceModel: readAloud.model, localVoice: readAloud.voice };
+  return {
+    localVoiceModel: readAloud.model,
+    localVoice: readAloud.voice,
+    localVoiceSpeed: readAloud.speed,
+  };
 }

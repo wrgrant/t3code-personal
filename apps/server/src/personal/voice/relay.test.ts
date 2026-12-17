@@ -84,6 +84,43 @@ describe("voice relay: thread events to speech", () => {
     assert.deepStrictEqual(spoken, ["Fixed the bug in parse(). See a file for details."]);
   });
 
+  it("says a streaming reply a sentence at a time, each once, as the agent writes it", () => {
+    const { spoken } = fold([
+      run("run-1", "running"),
+      reply("m1", "I found it", true),
+      reply("m1", "I found it: the timer was too short. I raised", true),
+      reply("m1", "I found it: the timer was too short. I raised it to ninety seconds.", true),
+      reply(
+        "m1",
+        "I found it: the timer was too short. I raised it to ninety seconds.\n\n```ts\nconst a",
+        true,
+      ),
+      reply(
+        "m1",
+        "I found it: the timer was too short. I raised it to ninety seconds.\n\n```ts\nconst a = 1;\n```\n\nThe build passes.",
+      ),
+      run("run-1", "completed"),
+    ]);
+    assert.deepStrictEqual(spoken, [
+      "I found it: the timer was too short.",
+      "I raised it to ninety seconds.",
+      "The build passes.",
+    ]);
+  });
+
+  it("never says a voice marker that is still being written", () => {
+    const fast = { ...initialRelayState, fast: true };
+    const { spoken } = fold(
+      [
+        reply("m1", "Checking the build now. [[contin", true),
+        reply("m1", "Checking the build now. [[continue: run the full suite.]]", true),
+        reply("m1", "Checking the build now. [[continue: run the full suite.]]"),
+      ],
+      fast,
+    );
+    assert.deepStrictEqual(spoken, ["Checking the build now."]);
+  });
+
   it("trims a long reply to its first sentences", () => {
     const long = Array.from({ length: 60 }, (_, i) => `Sentence number ${i} is here.`).join(" ");
     const summary = spokenSummary(long, 120);

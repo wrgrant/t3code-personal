@@ -17,6 +17,16 @@ import type {
 export interface VoicePlayer {
   /** Plays base64 MP3; resolves when it ends or is stopped, rejects when it can't play. */
   readonly play: (mp3: string) => Promise<void>;
+  /**
+   * Plays one MP3 as its parts arrive (base64): `first`, then each `next` until it gives null.
+   * Resolves when it ends or is stopped. Optional; a player without it plays whole clips.
+   */
+  readonly playStream?: (first: string, next: () => Promise<string | null>) => Promise<void>;
+  /**
+   * Plays every clip, stream and cue from now on this much faster, pitch kept. Optional; a player
+   * without it plays at 1.
+   */
+  readonly setRate?: (rate: number) => void;
   readonly stop: () => void;
   /**
    * Turns the playing clip down (`true`) or back up, at once: barge-in's first 100 ms, before
@@ -98,6 +108,32 @@ export function createLocalVoiceLoop(input: {
   // William is mid-utterance: nothing new starts playing until he stops.
   let userSpeaking = false;
   let detectorRef: { setPlaying: (playing: boolean) => void } | null = null;
+  /**
+   * Each item's audio, asked for before its turn to play: the next item is fetched (and, on the
+   * server, already synthesized) while this one plays, so it starts the moment this one ends.
+   */
+  const fetched = new Map<number, ItemSource>();
+  const streams = input.routes.audioPart !== undefined && input.player.playStream !== undefined;
+  const fetchItem = (id: number): ItemSource => {
+    let source = fetched.get(id);
+    if (source === undefined) {
+      source = streams ? openPartStream(input.routes, id) : clipSource(input.routes, id);
+      fetched.set(id, source);
+    }
+    return source;
+  };
+  /** Forgets fetched audio for items that won't play. */
+  const dropFetched = (through: number) => {
+    for (const [id, source] of fetched)
+      if (id <= through) {
+        source.cancel();
+        fetched.delete(id);
+      }
+  };
+  const prefetch = () => {
+    const next = queue.find((item) => item.id > skipThrough);
+    if (next !== undefined) fetchItem(next.id);
+  };
   let playbackProblem = false;
   const playbackFailed = (what: string, error: unknown) => {
     playbackProblem = true;
@@ -155,6 +191,7 @@ export function createLocalVoiceLoop(input: {
       routes.hear(pcm, continues, alsoSaid.length > 0 ? alsoSaid : undefined).then(
         (result) => {
           if (stopped) return;
+          if (result !== undefined) player.setRate?.(result.rate ?? 1);
           after?.(result);
           if (continues) return;
           if (result?.turn === true) cues?.turnAccepted(result.reacted === true);
@@ -192,6 +229,7 @@ export function createLocalVoiceLoop(input: {
       // Barge-in: William talking stops the voice and drops what it had queued.
       skipThrough = Math.max(lastSeen, playingItem ?? 0);
       queue = [];
+      dropFetched(skipThrough);
       playingItem = null;
       realPlaying = false;
       detector.setPlaying(false);
@@ -207,6 +245,7 @@ export function createLocalVoiceLoop(input: {
       if (!continues) {
         skipThrough = Math.max(skipThrough, lastSeen);
         queue = [];
+        dropFetched(skipThrough);
       }
       post(pcm, continues);
     },
@@ -220,12 +259,20 @@ export function createLocalVoiceLoop(input: {
     if (item === undefined) return;
     if (item.id <= skipThrough) return playNext();
     playingItem = item.id;
-    const mp3 = await routes.audio(item.id).catch(() => null);
+    const source = fetchItem(item.id);
+    let first = await source.first();
+    // A server without parts, or a stream that failed before any audio: the whole clip.
+    const whole = source.kind === "stream" && first === null;
+    if (whole && !stopped && playingItem === item.id)
+      first = await routes.audio(item.id).catch(() => null);
     if (stopped || playingItem !== item.id) return;
-    if (mp3 === null) {
+    if (first === null) {
+      fetched.delete(item.id);
       playingItem = null;
       return playNext();
     }
+    prefetch();
+    player.setRate?.(item.rate ?? 1);
     // Real audio preempts a cue: the cue stops before the reply starts.
     cues?.realAudioStarting();
     realPlaying = true;
@@ -240,7 +287,11 @@ export function createLocalVoiceLoop(input: {
       cues?.realAudioEnded();
       void playNext();
     }, PLAYBACK_GUARD_MS);
-    const played = await player.play(mp3).then(
+    const playing =
+      source.kind === "stream" && !whole && player.playStream !== undefined
+        ? player.playStream(first, source.next)
+        : player.play(first);
+    const played = await playing.then(
       () => true,
       (error: unknown) => {
         playbackFailed("the reply", error);
@@ -248,6 +299,7 @@ export function createLocalVoiceLoop(input: {
       },
     );
     timers.clearTimeout(guard as never);
+    fetched.delete(item.id);
     if (played && playbackProblem && playingItem === item.id) {
       playbackProblem = false;
       input.onPlaybackProblem?.(null);
@@ -267,7 +319,10 @@ export function createLocalVoiceLoop(input: {
       lastSeen = Math.max(lastSeen, item.id);
       if (item.id > skipThrough) queue.push(item);
     }
-    if (playingItem !== null) input.onSpeaking();
+    if (playingItem !== null) {
+      input.onSpeaking();
+      prefetch();
+    }
     void playNext();
     loadCue();
     if (!stopped) timer = timers.setTimeout(() => void poll(), input.pollMs ?? POLL_MS);
@@ -292,7 +347,73 @@ export function createLocalVoiceLoop(input: {
       stopped = true;
       if (timer !== undefined) timers.clearTimeout(timer as never);
       playingItem = null;
+      dropFetched(Number.POSITIVE_INFINITY);
       player.stop();
+    },
+  };
+}
+
+/** One item's audio as the loop plays it: a whole clip, or parts as they are synthesized. */
+type ItemSource =
+  | {
+      readonly kind: "clip";
+      /** The clip; null when there is none. */
+      readonly first: () => Promise<string | null>;
+      readonly cancel: () => void;
+    }
+  | {
+      readonly kind: "stream";
+      /** The first part with audio; null when the item has none (or the server no parts). */
+      readonly first: () => Promise<string | null>;
+      /** Each later part, in order; null at the end. */
+      readonly next: () => Promise<string | null>;
+      readonly cancel: () => void;
+    };
+
+function clipSource(routes: LocalVoiceRoutes, id: number): ItemSource {
+  const mp3 = routes.audio(id).catch(() => null);
+  return { kind: "clip", first: () => mp3, cancel: () => undefined };
+}
+
+/** Reads an item's parts from the server ahead of the player, keeping them until asked for. */
+function openPartStream(routes: LocalVoiceRoutes, id: number): ItemSource {
+  const parts: Array<string> = [];
+  let ended = false;
+  let cancelled = false;
+  let read = 0;
+  let wake: (() => void) | null = null;
+  const woken = () => {
+    const resume = wake;
+    wake = null;
+    resume?.();
+  };
+  void (async () => {
+    let from = 0;
+    while (!ended && !cancelled) {
+      const part = await routes.audioPart!(id, from).catch(() => null);
+      if (part === null) ended = true;
+      else {
+        if (part.mp3 !== "") parts.push(part.mp3);
+        from = part.next;
+        ended = part.done;
+      }
+      woken();
+    }
+  })();
+  const next = async (): Promise<string | null> => {
+    while (read >= parts.length && !ended && !cancelled)
+      await new Promise<void>((resolve) => {
+        wake = resolve;
+      });
+    return !cancelled && read < parts.length ? parts[read++]! : null;
+  };
+  return {
+    kind: "stream",
+    first: next,
+    next,
+    cancel: () => {
+      cancelled = true;
+      woken();
     },
   };
 }

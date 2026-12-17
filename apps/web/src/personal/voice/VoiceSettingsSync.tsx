@@ -23,23 +23,23 @@ import {
 
 let server: EnvironmentId | null = null;
 let applying = false;
-/** Read aloud's local model and voice, and the server's copy of them, as `model\nvoice`. */
+/** Read aloud's local model, voice and speed, and the server's copy, as `model\nvoice\nspeed`. */
 let wantedVoice: string | null = null;
 let serverVoice: string | null = null;
 
 const voiceKey = (body: unknown) => {
   const settings = readVoiceSettings(body);
-  return `${settings.localVoiceModel}\n${settings.localVoice}`;
+  return `${settings.localVoiceModel}\n${settings.localVoice}\n${settings.localVoiceSpeed}`;
 };
 
 /** Sends Read aloud's local voice when the server's copy differs. */
 function pushLocalVoice() {
   if (server === null || wantedVoice === null || wantedVoice === serverVoice) return;
-  const [localVoiceModel, localVoice] = wantedVoice.split("\n");
+  const [localVoiceModel, localVoice, speed] = wantedVoice.split("\n");
   serverVoice = wantedVoice;
   void requestEnvironmentRoute(server, VOICE_SETTINGS_ROUTE, {
     method: "POST",
-    body: JSON.stringify({ localVoiceModel, localVoice }),
+    body: JSON.stringify({ localVoiceModel, localVoice, localVoiceSpeed: Number(speed) }),
   }).catch(() => {
     serverVoice = null;
   });
@@ -75,13 +75,16 @@ function apply(body: unknown) {
  * Keeps Settings › Personal › Voice calls in step with the fork server's copy, which the phone
  * shares: reads it on start and whenever the window comes back, and sends each change made here.
  * A server without the route leaves the window's own saved choice in charge. Read aloud's local
- * model and voice go along, so local calls speak with them.
+ * model, voice and speed go along, so local calls speak with them.
  */
 export function VoiceSettingsSync() {
   const readAloud = useClientSettings((value) => value.readAloud);
   const hydrated = useClientSettingsHydrated();
   const choice = hydrated ? localCallVoice(readAloud) : null;
-  const choiceKey = choice === null ? null : `${choice.localVoiceModel}\n${choice.localVoice}`;
+  const choiceKey =
+    choice === null
+      ? null
+      : `${choice.localVoiceModel}\n${choice.localVoice}\n${choice.localVoiceSpeed}`;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sends Read aloud's local voice to the fork server, which has no push channel
   useEffect(() => {
     wantedVoice = choiceKey;

@@ -40,6 +40,7 @@ import {
   type LocalSynthesisModel,
 } from "./localSynthesisWorker.ts";
 import { speechSentenceSpans, supertonicText } from "./synthesisAudio.ts";
+import { voiceLanguage } from "../personal/voice/voiceLanguage.ts";
 
 /** A preset the model names itself, one it reads from its own file, or a speaker it imitates. */
 type LocalVoice = {
@@ -1821,7 +1822,7 @@ const make = Effect.gen(function* () {
     const language =
       definition.takesLanguage === false
         ? undefined
-        : localSynthesisLanguage(request.language, model.languages);
+        : localSynthesisLanguage(voiceLanguage(request.language, voice.id), model.languages);
     const lines = speechSentenceSpans(request.text)
       .map((line) => ({ ...line, text: definition.speakable?.(line.text) ?? line.text }))
       .filter((line) => line.text.trim());

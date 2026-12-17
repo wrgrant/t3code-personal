@@ -20,6 +20,8 @@ export interface InstalledVoiceModel {
   readonly id: string;
   readonly name: string;
   readonly voices: ReadonlyArray<string>;
+  /** The model synthesizes at a given speed (Kokoro); otherwise the client plays it faster. */
+  readonly speedApplied?: boolean;
 }
 
 export interface CallVoicePick {
@@ -83,37 +85,58 @@ export function planCallVoice(
  */
 export function makeCallVoice(options: {
   readonly plan: CallVoicePlan;
+  /** The whole MP3; `onBytes` gets each part as it is synthesized. */
   readonly synthesize: (
     voice: CallVoicePick,
     text: string,
+    onBytes?: (bytes: Uint8Array) => void,
   ) => Effect.Effect<Uint8Array, LocalVoiceError>;
   readonly startTimeout?: Duration.Input;
+  /** Read aloud's speed; 1 when omitted. */
+  readonly speed?: number;
+  /** Whether a model synthesizes at `speed` itself; omitted, every model does. */
+  readonly speedApplied?: (model: string) => boolean;
 }): LocalCallVoice | null {
   const { plan, synthesize } = options;
+  const speed = options.speed ?? 1;
+  const applies = (pick: CallVoicePick) => options.speedApplied?.(pick.model) ?? true;
   if (plan.chosen === null) return null;
   const startTimeout = options.startTimeout ?? CALL_VOICE_START_TIMEOUT;
   let current: CallVoicePick = plan.chosen;
   let notice = plan.notice;
   let started = false;
-  const fallBack = (fallback: CallVoicePick, from: CallVoicePick, why: string, text: string) =>
+  const fallBack = (
+    fallback: CallVoicePick,
+    from: CallVoicePick,
+    why: string,
+    text: string,
+    onBytes: ((bytes: Uint8Array) => void) | undefined,
+  ) =>
     Effect.suspend(() => {
       if (current === from) {
         current = fallback;
         notice = `${from.name} ${why}; speaking with ${fallback.name}.`;
       }
       return Effect.logWarning("Call voice fell back", { from: from.model, why }).pipe(
-        Effect.andThen(synthesize(current, text)),
+        Effect.andThen(synthesize(current, text, onBytes)),
       );
     });
   return {
-    key: () => `${current.model}:${current.voice}`,
+    // Cue clips are cached per voice, and per speed for a model that bakes the speed in.
+    key: () =>
+      `${current.model}:${current.voice}${applies(current) && speed !== 1 ? `@${speed}` : ""}`,
+    playbackRate: () => (applies(current) ? 1 : speed),
     notice: () => notice,
-    synthesize: (text) =>
+    synthesize: (text, onBytes) =>
       Effect.suspend(() => {
         const voice = current;
         const fallback = plan.fallback;
-        if (started || fallback === null || voice !== plan.chosen) return synthesize(voice, text);
-        return synthesize(voice, text).pipe(
+        if (started || fallback === null || voice !== plan.chosen)
+          return synthesize(voice, text, onBytes);
+        // Nothing reaches the client until the chosen voice has spoken once, so a fallback
+        // never follows the start of a clip in another voice.
+        const held: Array<Uint8Array> = [];
+        return synthesize(voice, text, (bytes) => held.push(bytes)).pipe(
           Effect.timeoutOrElse({
             duration: startTimeout,
             orElse: () => Effect.fail({ message: SLOW }),
@@ -122,6 +145,7 @@ export function makeCallVoice(options: {
             onSuccess: (mp3) =>
               Effect.sync(() => {
                 if (current === voice) started = true;
+                for (const bytes of held) onBytes?.(bytes);
                 return mp3;
               }),
             onFailure: (error) =>
@@ -130,6 +154,7 @@ export function makeCallVoice(options: {
                 voice,
                 error.message === SLOW ? "was too slow to start" : "couldn't speak",
                 text,
+                onBytes,
               ),
           }),
         );

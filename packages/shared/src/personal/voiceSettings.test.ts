@@ -21,4 +21,13 @@ describe("voice settings", () => {
       localVoice: "",
     });
   });
+
+  it("keeps Read aloud's speed for calls, within its range", () => {
+    expect(DEFAULT_VOICE_SETTINGS.localVoiceSpeed).toBe(1.1);
+    const saved = readVoiceSettings({ localVoiceSpeed: 1.5 });
+    expect(saved.localVoiceSpeed).toBe(1.5);
+    // A client posting only its own settings keeps it; nonsense is ignored.
+    expect(readVoiceSettings({ engine: "local" }, saved).localVoiceSpeed).toBe(1.5);
+    expect(readVoiceSettings({ localVoiceSpeed: 4 }, saved).localVoiceSpeed).toBe(1.5);
+  });
 });

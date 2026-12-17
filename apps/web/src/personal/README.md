@@ -1257,11 +1257,22 @@ option's number or label answers a question. Anything unclear is asked again, ne
   - **On this computer** ($0, nothing leaves the machine): the renderer finds each utterance
     with energy voice-activity detection over the shared PCM worklet (`packages/shared/src/personal/voiceCall/utteranceDetector.ts`) and
     posts its 16 kHz PCM to `/api/personal/voice/local/hear`; the server transcribes it with the
-    speech service's model (Parakeet). What the voice says is listed at `/local/speech` and
-    synthesized at `/local/audio` by the model and voice Read aloud uses when it reads with a
-    local model (the desktop sends them to the shared voice settings; Kokoro when none is
-    chosen). When the chosen model isn't installed, fails or takes over 10 s to start, the call
-    speaks with Kokoro and the call bar says so (`callVoice.ts`); the renderer plays it and stops the moment William talks over it (barge-in).
+    speech service's model (Parakeet). The agent's reply is said a sentence at a time as it
+    streams into the thread (`settledText` in `relay.ts`; another agent's reply waits until it is
+    finished). What the voice says is listed at `/local/speech`, and each item is synthesized the
+    moment it is said, one at a time in order, by the model, voice and speed Read aloud uses when
+    it reads with a local model (the desktop sends them to the shared voice settings; Kokoro at
+    1.1 when none is chosen). A model that takes a speed (Kokoro) speaks at it; for one that
+    doesn't (Qwen3-TTS) each item and hear answer carry `rate`, and the client plays clips and
+    cues that much faster with the pitch kept. `/local/audio-part` serves an item's MP3 as it is
+    synthesized and the desktop appends it to a MediaSource on its audio element
+    (`elementPlayer.ts`); `/local/audio` serves the whole clip, which the phone plays. Either way
+    the next item is fetched while one plays, so sentences follow with no gap, and a new turn
+    drops what was queued, on the server and the client. The model loads and pays its first
+    synthesis (Qwen3-TTS 0.6B: about 10 s and 6 s) at call start. When the chosen model isn't
+    installed, fails or takes over 10 s to start, the call speaks with Kokoro and the call bar
+    says so (`callVoice.ts`); the renderer stops the voice the moment William talks over it
+    (barge-in). Bench, run by hand with no audio: `node scripts/personal/voice-speech-bench.ts`.
     Speech must be louder while the voice plays, and an utterance made mostly of the voice's own
     recent words is dropped as echo (`localEngine.ts`).
   - **OpenAI API key** (fallback, needs the OpenAI speech key in Settings › Voice): GPT-Live
@@ -1352,13 +1363,18 @@ option's number or label answers a question. Anything unclear is asked again, ne
   Personal › Voice calls › Voice reactions, `voiceReactions` in the shared voice settings, on by
   default): one warm `claude -p` process per call (Haiku 5.5, low effort, no tools, MCP, settings
   or saved session, on the signed-in CLI with any `ANTHROPIC_API_KEY` removed) starts at ring time
-  and says one short sentence reflecting each turn ("Got it, asking the agent about the build").
-  `hear` sends the turn to the thread first, verbatim, then waits at most 1.5 s for the reaction and
-  answers `reacted: true`, so the client skips its "received" cue. The broker's "Sent to the
-  agent." for that turn is held while the reaction comes and dropped once it is spoken. Stop,
-  approvals, yes or no and turns under three words get no reaction. A reaction that is slow,
-  failed, longer than 25 words or claims an outcome, cause, time or decision (`promisesOutcome`) is
-  dropped and the call behaves as before. The process ends at hang-up. Latency harness, run by
+  and only fills a long wait with one short sentence reflecting the turn ("Got it, asking the agent
+  about the build"). `hear` sends the turn to the thread first, verbatim, and starts Haiku beside
+  the agent, then holds the broker's lines for that turn until `REACTION_GATE` (2 s): the agent's
+  first reply line before then opens the gate and no reaction is said; otherwise a reaction ready
+  by the gate is said and `hear` answers `reacted: true`, so the client skips its "received" cue,
+  and the held "Sent to the agent." is dropped. A reaction already playing is never cut: the
+  reply's first sentence is synthesized meanwhile and follows it with no gap. Each turn logs
+  "Voice reaction" with `gateMs`, `reactionMs` and `outcome` (`reply-first`, `spoken`,
+  `not-ready`, `dropped`, `skipped-busy`). While Haiku is still answering an earlier turn, the
+  next turn gets no reaction. Stop, approvals, yes or no and turns under three words get no
+  reaction. A reaction that failed, is longer than 25 words or claims an outcome, cause, time or
+  decision (`promisesOutcome`) is dropped and the call behaves as before. The process ends at hang-up. Latency harness, run by
   hand: `node scripts/personal/voice-reaction-harness.ts <report.md>`; receipt in the vault at
   `outputs/t3-personal-voice-reactions/`.
 - **Cost guard:** one call at a time; three minutes with no speech either way and no agent at work
@@ -1399,6 +1415,9 @@ option's number or label answers a question. Anything unclear is asked again, ne
   `ComposerControlsBar` (the import and the mount); `ChatView` mounts `VoiceCallPill` above
   the timeline (two lines: the import and the mount); `PersonalHost` mounts `VoiceCallHost`
   (server state every 1.5 s, the floating bar); `PersonalSettingsPanel` shows `VoiceCallSection`.
+  Speech: `LocalSpeechSynthesis.ts` resolves each request's language through `voiceLanguage`
+  (one call and its import), so Kokoro's British voices get `en-gb`, which they need, for Read
+  aloud and calls alike.
 - **Why there:** the server holds the Codex login and the key and sees every thread event, so the
   renderer never sees a credential and the relay keeps working whichever window is open.
 
@@ -1418,7 +1437,7 @@ server's end reason first, so the idle hangup never shows as a cut-off.
   built: the only place a single turn's effort can differ from the run's without a model switch,
   which would rewrite the thread's saved selection. Any other turn passes through untouched.
 
-Files: `apps/server/src/personal/voice/`, `apps/web/src/personal/voice/`, `apps/server/src/server.ts`, `apps/web/src/components/ChatView.tsx`, `apps/web/src/components/chat/ComposerControlsBar.tsx`, `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`, `packages/shared/src/personal/voiceMarkers.ts`, `packages/shared/package.json`, `apps/web/src/session-logic.ts`, `apps/web/src/components/chat/TimelineAssistantRows.tsx`, `packages/client-runtime/src/state/turnItemPresentation.ts`, `apps/mobile/src/personal/threadFeed/`, `apps/mobile/src/features/threads/ThreadFeed.tsx`
+Files: `apps/server/src/personal/voice/`, `apps/web/src/personal/voice/`, `apps/server/src/server.ts`, `apps/server/src/speech/LocalSpeechSynthesis.ts`, `apps/web/src/components/ChatView.tsx`, `apps/web/src/components/chat/ComposerControlsBar.tsx`, `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`, `packages/shared/src/personal/voiceMarkers.ts`, `packages/shared/package.json`, `apps/web/src/session-logic.ts`, `apps/web/src/components/chat/TimelineAssistantRows.tsx`, `packages/client-runtime/src/state/turnItemPresentation.ts`, `apps/mobile/src/personal/threadFeed/`, `apps/mobile/src/features/threads/ThreadFeed.tsx`
 
 ### `voiceTurnLab`
 

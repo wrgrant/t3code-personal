@@ -132,7 +132,7 @@ export function VoiceCallSection() {
       <SettingsRow
         id="personal-voice-call-reactions"
         title={gt`Voice reactions`}
-        description={gt`Local voice only. Claude Haiku, on your Claude sign-in, says one short line showing it heard each turn ("Got it, asking about the build") while the agent works. It never answers or promises results, and your words still go to the agent exactly as said. When it is slow, the usual "Got it" cue plays instead. Applies from your next call. Shared with the phone.`}
+        description={gt`Local voice only. Fills long waits: when the agent hasn't started answering 2 seconds after you finish, Claude Haiku, on your Claude sign-in, says one short line showing it heard you ("Got it, asking about the build"). A quick answer plays with no reaction. It never answers or promises results, and your words still go to the agent exactly as said. Applies from your next call. Shared with the phone.`}
         control={
           <Switch
             checked={voiceReactions}

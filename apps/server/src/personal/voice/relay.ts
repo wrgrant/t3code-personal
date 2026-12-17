@@ -52,6 +52,8 @@ export interface RelayState {
   readonly fast?: boolean;
   /** The last reply said, so one repeated in the agent's next message isn't said twice. */
   readonly lastSpoken?: string;
+  /** What has been said so far of each reply still streaming, a sentence at a time. */
+  readonly streamed?: ReadonlyMap<string, string>;
 }
 
 export const initialRelayState: RelayState = {
@@ -114,6 +116,33 @@ export function voiceSpeech(
   return { speak: spokenSummary(sentences.join(" ")), tasks };
 }
 
+/**
+ * The part of a reply still streaming that won't change: up to its last finished sentence or line,
+ * and never into an open code block or a `[[…]]` voice marker.
+ */
+export function settledText(text: string): string {
+  let end = -1;
+  for (const match of text.matchAll(/[.!?…]["'”’)\]]*\s|\n/g)) end = match.index + match[0].length;
+  let settled = end < 0 ? "" : text.slice(0, end);
+  const fences = settled.split("```").length - 1;
+  if (fences % 2 === 1) settled = settled.slice(0, settled.lastIndexOf("```"));
+  const marker = settled.lastIndexOf("[[");
+  if (marker >= 0 && !settled.slice(marker).includes("]]")) settled = settled.slice(0, marker);
+  return settled;
+}
+
+/** What `speech` adds to what was already said of the same reply. */
+function rest(speech: string, said: string): string {
+  if (said === "") return speech;
+  if (speech.startsWith(said)) return speech.slice(said.length).trim();
+  // The summary changed shape as the reply grew: say only the sentences not yet said.
+  return speech
+    .split(/(?<=[.!?])\s+/)
+    .filter((sentence) => !said.includes(sentence))
+    .join(" ")
+    .trim();
+}
+
 function describeQuestion(question: OrchestrationV2UserInputQuestion): string {
   const options = question.options.map((option, index) => `${index + 1}: ${option.label}`);
   return options.length === 0
@@ -138,21 +167,43 @@ export function relayEvent(state: RelayState, event: OrchestrationV2DomainEvent)
     }
     case "message.updated": {
       const message = event.payload;
-      if (message.role !== "assistant" || message.streaming) return { state, speak: null };
+      if (message.role !== "assistant") return { state, speak: null };
       if (state.spokenMessageIds.has(message.id)) return { state, speak: null };
+      const said = state.streamed?.get(message.id) ?? "";
+      if (message.streaming) {
+        // Each finished sentence is said as it arrives, so the voice starts while the agent writes.
+        const settled = settledText(message.text);
+        if (settled === "") return { state, speak: null };
+        const { speak } = voiceSpeech(settled, state.fast === true);
+        const added = rest(speak, said);
+        // So far the same as the last reply (a fast agent's repeated commitment): wait.
+        const repeating = state.fast === true && state.lastSpoken?.startsWith(speak) === true;
+        if (added === "" || repeating || !speak.startsWith(said)) return { state, speak: null };
+        const streamed = new Map(state.streamed);
+        streamed.set(message.id, speak);
+        return { state: { ...state, streamed }, speak: added };
+      }
       const { speak, tasks } = voiceSpeech(message.text, state.fast === true);
+      const streamed = new Map(state.streamed);
+      streamed.delete(message.id);
       const spoken = {
         ...state,
+        streamed,
         spokenMessageIds: new Set([...state.spokenMessageIds, message.id]),
         ...(speak === "" ? {} : { lastSpoken: speak }),
       };
       const task = tasks.join(" Then: ");
       const follow = task === "" ? {} : { follow: { task, messageId: message.id } };
       // A fast agent often repeats its one-line commitment above the follow-up it asks for.
-      const repeated = state.fast === true && speak === state.lastSpoken;
-      if (speak === "" || repeated)
-        return { state: task === "" && !repeated ? state : spoken, speak: null, ...follow };
-      return { state: spoken, speak, ...follow };
+      const repeated = said === "" && state.fast === true && speak === state.lastSpoken;
+      const added = rest(speak, said);
+      if (added === "" || repeated)
+        return {
+          state: task === "" && !repeated && said === "" ? state : spoken,
+          speak: null,
+          ...follow,
+        };
+      return { state: spoken, speak: added, ...follow };
     }
     case "turn-item.updated": {
       const item = event.payload;

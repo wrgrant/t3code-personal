@@ -5,14 +5,12 @@ import * as NodePath from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
-import * as TestClock from "effect/testing/TestClock";
 
 import {
   cleanReaction,
   makeStreamParser,
   promisesOutcome,
-  reactWithin,
+  reactTo,
   shouldReact,
   startClaudeVoiceBrain,
   type VoiceBrain,
@@ -104,34 +102,23 @@ describe("voice brain prompt rules", () => {
   });
 });
 
-describe("reactWithin", () => {
+describe("reactTo", () => {
   it.effect("returns the cleaned reaction", () =>
     Effect.gen(function* () {
       const brain = fakeBrain((turn) => Effect.succeed(`Got it, asking about ${turn}.`));
       assert.strictEqual(
-        yield* reactWithin(brain, "the failing build please"),
+        yield* reactTo(brain, "the failing build please"),
         "Got it, asking about the failing build please.",
       );
-    }),
-  );
-
-  it.effect("falls back to nothing when the model is slower than 1.5 s", () =>
-    Effect.gen(function* () {
-      const brain = fakeBrain(() => Effect.never);
-      const fiber = yield* Effect.forkChild(reactWithin(brain, "check the build for me"));
-      yield* TestClock.adjust("1499 millis");
-      assert.isUndefined(fiber.pollUnsafe());
-      yield* TestClock.adjust("1 millis");
-      assert.isNull(yield* Fiber.join(fiber));
     }),
   );
 
   it.effect("falls back to nothing when the model fails or promises", () =>
     Effect.gen(function* () {
       const crashed = fakeBrain(() => Effect.fail({ message: "Voice brain exited (1)" }));
-      assert.isNull(yield* reactWithin(crashed, "check the build for me"));
+      assert.isNull(yield* reactTo(crashed, "check the build for me"));
       const promising = fakeBrain(() => Effect.succeed("Done, it's fixed."));
-      assert.isNull(yield* reactWithin(promising, "check the build for me"));
+      assert.isNull(yield* reactTo(promising, "check the build for me"));
     }),
   );
 
@@ -142,7 +129,7 @@ describe("reactWithin", () => {
         asked++;
         return Effect.succeed("Stopping.");
       });
-      assert.isNull(yield* reactWithin(brain, "stop"));
+      assert.isNull(yield* reactTo(brain, "stop"));
       assert.strictEqual(asked, 0);
     }),
   );

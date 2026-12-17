@@ -32,9 +32,10 @@ export interface VoiceSettings {
    */
   readonly fastAnswers: boolean;
   /**
-   * Voice reactions on a local call: a fast cloud model (Haiku, on the signed-in Claude CLI) says
-   * one short acknowledgement of each turn while the agent works (`voiceBrain.ts` on the server).
-   * The turn still goes to the thread verbatim. On by default; off, the call is as before.
+   * Voice reactions on a local call: when the agent hasn't started answering 2 s after a turn, a
+   * fast cloud model (Haiku, on the signed-in Claude CLI) fills the wait with one short
+   * acknowledgement (`voiceBrain.ts` on the server). The turn still goes to the thread verbatim.
+   * On by default; off, the call is as before.
    */
   readonly voiceReactions: boolean;
   /**
@@ -43,6 +44,12 @@ export interface VoiceSettings {
    */
   readonly localVoiceModel: string;
   readonly localVoice: string;
+  /**
+   * Read aloud's speed (0.7 to 1.5), sent with its model and voice. A model that takes a speed
+   * (Kokoro) synthesizes at it; for one that doesn't (Qwen3-TTS), the client plays faster with the
+   * pitch kept. Until the desktop sends one, calls speak at 1.1.
+   */
+  readonly localVoiceSpeed: number;
   /**
    * Keep call audio for tuning: William's mic on each call is kept on the server, 16 kHz FLAC with
    * a timeline, for the voice turn lab (`apps/server/src/personal/voice/lab/`). Local only, capped
@@ -62,6 +69,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   voiceReactions: true,
   localVoiceModel: "",
   localVoice: "",
+  localVoiceSpeed: 1.1,
   keepCallAudio: true,
   updatedAt: "",
 };
@@ -85,6 +93,12 @@ export function readVoiceSettings(raw: unknown, base: VoiceSettings = DEFAULT_VO
       typeof value.voiceReactions === "boolean" ? value.voiceReactions : base.voiceReactions,
     localVoiceModel: voiceName(value.localVoiceModel) ?? base.localVoiceModel,
     localVoice: voiceName(value.localVoice) ?? base.localVoice,
+    localVoiceSpeed:
+      typeof value.localVoiceSpeed === "number" &&
+      value.localVoiceSpeed >= 0.7 &&
+      value.localVoiceSpeed <= 1.5
+        ? value.localVoiceSpeed
+        : base.localVoiceSpeed,
     keepCallAudio:
       typeof value.keepCallAudio === "boolean" ? value.keepCallAudio : base.keepCallAudio,
     updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : base.updatedAt,
