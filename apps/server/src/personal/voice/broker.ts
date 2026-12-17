@@ -22,7 +22,9 @@ import {
   initialCallState,
   JOIN_TRAILING_MS,
   MAX_CALL_MS,
+  onEndTurnTap,
   onEngineEvent,
+  onLabelTurns,
   onMicActivity,
   onReconnected,
   onThreadEvent,
@@ -105,6 +107,8 @@ export interface CallSnapshot {
   readonly heldWords: string;
   /** Why the voice can't speak on this call (no local voice installed); null when it can. */
   readonly voiceProblem: string | null;
+  /** "Label my turns": his turn ends only when he taps (a training mode for the turn lab). */
+  readonly labelTurns: boolean;
   readonly transcript: ReadonlyArray<TranscriptLine>;
 }
 
@@ -145,6 +149,8 @@ type Input =
   | { readonly type: "thread"; readonly event: OrchestrationV2DomainEvent }
   | { readonly type: "tick" }
   | { readonly type: "pause"; readonly ms: number }
+  | { readonly type: "label-turns"; readonly on: boolean }
+  | { readonly type: "end-turn" }
   | { readonly type: "hangup"; readonly reason: string };
 
 /** The thread command a spoken action sends; ids derive from the delegation, so a replay is a no-op. */
@@ -270,6 +276,7 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     lastError: call.lastError,
     heldWords: heldWords(call.state),
     voiceProblem: call.session.problem?.() ?? null,
+    labelTurns: call.state.labelTurns,
     transcript: call.state.transcript,
   });
 
@@ -460,7 +467,11 @@ export function makeVoiceBroker(deps: BrokerDeps) {
                 ? onMicActivity(call.state, input.speaking, now)
                 : input.type === "reconnected"
                   ? onReconnected(call.state, now)
-                  : onTick(call.state, now);
+                  : input.type === "label-turns"
+                    ? onLabelTurns(call.state, input.on, now)
+                    : input.type === "end-turn"
+                      ? onEndTurnTap(call.state, now)
+                      : onTick(call.state, now);
         call.state = step.state;
         yield* sayHeld(now);
         for (const output of step.outputs) yield* perform(output);
@@ -589,6 +600,22 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     return true;
   });
 
+  /** "Label my turns" on or off for a live call; false when there's no such live call. */
+  const setLabelTurns = Effect.fnUntraced(function* (callId: string, on: boolean) {
+    const call = calls.get(callId);
+    if (call === undefined || call.endReason !== null) return false;
+    yield* Queue.offer(call.inputs, { type: "label-turns", on });
+    return true;
+  });
+
+  /** William tapped to end his turn now; false when there's no such live call. */
+  const endTurn = Effect.fnUntraced(function* (callId: string) {
+    const call = calls.get(callId);
+    if (call === undefined || call.endReason !== null) return false;
+    yield* Queue.offer(call.inputs, { type: "end-turn" });
+    return true;
+  });
+
   const get = Effect.fnUntraced(function* (callId: string) {
     const call = calls.get(callId);
     return call === undefined ? null : snapshot(call, yield* Clock.currentTimeMillis);
@@ -596,7 +623,18 @@ export function makeVoiceBroker(deps: BrokerDeps) {
 
   const hangupAll = Effect.forEach([...calls.keys()], hangup, { discard: true });
 
-  return { start, hangup, reconnect, micActivity, ready, setPause, get, hangupAll };
+  return {
+    start,
+    hangup,
+    reconnect,
+    micActivity,
+    ready,
+    setPause,
+    setLabelTurns,
+    endTurn,
+    get,
+    hangupAll,
+  };
 }
 
 export type VoiceBroker = ReturnType<typeof makeVoiceBroker>;

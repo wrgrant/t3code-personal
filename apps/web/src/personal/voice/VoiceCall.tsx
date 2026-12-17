@@ -2,22 +2,15 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import {
-  formatPause,
-  PAUSE_MAX_MS,
-  PAUSE_MIN_MS,
-  stepPause,
-} from "@t3tools/shared/personal/voiceCall";
-import {
   ArrowLeftIcon,
-  HourglassIcon,
+  CornerDownLeftIcon,
   MicIcon,
   MicOffIcon,
-  MinusIcon,
   PhoneIcon,
   PhoneOffIcon,
-  PlusIcon,
   RefreshCwIcon,
   Settings2Icon,
+  TriangleAlertIcon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -29,20 +22,21 @@ import {
   type ComposerControlSize,
 } from "~/components/chat/ComposerControl";
 import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
+import { Switch } from "~/components/ui/switch";
 import { cn } from "~/lib/utils";
 import { useThreadShell } from "~/state/entities";
-import { DEFAULT_END_OF_TURN_MS, useVoiceCallSettings } from "./voiceCallSettings";
 import {
   type CallStatus,
   callStatus,
   continueOnLocal,
   cutOffEngine,
   dismissCall,
+  endTurn,
   formatCallTime,
   hangUp,
   reconnect,
   refreshCall,
-  setCallPause,
+  setLabelTurns,
   startCall,
   toggleMute,
   useVoiceCallStore,
@@ -85,14 +79,37 @@ const useCallPills = create<{ count: number }>(() => ({ count: 0 }));
 /** Whether a call pill shows under the thread header (the update banner shares that spot). */
 export const useCallPillShown = () => useCallPills((state) => state.count > 0);
 
-const STATUS_DOT: Record<CallStatus, string> = {
-  connecting: "bg-muted-foreground animate-pulse",
-  speaking: "bg-info animate-pulse",
-  listening: "bg-emerald-500",
-  "your-turn": "bg-amber-500 animate-pulse",
-  working: "bg-info",
-  muted: "bg-muted-foreground",
-};
+/**
+ * Who has the floor, as one fixed-size mark so the bar never changes width: a steady green dot
+ * while it listens, a ripple while the voice speaks, a turning ring while the agent works, an
+ * amber pulse when a request waits on William, grey when muted or connecting.
+ */
+function StatusMark({ status }: { status: CallStatus }) {
+  return (
+    <span aria-hidden className="relative flex size-3 items-center justify-center" data-call-mark>
+      {status === "working" ? (
+        <span className="size-2.5 animate-spin rounded-full border-2 border-info border-t-transparent motion-reduce:animate-none" />
+      ) : (
+        <>
+          {status === "speaking" ? (
+            <span className="absolute inset-0 animate-ping rounded-full bg-info/60 motion-reduce:animate-none" />
+          ) : null}
+          <span
+            className={cn(
+              "relative size-2 rounded-full",
+              status === "listening" && "bg-success",
+              status === "speaking" && "bg-info",
+              status === "your-turn" && "animate-pulse bg-warning motion-reduce:animate-none",
+              status === "muted" && "bg-muted-foreground",
+              status === "connecting" &&
+                "animate-pulse bg-muted-foreground motion-reduce:animate-none",
+            )}
+          />
+        </>
+      )}
+    </span>
+  );
+}
 
 function useStatusLabel() {
   const gt = useGT();
@@ -137,63 +154,6 @@ function CallTranscript({ state }: { state: VoiceCallState }) {
   );
 }
 
-/**
- * The pause before sending, tunable mid-call: shorter or longer by a quarter second, applied from
- * William's next turn and saved as the setting.
- */
-function PauseControl({ size, side }: { size: ComposerControlSize; side: PopoverSide }) {
-  const gt = useGT();
-  const pause = useVoiceCallSettings((settings) => settings.endOfTurnMs ?? DEFAULT_END_OF_TURN_MS);
-  return (
-    <Popover>
-      <PopoverTrigger
-        render={
-          <ComposerControl
-            size={size}
-            aria-label={gt`Pause before sending: ${formatPause(pause)}`}
-            title={gt`Pause before sending`}
-          />
-        }
-        data-voice-call-pause
-      >
-        <ComposerControlIcon icon={HourglassIcon} size={size} />
-        <span data-composer-control-label className="tabular-nums">
-          {formatPause(pause)}
-        </span>
-      </PopoverTrigger>
-      <PopoverPopup side={side} align="center" aria-label={gt`Pause before sending`}>
-        <div className="flex flex-col gap-2" data-voice-call-pause-panel>
-          <p className="font-medium text-sm">{gt`Pause before sending`}</p>
-          <div className="flex items-center justify-between gap-2">
-            <ComposerControl
-              size="sm"
-              aria-label={gt`Shorter pause`}
-              disabled={pause <= PAUSE_MIN_MS}
-              onClick={() => void setCallPause(stepPause(pause, -1))}
-            >
-              <ComposerControlIcon icon={MinusIcon} size="sm" />
-            </ComposerControl>
-            <span className="min-w-16 text-center text-lg tabular-nums" aria-live="polite">
-              {formatPause(pause)}
-            </span>
-            <ComposerControl
-              size="sm"
-              aria-label={gt`Longer pause`}
-              disabled={pause >= PAUSE_MAX_MS}
-              onClick={() => void setCallPause(stepPause(pause, 1))}
-            >
-              <ComposerControlIcon icon={PlusIcon} size="sm" />
-            </ComposerControl>
-          </div>
-          <p className="max-w-56 text-muted-foreground text-xs">
-            {gt`How long you can pause mid-thought before it sends. Applies from your next turn.`}
-          </p>
-        </div>
-      </PopoverPopup>
-    </Popover>
-  );
-}
-
 type PopoverSide = "top" | "bottom";
 
 /** The way back to the call's thread, shown on the pill while another thread is open. */
@@ -203,7 +163,8 @@ export interface CallBarBackTo {
 }
 
 /**
- * The live call: who has the floor, the running time, the pause, mute and hang up. With `backTo`,
+ * The live call. Its one job: show who has the floor and keep mute and hang up one click away,
+ * at a width that never changes. Who has the floor, the running time, mute and hang up. With `backTo`,
  * the running time becomes a button back to the call's thread ("← David · 3:12").
  */
 export function CallBar({
@@ -334,25 +295,47 @@ export function CallBar({
   return (
     <div
       className={cn(
-        "flex items-center gap-0.5",
+        "relative flex items-center gap-0.5",
         floating && "rounded-full border bg-popover px-1.5 py-1 text-popover-foreground shadow-lg",
       )}
       data-voice-call-bar={status}
     >
       <Popover>
-        <PopoverTrigger render={<ComposerControl size={size} aria-label={gt`Call transcript`} />}>
-          <span aria-hidden className={cn("size-2 rounded-full", STATUS_DOT[status])} />
-          <span data-composer-control-label aria-live="polite">
-            {label(status)}
-          </span>
+        <PopoverTrigger
+          render={
+            <ComposerControl
+              size={size}
+              aria-label={gt`${label(status)}. Call transcript`}
+              title={label(status)}
+            />
+          }
+          data-voice-call-status={status}
+        >
+          <StatusMark status={status} />
         </PopoverTrigger>
         <PopoverPopup side={side} align="start" width="md" aria-label={gt`Call transcript`}>
-          <CallTranscript state={state} />
+          <div className="flex flex-col gap-3">
+            <CallTranscript state={state} />
+            {state.phase === "live" ? (
+              <label className="flex items-center justify-between gap-3 border-t pt-2 text-sm">
+                <span>{gt`Label my turns`}</span>
+                <Switch
+                  size="sm"
+                  checked={state.labelTurns}
+                  onCheckedChange={(on) => void setLabelTurns(on)}
+                  data-voice-call-label-turns
+                />
+              </label>
+            ) : null}
+          </div>
         </PopoverPopup>
       </Popover>
+      <span role="status" className="sr-only">
+        {label(status)}
+      </span>
       {backTo === undefined ? (
         <span
-          className="px-1 text-muted-foreground text-sm tabular-nums"
+          className="min-w-[5ch] px-1 text-center text-muted-foreground text-sm tabular-nums"
           role="timer"
           aria-label={gt`Call time`}
         >
@@ -371,15 +354,26 @@ export function CallBar({
           <span data-composer-control-label className="max-w-48 truncate">
             {backTo.title}
           </span>
-          <span className="text-muted-foreground tabular-nums" role="timer">
+          <span className="min-w-[6ch] text-start text-muted-foreground tabular-nums" role="timer">
             · {formatCallTime(elapsed)}
           </span>
         </ComposerControl>
       )}
       {state.phase === "live" && state.voiceProblem !== null ? (
-        <VoiceProblem message={state.voiceProblem} size={size} />
+        <VoiceProblem key={state.voiceProblem} message={state.voiceProblem} side={side} />
       ) : null}
-      {state.phase === "live" ? <PauseControl size={size} side={side} /> : null}
+      {state.phase === "live" && state.labelTurns ? (
+        <ComposerControl
+          size={size}
+          aria-label={gt`End my turn`}
+          aria-keyshortcuts="Space"
+          title={gt`End my turn (Space)`}
+          onClick={() => void endTurn("tap")}
+          data-voice-call-end-turn
+        >
+          <ComposerControlIcon icon={CornerDownLeftIcon} size={size} />
+        </ComposerControl>
+      ) : null}
       <ComposerControl
         size={size}
         aria-label={state.muted ? gt`Unmute` : gt`Mute`}
@@ -402,28 +396,43 @@ export function CallBar({
 }
 
 /**
- * The voice can't speak (no local voice installed): one control that says so and opens Read
- * aloud settings, so the bar stays short. The full message is announced and is its tooltip.
+ * The voice can't speak or play a reply: a notice beside the bar, never in it, so the bar keeps its
+ * width. It is announced in full, opens Read aloud settings, and can be put away for this message.
  */
-function VoiceProblem({ message, size }: { message: string; size: ComposerControlSize }) {
+function VoiceProblem({ message, side }: { message: string; side: PopoverSide }) {
   const gt = useGT();
   const navigate = useNavigate();
+  const [hidden, setHidden] = useState(false);
+  if (hidden) return null;
   return (
-    <>
-      <span role="alert" className="sr-only">
-        {message}
-      </span>
+    <div
+      role="alert"
+      className={cn(
+        "absolute end-0 z-10 flex w-max max-w-72 items-center gap-1 rounded-lg border bg-popover py-1 ps-2.5 pe-1 text-popover-foreground text-sm shadow-md",
+        side === "top" ? "bottom-full mb-2" : "top-full mt-2",
+      )}
+      data-voice-call-problem
+    >
+      <TriangleAlertIcon aria-hidden className="size-4 shrink-0 text-destructive" />
+      <span className="min-w-0 px-1">{message}</span>
       <ComposerControl
-        size={size}
-        className="shrink-0 text-destructive hover:text-destructive [&_svg:not([class*='text-'])]:text-destructive"
-        title={message}
-        aria-label={gt`No voice installed. Open Read aloud settings`}
+        size="sm"
+        className="shrink-0"
+        aria-label={gt`Open Read aloud settings`}
+        title={gt`Read aloud settings`}
         onClick={() => void navigate({ to: "/settings/voice", hash: "read-aloud-section" })}
       >
-        <ComposerControlIcon icon={Settings2Icon} size={size} />
-        <span data-composer-control-label>{gt`Install voice`}</span>
+        <ComposerControlIcon icon={Settings2Icon} size="sm" />
       </ComposerControl>
-    </>
+      <ComposerControl
+        size="sm"
+        className="shrink-0"
+        aria-label={gt`Dismiss`}
+        onClick={() => setHidden(true)}
+      >
+        <ComposerControlIcon icon={XIcon} size="sm" />
+      </ComposerControl>
+    </div>
   );
 }
 
@@ -434,7 +443,7 @@ const CALL_UNIT_CLASS =
 /**
  * The composer's call unit, right before the model picker (`PersonalCallControl`). Idle, it is
  * the call button. During a call, in the call's own thread, it holds every call control as one
- * unit (who has the floor, the time, the voice-problem note, the pause, mute and hang up), in
+ * unit (who has the floor, the time, mute and hang up, with any voice problem beside it), in
  * place of the pill. In another thread it steps aside: the pill under the header leads back.
  */
 export function VoiceCallComposerUnit(props: {
@@ -507,6 +516,28 @@ export function VoiceCallPill(props: { threadRef: ScopedThreadRef | null }) {
   );
 }
 
+/** Space ends the turn only where it does nothing else: not in a field, not on a control. */
+const SPACE_OWNERS =
+  "input, textarea, select, button, a[href], summary, [contenteditable]:not([contenteditable='false']), [role=textbox], [role=button], [role=switch], [role=checkbox], [role=menuitem], [role=option], [role=tab], [role=slider], [role=combobox]";
+
+/** "Label my turns": Space ends William's turn while the window has focus and no control does. */
+function useEndTurnKey(active: boolean) {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a window key listener lives as long as label mode, which only an effect sees
+  useEffect(() => {
+    if (!active) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== " " || event.repeat || event.defaultPrevented) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      const focused = document.activeElement;
+      if (focused instanceof Element && focused.closest(SPACE_OWNERS) !== null) return;
+      event.preventDefault();
+      void endTurn("space");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [active]);
+}
+
 /**
  * Mounted once in `PersonalHost`: keeps a live call's state current from the server, clears an
  * ended call's bar, and floats the call bar on a page with no chat (Settings), where no pill is.
@@ -516,6 +547,8 @@ export function VoiceCallHost() {
   // A failure or a cut-off stays until dismissed, so it can be read and acted on.
   const failed = useVoiceCallStore((state) => state.error !== null || cutOffEngine(state) !== null);
   const inline = useVoiceCallStore((state) => state.inlineBars);
+  const labelling = useVoiceCallStore((state) => state.phase === "live" && state.labelTurns);
+  useEndTurnKey(labelling);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors the server's call state, which changes without any client event
   useEffect(() => {

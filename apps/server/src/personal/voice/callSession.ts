@@ -51,6 +51,11 @@ const STALE_SPEECH_MS = 20_000;
  * finalizes utterances itself, words left unsent this long after the last one are the utterance.
  */
 export const UNFINISHED_SPEECH_MS = 2_000;
+/**
+ * A tap that ends William's turn ("Label my turns") also takes words still on their way: a
+ * delegation waiting for its transcript, or late words, within this long of the tap.
+ */
+export const END_TURN_TAP_MS = 3_000;
 /** While the agent works with nothing said, the call says it's still working this often. */
 export const PROGRESS_EVERY_MS = 90_000;
 /**
@@ -126,6 +131,13 @@ export interface CallState {
    * (`turnWaitMs`). Off, every turn waits the whole window.
    */
   readonly dynamicTurn: boolean;
+  /**
+   * "Label my turns" (a training mode for the voice turn lab): William's turn ends only when he
+   * taps, never on a pause. The client posts each tap to the lab itself (`VOICE_TURN_TAP_ROUTE`).
+   */
+  readonly labelTurns: boolean;
+  /** A tap ended his turn at this time, and words still arriving join it; null otherwise. */
+  readonly endTurnAt: number | null;
   /** Finished words waiting out the end-of-turn window, since `at`; later words join them. */
   readonly settling: { readonly id: string; readonly text: string; readonly at: number } | null;
   /** Runs William started or spoke into; their replies are his answers. */
@@ -166,6 +178,8 @@ export function initialCallState(
     dynamicTurn: options.dynamicTurn ?? false,
     maxCallMs: options.maxCallMs === undefined ? MAX_CALL_MS : options.maxCallMs,
     settling: null,
+    labelTurns: false,
+    endTurnAt: null,
     micSpeakingUntil: 0,
     micQuietAt: 0,
     dropped: null,
@@ -351,7 +365,9 @@ function heardUtterance(state: CallState, id: string, rawText: string, now: numb
     .replace(/\s+/g, " ")
     .trim();
   const settling = { id, text: joined, at: now };
-  if (state.endOfTurnMs > 0) return { state: { ...state, settling }, outputs: [] };
+  // Labelling, only his tap ends the turn (`onTick` sends it once `endTurnAt` is set).
+  if (state.endOfTurnMs > 0 || state.labelTurns)
+    return { state: { ...state, settling }, outputs: [] };
   if (state.joinTrailingMs > 0 && trailsOff(joined))
     return { state: { ...state, settling }, outputs: [] };
   return actOn({ ...state, settling: null }, id, joined, now);
@@ -659,10 +675,18 @@ export function onTick(state: CallState, now: number): CallStep {
   }
   if (state.waiting !== null && now - state.waiting.since >= DELEGATION_WAIT_MS)
     return finishDelegation(state, now);
+  // A tap's hold lapses once no words are on their way.
+  if (
+    state.endTurnAt !== null &&
+    (now - state.endTurnAt >= END_TURN_TAP_MS ||
+      (state.settling === null && state.waiting === null && state.unsent.trim() === ""))
+  )
+    state = { ...state, endTurnAt: null };
+  const tapped = state.endTurnAt !== null;
   if (
     state.finalTranscripts &&
     state.unsent.trim() !== "" &&
-    quietFor(state, now) >= UNFINISHED_SPEECH_MS
+    (tapped || quietFor(state, now) >= UNFINISHED_SPEECH_MS)
   ) {
     const text = state.unsent.replace(/\s+/g, " ").trim();
     const step = onEngineEvent(
@@ -678,12 +702,14 @@ export function onTick(state: CallState, now: number): CallStep {
   if (
     state.settling !== null &&
     !(state.finalTranscripts && state.unsent.trim() !== "") &&
-    (state.endOfTurnMs > 0
-      ? quietFor(state, now)
-      : now - Math.max(state.settling.at, state.lastHeardAt)) >= settleWaitMs(state)
+    (tapped ||
+      (!state.labelTurns &&
+        (state.endOfTurnMs > 0
+          ? quietFor(state, now)
+          : now - Math.max(state.settling.at, state.lastHeardAt)) >= settleWaitMs(state)))
   ) {
     const { id, text } = state.settling;
-    return actOn({ ...state, settling: null, lastActivityAt: now }, id, text, now);
+    return actOn({ ...state, settling: null, endTurnAt: null, lastActivityAt: now }, id, text, now);
   }
   if (isSpeaking(state, now)) return { state, outputs: [] };
   if (state.deferred.length > 0)
@@ -740,4 +766,31 @@ export function onTick(state: CallState, now: number): CallStep {
       ],
     };
   return { state, outputs: [] };
+}
+
+/**
+ * "Label my turns" on or off for this call. Turning it off lets a held turn end on the usual
+ * pause from the next tick.
+ */
+export function onLabelTurns(state: CallState, on: boolean, now: number): CallStep {
+  if (state.ended || state.labelTurns === on) return { state, outputs: [] };
+  return {
+    state: line(
+      { ...state, labelTurns: on, endTurnAt: null },
+      now,
+      "call",
+      on ? "Labelling turns" : "Stopped labelling turns",
+    ),
+    outputs: [],
+  };
+}
+
+/**
+ * William tapped to end his turn: what he has said goes to the thread now, without waiting for a
+ * pause. Words still arriving within `END_TURN_TAP_MS` (a delegation waiting for its transcript,
+ * unsent words) join it.
+ */
+export function onEndTurnTap(state: CallState, now: number): CallStep {
+  if (state.ended) return { state, outputs: [] };
+  return onTick({ ...state, endTurnAt: now, lastActivityAt: now }, now);
 }

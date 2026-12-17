@@ -4,6 +4,7 @@
  * `CallPlatform`: route request, microphone, audio link. No credential reaches a client.
  */
 import type { TurnCueEvent, TurnCueKind } from "./turnCues.ts";
+import { type TurnTap, VOICE_TURN_TAP_ROUTE } from "./turnLabels.ts";
 
 /** Which voice layer a call uses, in the order both clients offer them. */
 export const VOICE_CALL_ENGINES = ["codex", "local", "openai"] as const;
@@ -14,6 +15,10 @@ export const VOICE_HANGUP_ROUTE = "/api/personal/voice/hangup";
 export const VOICE_LOCAL_ROUTE = "/api/personal/voice/local";
 /** Changes a live call's pause before sending; the next turn waits that long. */
 export const VOICE_PAUSE_ROUTE = "/api/personal/voice/pause";
+/** "Label my turns" on or off for a live call: his turn then ends only when he taps. */
+export const VOICE_LABEL_TURNS_ROUTE = "/api/personal/voice/label-turns";
+/** William tapped to end his turn now; kept as a ground-truth end of turn. */
+export const VOICE_END_TURN_ROUTE = "/api/personal/voice/end-turn";
 /** A new offer for a live call whose voice connection dropped; the call carries on. */
 export const VOICE_RECONNECT_ROUTE = "/api/personal/voice/reconnect";
 /** The mic's word on whether William is speaking, for Codex and OpenAI calls. */
@@ -141,6 +146,11 @@ export interface VoiceCallState<Ref extends CallThreadRef = CallThreadRef> {
   readonly link: "up" | "reconnecting" | "dropped";
   /** Why the voice can't speak on this call (no local voice installed); the bar says so. */
   readonly voiceProblem: string | null;
+  /**
+   * "Label my turns", a training mode for the voice turn lab: William's turn ends only when he
+   * taps End my turn (Space on the desktop), and each tap is kept as a ground-truth end of turn.
+   */
+  readonly labelTurns: boolean;
   /** Call pills pinned under a chat header (web only); the host floats one only where none is. */
   readonly inlineBars: number;
 }
@@ -162,6 +172,7 @@ export const idleVoiceCall: VoiceCallState<never> = {
   error: null,
   link: "up",
   voiceProblem: null,
+  labelTurns: false,
   inlineBars: 0,
 };
 
@@ -288,6 +299,8 @@ export interface LocalVoiceHandle {
   readonly stop: () => void;
   /** Changes the pause that ends an utterance, from the next one. */
   readonly setEndSilenceMs?: (ms: number) => void;
+  /** Ends the utterance in progress now and resolves once every piece has reached the server. */
+  readonly endTurn?: () => Promise<void>;
   /** Stops any turn cue now (mute). */
   readonly quietCues?: () => void;
 }
@@ -360,6 +373,8 @@ interface ServerCall {
   readonly working: boolean;
   readonly pending: "approval" | "question" | null;
   readonly held?: number;
+  /** Older servers leave it out. */
+  readonly labelTurns?: boolean;
   readonly transcript: ReadonlyArray<CallLine>;
 }
 
@@ -411,6 +426,14 @@ export interface VoiceCallController<Ref extends CallThreadRef> {
    * engine's detector here, and the server's end-of-turn wait. No call, nothing to do.
    */
   readonly setPause: (ms: number) => Promise<void>;
+  /** "Label my turns" on or off for the live call. No call, nothing to do. */
+  readonly setLabelTurns: (on: boolean) => Promise<void>;
+  /**
+   * William's tap (or Space): ends his turn now. The local engine first sends what it is still
+   * hearing, so every word is in the turn; the server then sends it. The tap also goes to the voice
+   * turn lab as a ground-truth `TurnTap`.
+   */
+  readonly endTurn: (source?: TurnTap["source"]) => Promise<void>;
   /** Clears an ended call's bar. */
   readonly dismissCall: () => void;
   /** Reads the server's state of the live call: agent at work, pending request, transcript, end. */
@@ -433,6 +456,8 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
   readonly dynamicTurn?: () => boolean;
   /** The wall clock, for the call bar's times. */
   readonly now: () => number;
+  /** Where a problem that doesn't stop the call is logged (the client's console); omitted, nowhere. */
+  readonly warn?: (message: string, error: unknown) => void;
   readonly onLive?: (callId: string) => void;
   readonly onEnd?: (reason: string) => void;
 }): VoiceCallController<Ref> {
@@ -444,6 +469,10 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     stop: () => void;
     setEndSilenceMs: (ms: number) => void;
     quietCues?: (() => void) | undefined;
+    /** The local engine's flush of the utterance in progress (`LocalVoiceHandle.endTurn`). */
+    endTurn?: (() => Promise<void>) | undefined;
+    /** Label-mode changes still on their way to the server; a refresh doesn't undo them. */
+    labelSending: number;
     /** Pause changes go to the server one after another, so the last one wins. */
     pauseSent: Promise<void>;
     /** Stops watching the mic for speech (Codex and OpenAI calls). */
@@ -726,7 +755,11 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
           input.turnCues === undefined
             ? undefined
             : {
-                enabled: () => input.turnCues?.() === true && !store.getState().muted,
+                // Labelling, the turn waits for his tap: a "Got it" would say otherwise.
+                enabled: () =>
+                  input.turnCues?.() === true &&
+                  !store.getState().muted &&
+                  !store.getState().labelTurns,
                 replyPending: () => store.getState().working,
               },
       },
@@ -738,6 +771,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     current.stop = voice.stop;
     current.setEndSilenceMs = (ms) => voice.setEndSilenceMs?.(ms);
     current.quietCues = voice.quietCues;
+    current.endTurn = voice.endTurn;
     live(answer.callId);
   };
 
@@ -778,6 +812,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         stop: () => undefined,
         setEndSilenceMs: () => undefined,
         pauseSent: Promise.resolve(),
+        labelSending: 0,
         stopWatch: () => undefined,
         retried: false,
         ringId: options?.ringId,
@@ -834,7 +869,61 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     await current.pauseSent;
   };
 
+  const setLabelTurns = async (on: boolean) => {
+    const current = connection;
+    const { callId, phase } = store.getState();
+    if (current === null || callId === null || phase !== "live") return;
+    store.setState({ labelTurns: on });
+    current.labelSending++;
+    await current.platform
+      .request(current.environmentId, VOICE_LABEL_TURNS_ROUTE, {
+        method: "POST",
+        body: JSON.stringify({ callId, on }),
+      })
+      .then(
+        () => undefined,
+        () => undefined,
+      );
+    current.labelSending--;
+  };
+
+  // A server without the voice lab answers 404; the call goes on, and the miss is logged once.
+  let labTapMissing = false;
+  const endTurn = async (source: TurnTap["source"] = "tap") => {
+    const current = connection;
+    const { callId, phase } = store.getState();
+    if (current === null || callId === null || phase !== "live") return;
+    const tap: TurnTap = { callId, at: input.now(), source };
+    const labelled = current.platform
+      .request(current.environmentId, VOICE_TURN_TAP_ROUTE, {
+        method: "POST",
+        body: JSON.stringify(tap),
+      })
+      .then(
+        () => undefined,
+        (error: unknown) => {
+          if (labTapMissing) return;
+          labTapMissing = true;
+          input.warn?.("Voice turn lab didn't take the tap; the call goes on.", error);
+        },
+      );
+    await current.endTurn?.().catch(() => undefined);
+    if (connection === current)
+      await current.platform
+        .request(current.environmentId, VOICE_END_TURN_ROUTE, {
+          method: "POST",
+          body: JSON.stringify({ callId }),
+        })
+        .then(
+          () => undefined,
+          () => undefined,
+        );
+    await labelled;
+  };
+
   return {
+    setLabelTurns,
+    endTurn,
     startCall: (threadRef, options) =>
       startCall(threadRef, options?.ringId === undefined ? undefined : { ringId: options.ringId }),
     setPause,
@@ -870,6 +959,9 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         held: call.held ?? 0,
         transcript: call.transcript,
         voiceProblem: current.serverProblem ?? current.playbackProblem,
+        ...(call.labelTurns === undefined || current.labelSending > 0
+          ? {}
+          : { labelTurns: call.labelTurns }),
       });
       if (!call.live) {
         store.setState({ endReason: call.endReason });

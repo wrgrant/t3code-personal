@@ -17,6 +17,7 @@ export interface LocalVoice {
   readonly stop: () => void;
   readonly setEndSilenceMs: (ms: number) => void;
   readonly quietCues: () => void;
+  readonly endTurn: () => Promise<void>;
 }
 
 /**
@@ -83,6 +84,7 @@ export async function startLocalVoice(input: {
   return {
     setEndSilenceMs: loop.setEndSilenceMs,
     quietCues: loop.quietCues,
+    endTurn: loop.endTurn,
     stop: () => {
       loop.stop();
       // oxlint-disable-next-line unicorn/require-post-message-target-origin -- AudioWorklet MessagePorts do not accept a target origin

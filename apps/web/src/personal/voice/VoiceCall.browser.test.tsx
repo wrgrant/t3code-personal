@@ -12,6 +12,8 @@ import {
   parseCallAnywhereSnapshot,
 } from "@t3tools/shared/personal/callAnywhere";
 
+import { cn } from "~/lib/utils";
+
 import { render } from "../../../test/render";
 import { connectCallAnywhere } from "./desktopCall";
 import { VoiceCallComposerUnit, VoiceCallHost, VoiceCallPill } from "./VoiceCall";
@@ -103,10 +105,14 @@ const threadRef: ScopedThreadRef = {
   threadId: ThreadId.make("thread-voice"),
 };
 
-function Composer() {
+function Composer({ roomAbove = false }: { roomAbove?: boolean }) {
   return (
     <div
-      className="flex items-center gap-1 rounded-lg border bg-background p-2"
+      className={cn(
+        "flex items-center gap-1 rounded-lg border bg-background p-2",
+        // As in the app, where the composer sits low and a notice above it has room.
+        roomAbove && "mt-32",
+      )}
       data-testid="composer"
     >
       <VoiceCallComposerUnit threadRef={threadRef} />
@@ -136,24 +142,37 @@ it("calls the thread, shows who has the floor, mutes and hangs up", async () => 
       reportsReady: true,
     },
   });
-  await expect.element(screen.getByText("Listening")).toBeVisible();
+  // Who has the floor is a fixed-size mark named for screen readers and in its tooltip, so the
+  // bar keeps one width through every state.
+  const floor = (name: string) => screen.getByRole("button", { name: `${name}. Call transcript` });
+  const barWidth = () =>
+    screen
+      .getByTestId("composer")
+      .element()
+      .querySelector("[data-voice-call-unit]")!
+      .getBoundingClientRect().width;
+  await expect.element(floor("Listening")).toHaveAttribute("title", "Listening");
   expect(screen.getByRole("timer").element().textContent).toMatch(/^0:0\d$/);
+  const width = barWidth();
 
   call.emit({ type: "session.output_transcript.delta", delta: "Sent to the agent." });
-  await expect.element(screen.getByText("Speaking")).toBeVisible();
+  await expect.element(floor("Speaking")).toBeVisible();
+  expect(barWidth()).toBe(width);
 
   // The server's view: the agent at work, then a request waiting on William.
   call.server.working = true;
-  await expect.element(screen.getByText("Agent working"), { timeout: 4_000 }).toBeVisible();
+  await expect.element(floor("Agent working"), { timeout: 4_000 }).toBeVisible();
+  expect(barWidth()).toBe(width);
   call.server.pending = "approval";
   call.server.transcript = [
     { at: 1, speaker: "you", text: "Delete the build folder." },
     { at: 2, speaker: "call", text: "Sent to the thread: Delete the build folder." },
     { at: 3, speaker: "voice", text: "The agent needs approval to delete the build folder." },
   ];
-  await expect.element(screen.getByText("Your answer"), { timeout: 4_000 }).toBeVisible();
+  await expect.element(floor("Your answer"), { timeout: 4_000 }).toBeVisible();
+  expect(barWidth()).toBe(width);
 
-  await userEvent.click(screen.getByRole("button", { name: "Call transcript" }));
+  await userEvent.click(floor("Your answer"));
   await expect.element(page.getByText(/needs approval to delete the build folder/)).toBeVisible();
   await userEvent.keyboard("{Escape}");
 
@@ -162,6 +181,9 @@ it("calls the thread, shows who has the floor, mutes and hangs up", async () => 
   await expect
     .element(screen.getByRole("button", { name: "Unmute" }))
     .toHaveAttribute("aria-pressed", "true");
+  call.server.pending = null;
+  await expect.element(floor("Muted"), { timeout: 4_000 }).toBeVisible();
+  expect(barWidth()).toBe(width);
 
   await userEvent.click(screen.getByRole("button", { name: "Hang up" }));
   expect(call.calls.at(-1)).toEqual({
@@ -224,7 +246,6 @@ it("keeps the call in its thread's composer, and pins a way back under the heade
   expect(back.element().textContent).toMatch(/· \d+:\d\d$/);
   await expect.element(screen.getByRole("button", { name: "Mute" })).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Hang up" })).toBeVisible();
-  await expect.element(screen.getByRole("button", { name: /^Pause before sending/ })).toBeVisible();
   expect(screen.getByTestId("composer").element().childElementCount).toBe(0);
   expect(screen.container.querySelector("[data-voice-call-floating]")).toBeNull();
 
@@ -364,24 +385,21 @@ it("keeps a dropped call up, offering Reconnect or local voice after the automat
   await userEvent.click(screen.getByRole("button", { name: "Hang up" }));
 });
 
-it("warns at the start of a local call that can't speak, and opens Read aloud settings", async () => {
+it("shows a voice problem beside the bar, not in it, and opens Read aloud settings", async () => {
   using call = fakeCall();
   useVoiceCallSettings.setState({ engine: "local" });
   try {
-    // The server found no local voice installed when the call started.
-    call.server.voiceProblem = "Install Kokoro under Settings › Voice › Read aloud.";
-    await using screen = await render(<Composer />, { router: "/" });
+    await using screen = await render(<Composer roomAbove />, { router: "/" });
     await userEvent.click(screen.getByRole("button", { name: "Call this thread" }));
-    // Announced in full; on the bar, one short control whose tooltip is the full message.
+    await expect.element(screen.getByRole("button", { name: "Hang up" })).toBeVisible();
+    const unit = screen.getByTestId("composer").element().querySelector("[data-voice-call-unit]")!;
+    const width = unit.getBoundingClientRect().width;
+    // The server found no local voice installed, or a reply couldn't play.
+    call.server.voiceProblem = "Install Kokoro under Settings › Voice › Read aloud.";
     await expect
       .element(screen.getByRole("alert"), { timeout: 4_000 })
       .toHaveTextContent("Install Kokoro under Settings › Voice › Read aloud.");
-    const fix = screen.getByRole("button", {
-      name: "No voice installed. Open Read aloud settings",
-    });
-    await expect
-      .element(fix)
-      .toHaveAttribute("title", "Install Kokoro under Settings › Voice › Read aloud.");
+    expect(unit.getBoundingClientRect().width).toBe(width);
     const keep = import.meta.env.VITE_VOICE_CALL_SHOTS === "1";
     for (const theme of ["light", "dark"] as const) {
       document.documentElement.classList.toggle("dark", theme === "dark");
@@ -393,7 +411,7 @@ it("warns at the start of a local call that can't speak, and opens Read aloud se
     }
     document.documentElement.classList.remove("dark");
     document.body.style.background = "";
-    await userEvent.click(fix);
+    await userEvent.click(screen.getByRole("button", { name: "Open Read aloud settings" }));
     await expect
       .poll(() => screen.router?.state.location.href)
       .toBe("/settings/voice#read-aloud-section");
@@ -402,12 +420,28 @@ it("warns at the start of a local call that can't speak, and opens Read aloud se
   }
 });
 
+it("puts a voice problem away when dismissed", async () => {
+  using call = fakeCall();
+  await using screen = await render(<Composer roomAbove />, { router: "/" });
+  await userEvent.click(screen.getByRole("button", { name: "Call this thread" }));
+  call.server.voiceProblem = "Couldn't play the reply.";
+  await expect.element(screen.getByRole("alert"), { timeout: 4_000 }).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+  expect(screen.container.querySelector("[data-voice-call-problem]")).toBeNull();
+  await expect.element(screen.getByRole("button", { name: "Hang up" })).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Hang up" }));
+});
+
 it("captures the call bar in light and dark", async () => {
   using call = fakeCall();
   await using screen = await render(<Composer />, { router: false });
   await userEvent.click(screen.getByRole("button", { name: "Call this thread" }));
   call.server.working = true;
-  await expect.element(screen.getByText("Agent working"), { timeout: 4_000 }).toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: "Agent working. Call transcript" }), {
+      timeout: 4_000,
+    })
+    .toBeVisible();
   const composer = screen.getByTestId("composer");
   // Kept for the design review only when asked for; `__screenshots__/` is gitignored.
   const keep = import.meta.env.VITE_VOICE_CALL_SHOTS === "1";
@@ -488,63 +522,66 @@ it("drives the desktop's menu bar for a Codex call and a local call, silently", 
   useVoiceCallSettings.setState({ engine: "codex" });
 });
 
-it("tunes the pause before sending mid-call, for Codex and local, from the bar and the menu bar", async () => {
-  for (const engine of ["codex", "local"] as const) {
-    useVoiceCallSettings.setState({ engine, endOfTurnMs: 1_500 });
-    using call = fakeCall();
-    await using screen = await render(<Composer />, { router: false });
-    let menuPause: number | null = null;
-    const main: { send: ((action: CallAnywhereAction) => void) | null } = { send: null };
-    const connection = connectCallAnywhere(
-      {
-        publish: (snapshot) => void (menuPause = snapshot.pauseMs),
-        onAction: (listener) => {
-          main.send = listener;
-          return () => void (main.send = null);
-        },
-      },
-      { threadTitle: () => "Voice thread", openThread: () => undefined },
-    );
-    await userEvent.click(screen.getByRole("button", { name: "Call this thread" }));
-    await expect.element(screen.getByRole("button", { name: "Hang up" })).toBeVisible();
-    expect(call.calls[0]?.body).toMatchObject({ engine, endOfTurnMs: 1_500 });
-    await expect.poll(() => menuPause).toBe(1_500);
+it("leaves the pause before sending to Settings: none on the bar or the menu bar", async () => {
+  using call = fakeCall();
+  await using screen = await render(<Composer />, { router: false });
+  let menuShowsPause: boolean | null = null;
+  const connection = connectCallAnywhere(
+    {
+      publish: (snapshot) => void (menuShowsPause = "pauseMs" in snapshot),
+      onAction: () => () => undefined,
+    },
+    { threadTitle: () => "Voice thread", openThread: () => undefined },
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Call this thread" }));
+  await expect.element(screen.getByRole("button", { name: "Hang up" })).toBeVisible();
+  expect(call.calls[0]?.body).toMatchObject({ endOfTurnMs: 1_500 });
+  expect(screen.getByRole("button", { name: /pause/i }).all()).toHaveLength(0);
+  expect(menuShowsPause).toBe(false);
+  await userEvent.click(screen.getByRole("button", { name: "Hang up" }));
+  connection.dispose();
+});
 
-    const pauseSent = () =>
-      call.calls.filter((request) => request.route === "/api/personal/voice/pause");
-    await userEvent.click(screen.getByRole("button", { name: "Pause before sending: 1.5 s" }));
-    await userEvent.click(page.getByRole("button", { name: "Longer pause" }));
-    await expect.poll(() => pauseSent().length).toBe(1);
-    expect(pauseSent()[0]?.body).toEqual({ callId: "live_test", endOfTurnMs: 1_750 });
-    // The setting follows, so the next call starts at the tuned value too.
-    expect(useVoiceCallSettings.getState().endOfTurnMs).toBe(1_750);
-    expect(menuPause).toBe(1_750);
-    await expect.element(page.getByText("1.75 s").first()).toBeVisible();
+it("labels turns on demand: a switch behind the status, then End my turn or Space ends each turn", async () => {
+  using call = fakeCall();
+  await using screen = await render(<Composer />, { router: false });
+  await userEvent.click(screen.getByRole("button", { name: "Call this thread" }));
+  await expect.element(screen.getByRole("button", { name: "Hang up" })).toBeVisible();
+  // Off, the bar has no extra button.
+  expect(screen.getByRole("button", { name: "End my turn" }).all()).toHaveLength(0);
 
-    const keep = import.meta.env.VITE_VOICE_CALL_SHOTS === "1";
-    if (keep && engine === "codex")
-      for (const theme of ["light", "dark"] as const) {
-        document.documentElement.classList.toggle("dark", theme === "dark");
-        document.body.style.background = theme === "dark" ? "#0b0b0c" : "#ffffff";
-        await page.screenshot({ path: `__screenshots__/call-pause-${theme}.png` });
-      }
-    document.documentElement.classList.remove("dark");
-    document.body.style.background = "";
-    await userEvent.keyboard("{Escape}");
+  await userEvent.click(screen.getByRole("button", { name: /Call transcript$/ }));
+  await userEvent.click(page.getByRole("switch", { name: "Label my turns" }));
+  expect(call.calls.at(-1)).toEqual({
+    route: "/api/personal/voice/label-turns",
+    body: { callId: "live_test", on: true },
+  });
+  await userEvent.keyboard("{Escape}");
+  const end = screen.getByRole("button", { name: "End my turn" });
+  await expect.element(end).toHaveAttribute("aria-keyshortcuts", "Space");
 
-    // The menu bar's Shorter Pause takes two steps back, the same way.
-    main.send?.("pause-shorter");
-    main.send?.("pause-shorter");
-    await expect.poll(() => pauseSent().length).toBe(3);
-    expect(pauseSent().at(-1)?.body).toEqual({ callId: "live_test", endOfTurnMs: 1_250 });
-    expect(useVoiceCallSettings.getState().endOfTurnMs).toBe(1_250);
-    await expect
-      .element(screen.getByRole("button", { name: "Pause before sending: 1.25 s" }))
-      .toBeVisible();
+  const taps = () =>
+    call.calls.filter((request) => request.route === "/api/personal/voice/lab/tap");
+  const ends = () =>
+    call.calls.filter((request) => request.route === "/api/personal/voice/end-turn");
+  await userEvent.click(end);
+  await expect.poll(() => ends().length).toBe(1);
+  expect(taps()[0]?.body).toMatchObject({ callId: "live_test", source: "tap" });
 
-    await userEvent.click(screen.getByRole("button", { name: "Hang up" }));
-    await expect.element(screen.getByText("Call ended")).toBeVisible();
-    connection.dispose();
-  }
-  useVoiceCallSettings.setState({ engine: "codex", endOfTurnMs: 1_500 });
+  // Space, with nothing focused: the same, marked as Space.
+  (document.activeElement as HTMLElement | null)?.blur();
+  await userEvent.keyboard(" ");
+  await expect.poll(() => ends().length).toBe(2);
+  expect(taps()[1]?.body).toMatchObject({ source: "space" });
+
+  // Space on a focused control is that control's: Mute toggles, the turn doesn't end.
+  screen.getByRole("button", { name: "Mute" }).element().focus();
+  await userEvent.keyboard(" ");
+  await expect.element(screen.getByRole("button", { name: "Unmute" })).toBeVisible();
+  expect(ends()).toHaveLength(2);
+
+  await userEvent.click(screen.getByRole("button", { name: "Hang up" }));
+  // Space after the call does nothing.
+  await userEvent.keyboard(" ");
+  expect(ends()).toHaveLength(2);
 });

@@ -4,13 +4,7 @@
  * items and the pill from it and sends clicks back as actions. Nothing here holds call state.
  */
 
-export const CALL_ANYWHERE_ACTIONS = [
-  "toggle-mute",
-  "hang-up",
-  "open-thread",
-  "pause-longer",
-  "pause-shorter",
-] as const;
+export const CALL_ANYWHERE_ACTIONS = ["toggle-mute", "hang-up", "open-thread"] as const;
 export type CallAnywhereAction = (typeof CALL_ANYWHERE_ACTIONS)[number];
 
 export interface CallAnywhereLine {
@@ -28,8 +22,6 @@ export interface CallAnywhereSnapshot {
   readonly lastLine: CallAnywhereLine | null;
   /** Other agents' updates the call is holding while he talks. */
   readonly held: number;
-  /** The pause before sending, in ms; null when the window doesn't say. */
-  readonly pauseMs: number | null;
 }
 
 export const NO_CALL: CallAnywhereSnapshot = {
@@ -39,7 +31,6 @@ export const NO_CALL: CallAnywhereSnapshot = {
   muted: false,
   lastLine: null,
   held: 0,
-  pauseMs: null,
 };
 
 /** The fields of a voice call's state the desktop controls read (web's `VoiceCallState`). */
@@ -57,7 +48,6 @@ export interface CallAnywhereSource {
 export function callAnywhereSnapshot(
   state: CallAnywhereSource,
   threadTitle: string,
-  pauseMs: number | null = null,
 ): CallAnywhereSnapshot {
   if (state.phase !== "live") return NO_CALL;
   let lastLine: CallAnywhereLine | null = null;
@@ -74,7 +64,6 @@ export function callAnywhereSnapshot(
     muted: state.muted,
     lastLine,
     held: state.held ?? 0,
-    pauseMs,
   };
 }
 
@@ -85,7 +74,6 @@ export function sameCallAnywhereSnapshot(a: CallAnywhereSnapshot, b: CallAnywher
     a.startedAt === b.startedAt &&
     a.muted === b.muted &&
     a.held === b.held &&
-    a.pauseMs === b.pauseMs &&
     a.lastLine?.speaker === b.lastLine?.speaker &&
     a.lastLine?.text === b.lastLine?.text
   );
@@ -111,10 +99,6 @@ export function parseCallAnywhereSnapshot(value: unknown): CallAnywhereSnapshot 
     muted: raw.muted === true,
     lastLine,
     held: typeof raw.held === "number" && raw.held > 0 ? Math.floor(raw.held) : 0,
-    pauseMs:
-      typeof raw.pauseMs === "number" && Number.isFinite(raw.pauseMs) && raw.pauseMs > 0
-        ? raw.pauseMs
-        : null,
   };
 }
 
@@ -249,13 +233,6 @@ export function createCallAnywhere(host: CallAnywhereHost): CallAnywhere {
       });
     const held = heldUpdatesLabel(snapshot.held);
     if (held !== null) items.push({ kind: "label", label: held });
-    if (snapshot.pauseMs !== null)
-      items.push(
-        { kind: "separator" },
-        { kind: "label", label: `Pause Before Sending: ${snapshot.pauseMs / 1000} s` },
-        { kind: "action", label: "Longer Pause", run: () => act("pause-longer") },
-        { kind: "action", label: "Shorter Pause", run: () => act("pause-shorter") },
-      );
     items.push(
       { kind: "separator" },
       { kind: "action", label: "Open Thread", run: () => act("open-thread") },

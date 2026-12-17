@@ -430,7 +430,7 @@ pressure) have no phone counterpart and stay off the page.
   layer, `<stateDir>/personal/voice-settings.json`; shape in
   `packages/shared/src/personal/voiceSettings.ts`). The desktop's `VoiceSettingsSync` (mounted by
   `PersonalHost`) and the phone's `voiceSettingsSync.ts` pull them on start and on return to the
-  front and send each local change, including the call bar's pause. A server without the route
+  front and send each local change. A server without the route
   leaves each device's own saved choice in charge, and the phone says so under the section.
 - **Hooks:** `Stack.tsx` registers the `SettingsPersonal` screen and spreads its title;
   `SettingsRouteScreen.tsx` adds `usePersonalSettingsRow()` to the top rows.
@@ -507,9 +507,10 @@ voice and the idle timeout are the desktop's; the server is unchanged.
   (communication, or the newer voice-based conversational category); the voice receipt
   (`outputs/t3-personal-phone-voice/`) has the recommendation.
 - **The bar:** the phone button sits beside the mic; long-press picks the engine (kept on the
-  phone). On a call the bar above the composer shows who has the floor (the desktop's words),
-  the time, where the audio goes (CarPlay, a Bluetooth device, Speaker), mute and hang up; its
-  status opens the transcript.
+  phone). On a call the bar above the composer shows who has the floor (the desktop's
+  fixed-size dot, its label spoken by VoiceOver), the time, where the audio goes as a symbol
+  (CarPlay, Bluetooth, Speaker, Phone), mute and hang up, at one width; the dot opens the
+  transcript and the Label my turns switch. A voice problem has its own line above the bar.
 - **No dictation button:** William dictates with Wispr Flow or calls, so `SHOW_DICTATION = false`
   in `VoiceCall.tsx` hides the composer's microphone; the call button stays.
 - **Hooks:** `ThreadComposer.tsx` imports and renders `VoiceCallButton` beside the dictation
@@ -1338,10 +1339,23 @@ option's number or label answers a question. Anything unclear is asked again, ne
   transcript and reason are kept in `<stateDir>/personal/voice-calls/<callId>.json`.
 - **The call unit and pill:** the composer's call unit, right before the model picker, is one
   shaded, rounded control. Idle it is the phone button, which starts a call. During a call, in the
-  call's own thread, it holds every call control: who has the floor (Listening, Speaking, Agent
-  working, Your answer when a request waits, Muted), the running time, the voice-problem note,
-  the pause, mute and hang up. The status opens the call's transcript (what you said, what the
-  voice said, what the call did). In any other thread the composer offers no call, and the call's
+  call's own thread, it holds every call control. Its one job: show who has the floor and keep
+  mute and hang up one click away, at a width that never changes. Who has the floor is a
+  fixed-size mark, never words (a steady green dot listening, a ripple while the voice speaks, a
+  turning ring while the agent works, an amber pulse when a request waits, grey muted), named
+  in its tooltip and for screen readers; then the running time in a fixed slot, mute and hang
+  up. A voice problem ("Couldn't play the reply") shows as a notice beside the bar, never in it.
+  The pause before sending is set only in Settings › Personal. The mark opens the call's
+  transcript (what you said, what the voice said, what the call did) and the Label my turns
+  switch.
+- **Label my turns:** a per-call training mode for the voice turn lab (README: voiceLab). While
+  it is on, William's turn ends only when he taps End my turn (the bar's one extra button, and
+  Space on the desktop when no field or control has focus), never on a pause. The local engine
+  first sends what it is still hearing (`LocalVoiceLoop.endTurn`), then the server ends the turn
+  (`/api/personal/voice/end-turn`, `onEndTurnTap` in `callSession.ts`; words still on their way
+  join it for 3 s). Each tap also goes to the lab as a `TurnTap` (`turnLabels.ts`,
+  `VOICE_TURN_TAP_ROUTE`); a server without the lab answers 404, logged once, and the call goes on.
+  Turn cues stay quiet while it is on. Off, the bar has no extra button. In any other thread the composer offers no call, and the call's
   pill sits under the thread header as its own row, never covering the composer or the messages,
   with the same controls; its running time is a button back to the call's thread
   ("← David · 3:12"). What William says also lands in the thread as his own messages. The call
