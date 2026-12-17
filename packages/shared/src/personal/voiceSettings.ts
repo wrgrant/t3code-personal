@@ -31,6 +31,12 @@ export interface VoiceSettings {
    * effort (`apps/server/src/personal/voice/fastTurn.ts`). Opt-in, off by default.
    */
   readonly fastAnswers: boolean;
+  /**
+   * Keep call audio for tuning: William's mic on each call is kept on the server, 16 kHz FLAC with
+   * a timeline, for the voice turn lab (`apps/server/src/personal/voice/lab/`). Local only, capped
+   * at `CALL_AUDIO_CAP_BYTES`, oldest calls pruned first. On by default.
+   */
+  readonly keepCallAudio: boolean;
   /** When any changed, so a client knows the server's copy is newer than its own. */
   readonly updatedAt: string;
 }
@@ -41,8 +47,12 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   turnCues: true,
   dynamicTurn: true,
   fastAnswers: false,
+  keepCallAudio: true,
   updatedAt: "",
 };
+
+/** The most kept call audio may take on disk; the oldest calls go first past it. */
+export const CALL_AUDIO_CAP_BYTES = 5 * 1024 ** 3;
 
 /** Reads a stored or posted value, keeping only what is valid. */
 export function readVoiceSettings(raw: unknown, base: VoiceSettings = DEFAULT_VOICE_SETTINGS) {
@@ -53,6 +63,8 @@ export function readVoiceSettings(raw: unknown, base: VoiceSettings = DEFAULT_VO
     turnCues: typeof value.turnCues === "boolean" ? value.turnCues : base.turnCues,
     dynamicTurn: typeof value.dynamicTurn === "boolean" ? value.dynamicTurn : base.dynamicTurn,
     fastAnswers: typeof value.fastAnswers === "boolean" ? value.fastAnswers : base.fastAnswers,
+    keepCallAudio:
+      typeof value.keepCallAudio === "boolean" ? value.keepCallAudio : base.keepCallAudio,
     updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : base.updatedAt,
   } satisfies VoiceSettings;
 }

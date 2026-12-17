@@ -10,8 +10,14 @@ import { create } from "zustand";
 
 import { requestEnvironmentRoute } from "../environmentRequest";
 import { requestMicrophone } from "~/speech/requestMicrophone";
+import { createCallAudioUpload, VOICE_LAB_AUDIO_ROUTE } from "./callAudioUpload";
 import { startLocalVoice, watchSpeech } from "./localVoice";
-import { DEFAULT_DYNAMIC_TURN, DEFAULT_TURN_CUES, useVoiceCallSettings } from "./voiceCallSettings";
+import {
+  DEFAULT_DYNAMIC_TURN,
+  DEFAULT_KEEP_CALL_AUDIO,
+  DEFAULT_TURN_CUES,
+  useVoiceCallSettings,
+} from "./voiceCallSettings";
 
 /**
  * The renderer's platform for the shared voice call (`packages/shared/src/personal/voiceCall/`):
@@ -48,7 +54,26 @@ let transport: VoiceCallTransport = {
   request: requestEnvironmentRoute,
   microphone: () => requestMicrophone(""),
   createPeer: () => new RTCPeerConnection(),
-  watchSpeech,
+  // A peer call's mic reaches the server only through this copy, for the voice turn lab.
+  watchSpeech: (microphone, onChange) =>
+    watchSpeech(
+      microphone,
+      onChange,
+      createCallAudioUpload({
+        target: () => {
+          const call = useVoiceCallStore.getState();
+          const keep = useVoiceCallSettings.getState().keepCallAudio ?? DEFAULT_KEEP_CALL_AUDIO;
+          if (!keep || call.muted || call.callId === null || call.threadRef === null) return null;
+          return { environmentId: call.threadRef.environmentId, callId: call.callId };
+        },
+        post: (target, body) =>
+          requestEnvironmentRoute(
+            target.environmentId as ScopedThreadRef["environmentId"],
+            VOICE_LAB_AUDIO_ROUTE,
+            { method: "POST", body, timeoutMs: 10_000 },
+          ),
+      }),
+    ),
 };
 
 /** Swaps the transport (for tests); disposing clears the call and restores the real one. */

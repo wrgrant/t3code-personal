@@ -23,6 +23,8 @@ export const DEFAULT_TURN_CUES = true;
 export const DEFAULT_DYNAMIC_TURN = true;
 /** Fast answers: spoken turns run at low effort and answer first. Opt-in. */
 export const DEFAULT_FAST_ANSWERS = false;
+/** Keep call audio for tuning the turn judge (the voice turn lab). On by default. */
+export const DEFAULT_KEEP_CALL_AUDIO = true;
 
 export interface VoiceCallSettings {
   readonly engine: VoiceCallEngine;
@@ -34,6 +36,8 @@ export interface VoiceCallSettings {
   readonly dynamicTurn?: boolean;
   /** Spoken turns run at low effort and answer first; older saved settings lack it. */
   readonly fastAnswers?: boolean;
+  /** His mic audio is kept on the server for the voice turn lab; older saved settings lack it. */
+  readonly keepCallAudio?: boolean;
 }
 
 export const useVoiceCallSettings = create<VoiceCallSettings>()(
@@ -44,6 +48,7 @@ export const useVoiceCallSettings = create<VoiceCallSettings>()(
       turnCues: DEFAULT_TURN_CUES,
       dynamicTurn: DEFAULT_DYNAMIC_TURN,
       fastAnswers: DEFAULT_FAST_ANSWERS,
+      keepCallAudio: DEFAULT_KEEP_CALL_AUDIO,
     }),
     {
       name: "t3-personal:voice-call-settings",

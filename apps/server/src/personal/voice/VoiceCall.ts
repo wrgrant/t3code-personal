@@ -7,6 +7,7 @@ import {
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { TURN_CUE_KINDS } from "@t3tools/shared/personal/voiceCall";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -35,6 +36,8 @@ import * as SpeechService from "../../speech/SpeechService.ts";
 import type { PhoneCalls } from "../phoneCalls/PhoneCalls.ts";
 import * as PhoneCallsHttp from "../phoneCalls/http.ts";
 import * as VoiceSettings from "./voiceSettings.ts";
+import { type CallAudioRecorder, makeCallAudioRecorder } from "./lab/callAudio.ts";
+import { labRoutes } from "./lab/labRoutes.ts";
 
 /**
  * Voice call mode's server: the broker with real dependencies and its routes. The OpenAI key is
@@ -106,6 +109,13 @@ const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const recordDir = path.join(config.stateDir, "personal", "voice-calls");
+  const runFork = Effect.runForkWith(yield* Effect.context<never>());
+  const recorder = makeCallAudioRecorder({
+    dir: path.join(config.stateDir, "personal", "voice-lab"),
+    enabled: () => VoiceSettings.current().keepCallAudio,
+    now: Date.now,
+    onError: (message, cause) => runFork(Effect.logWarning(message, { cause })),
+  });
 
   const apiKey = settings.getSettings.pipe(
     Effect.flatMap(({ cloudSpeechCredentials }) =>
@@ -234,9 +244,12 @@ const make = Effect.gen(function* () {
         Effect.provideService(FileSystem.FileSystem, fs),
         Effect.provideService(Path.Path, path),
         Effect.catchCause((cause) => Effect.logWarning("Voice call record not saved", { cause })),
+        Effect.andThen(
+          snapshot.live ? Effect.void : Effect.promise(() => recorder.finish(snapshot)),
+        ),
       ),
   });
-  return { broker, localSession: local.session };
+  return { broker, localSession: local.session, recorder };
 });
 
 const failure = (error: VoiceCallError) => {
@@ -291,7 +304,10 @@ const localRoute = (
     }),
   );
 
-const localRoutes = (localSession: (callId: string) => LocalVoiceSession | undefined) =>
+const localRoutes = (
+  localSession: (callId: string) => LocalVoiceSession | undefined,
+  recorder: CallAudioRecorder,
+) =>
   Layer.mergeAll(
     localRoute(
       localSession,
@@ -300,20 +316,21 @@ const localRoutes = (localSession: (callId: string) => LocalVoiceSession | undef
       AuthOrchestrationOperateScope,
       (session, request) =>
         Effect.gen(function* () {
+          const receivedAt = yield* Clock.currentTimeMillis;
           const body = yield* request.json.pipe(
             Effect.flatMap(Schema.decodeUnknownEffect(HearBody)),
             Effect.option,
           );
           if (body._tag === "None") return HttpServerResponse.text("Bad Request", { status: 400 });
+          const pcm = Uint8Array.from(Buffer.from(body.value.pcm, "base64"));
+          const continues = body.value.continues ?? false;
           const heard = yield* session
-            .hear(
-              Uint8Array.from(Buffer.from(body.value.pcm, "base64")),
-              body.value.continues ?? false,
-              body.value.alsoSaid ?? [],
-            )
+            .hear(pcm, continues, body.value.alsoSaid ?? [])
             .pipe(Effect.result);
           if (heard._tag === "Failure")
             return HttpServerResponse.jsonUnsafe({ error: heard.failure.message }, { status: 502 });
+          const samples = new Float32Array(pcm.buffer, 0, Math.floor(pcm.byteLength / 4));
+          recorder.heard(session.id, samples, continues, receivedAt, heard.success);
           return HttpServerResponse.jsonUnsafe(heard.success);
         }),
     ),
@@ -359,6 +376,13 @@ const localRoutes = (localSession: (callId: string) => LocalVoiceSession | undef
       AuthOrchestrationReadScope,
       (session, request) =>
         session.audio(Number(searchParam(request.url, "id"))).pipe(
+          Effect.tap((mp3) =>
+            Effect.sync(() => {
+              const id = Number(searchParam(request.url, "id"));
+              const text = session.speech(id - 1).find((item) => item.id === id)?.text;
+              if (mp3 !== null) recorder.reply(session.id, mp3, text);
+            }),
+          ),
           Effect.map((mp3) =>
             mp3 === null
               ? HttpServerResponse.text("Not Found", { status: 404 })
@@ -512,12 +536,15 @@ const routes = (broker: VoiceBroker, phoneCalls: PhoneCalls) =>
 /** The broker and its routes; a server shutdown hangs up a running call. */
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
-    const { broker, localSession } = yield* make;
+    const { broker, localSession, recorder } = yield* make;
     yield* Effect.addFinalizer(() => broker.hangupAll);
     const phoneCalls = yield* PhoneCallsHttp.make;
     return Layer.mergeAll(
       routes(broker, phoneCalls),
-      localRoutes(localSession),
+      localRoutes(localSession, recorder),
+      labRoutes(recorder, (callId) =>
+        broker.get(callId).pipe(Effect.map((snapshot) => snapshot?.live === true)),
+      ),
       PhoneCallsHttp.routes(phoneCalls),
       VoiceSettings.routes,
     );
