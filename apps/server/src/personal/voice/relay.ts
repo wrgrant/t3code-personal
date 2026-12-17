@@ -4,7 +4,12 @@ import type {
   ProviderApprovalDecision,
 } from "@t3tools/contracts";
 import { readAloudText, splitReadAloudSpans } from "@t3tools/shared/read-aloud";
-import { voiceContinueTasks, withoutVoiceMarkers } from "@t3tools/shared/personal/voiceMarkers";
+import {
+  needsSpokenSummary,
+  spokenVersionOf,
+  voiceContinueTasks,
+  withoutVoiceMarkers,
+} from "@t3tools/shared/personal/voiceMarkers";
 
 /**
  * The call's relay between speech and the thread, as pure functions: what the agent's thread
@@ -54,6 +59,10 @@ export interface RelayState {
   readonly lastSpoken?: string;
   /** What has been said so far of each reply still streaming, a sentence at a time. */
   readonly streamed?: ReadonlyMap<string, string>;
+  /** Summarize long or code-heavy replies instead of reading them verbatim. */
+  readonly summarize?: boolean;
+  /** Streaming replies that already crossed the summary threshold and now wait for their end. */
+  readonly suppressed?: ReadonlySet<string>;
 }
 
 export const initialRelayState: RelayState = {
@@ -71,6 +80,14 @@ export interface RelayStep {
   readonly working?: boolean;
   /** A follow-up the agent asked for with `[[continue: …]]`, and the message that asked. */
   readonly follow?: { readonly task: string; readonly messageId: string };
+  /** The assistant message this speech belongs to (for Skip). */
+  readonly replyId?: string;
+  /** A long or code-heavy reply that finished and should be summarized before speaking. */
+  readonly summarize?: {
+    readonly markdown: string;
+    readonly alreadySaid: string;
+    readonly replyId: string;
+  };
 }
 
 /** Run statuses that mean the run is still going (queued or working). */
@@ -170,6 +187,76 @@ export function relayEvent(state: RelayState, event: OrchestrationV2DomainEvent)
       if (message.role !== "assistant") return { state, speak: null };
       if (state.spokenMessageIds.has(message.id)) return { state, speak: null };
       const said = state.streamed?.get(message.id) ?? "";
+      if (state.summarize === true) {
+        const cleanMarkdown = (raw: string) => {
+          const unmarked = state.fast === true ? withoutVoiceMarkers(raw) : raw;
+          if (state.fast !== true) return unmarked;
+          return unmarked
+            .split(/(?<=[.!?])\s+/)
+            .filter((sentence) => sentence.trim() !== "" && !CHATTER.test(sentence))
+            .join(" ");
+        };
+        if (message.streaming) {
+          if (state.suppressed?.has(message.id)) return { state, speak: null };
+          // If the reply so far already looks long or code-heavy, stop streaming and summarize at end.
+          if (needsSpokenSummary(spokenVersionOf(cleanMarkdown(message.text)))) {
+            const suppressed = new Set(state.suppressed);
+            suppressed.add(message.id);
+            return { state: { ...state, suppressed }, speak: null };
+          }
+          const settled = settledText(message.text);
+          if (settled === "") return { state, speak: null };
+          const spoken = spokenVersionOf(cleanMarkdown(settled));
+          if (needsSpokenSummary(spoken)) {
+            const suppressed = new Set(state.suppressed);
+            suppressed.add(message.id);
+            return { state: { ...state, suppressed }, speak: null };
+          }
+          const added = rest(spoken.text, said);
+          const repeating =
+            state.fast === true && state.lastSpoken?.startsWith(spoken.text) === true;
+          if (added === "" || repeating || !spoken.text.startsWith(said))
+            return { state, speak: null };
+          const streamed = new Map(state.streamed);
+          streamed.set(message.id, spoken.text);
+          return { state: { ...state, streamed }, speak: added, replyId: message.id };
+        }
+        const tasks = state.fast === true ? voiceContinueTasks(message.text) : [];
+        const unmarked = cleanMarkdown(message.text);
+        const spoken = spokenVersionOf(unmarked);
+        const streamed = new Map(state.streamed);
+        streamed.delete(message.id);
+        const suppressed = new Set(state.suppressed);
+        suppressed.delete(message.id);
+        const spokenState: RelayState = {
+          ...state,
+          streamed,
+          suppressed,
+          spokenMessageIds: new Set([...state.spokenMessageIds, message.id]),
+          ...(spoken.text === "" ? {} : { lastSpoken: spoken.text }),
+        };
+        const task = tasks.join(" Then: ");
+        const follow = task === "" ? {} : { follow: { task, messageId: message.id } };
+        const repeated = said === "" && state.fast === true && spoken.text === state.lastSpoken;
+        if (repeated) return { state: spokenState, speak: null, ...follow };
+        if (needsSpokenSummary(spoken)) {
+          return {
+            state: spokenState,
+            speak: null,
+            replyId: message.id,
+            summarize: { markdown: unmarked, alreadySaid: said, replyId: message.id },
+            ...follow,
+          };
+        }
+        const added = rest(spoken.text, said);
+        if (added === "")
+          return {
+            state: task === "" && said === "" ? state : spokenState,
+            speak: null,
+            ...follow,
+          };
+        return { state: spokenState, speak: added, replyId: message.id, ...follow };
+      }
       if (message.streaming) {
         // Each finished sentence is said as it arrives, so the voice starts while the agent writes.
         const settled = settledText(message.text);
@@ -181,7 +268,7 @@ export function relayEvent(state: RelayState, event: OrchestrationV2DomainEvent)
         if (added === "" || repeating || !speak.startsWith(said)) return { state, speak: null };
         const streamed = new Map(state.streamed);
         streamed.set(message.id, speak);
-        return { state: { ...state, streamed }, speak: added };
+        return { state: { ...state, streamed }, speak: added, replyId: message.id };
       }
       const { speak, tasks } = voiceSpeech(message.text, state.fast === true);
       const streamed = new Map(state.streamed);
@@ -203,7 +290,7 @@ export function relayEvent(state: RelayState, event: OrchestrationV2DomainEvent)
           speak: null,
           ...follow,
         };
-      return { state: spoken, speak: added, ...follow };
+      return { state: spoken, speak: added, replyId: message.id, ...follow };
     }
     case "turn-item.updated": {
       const item = event.payload;

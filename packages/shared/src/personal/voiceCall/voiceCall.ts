@@ -19,6 +19,8 @@ export const VOICE_PAUSE_ROUTE = "/api/personal/voice/pause";
 export const VOICE_LABEL_TURNS_ROUTE = "/api/personal/voice/label-turns";
 /** William tapped to end his turn now; kept as a ground-truth end of turn. */
 export const VOICE_END_TURN_ROUTE = "/api/personal/voice/end-turn";
+/** William skipped the reply being read: drops its remaining speech without barge-in. */
+export const VOICE_SKIP_ROUTE = "/api/personal/voice/skip";
 /** A new offer for a live call whose voice connection dropped; the call carries on. */
 export const VOICE_RECONNECT_ROUTE = "/api/personal/voice/reconnect";
 /** The mic's word on whether William is speaking, for Codex and OpenAI calls. */
@@ -287,6 +289,8 @@ export interface LocalVoiceRoutes {
    * servers have none, and the clip from `audio` plays instead.
    */
   readonly audioPart?: (id: number, from: number) => Promise<LocalAudioPart | null>;
+  /** Tells the server William skipped the reply being read, so it drops remaining chunks and logs it. */
+  readonly skip?: (itemId?: number, replyId?: string | null) => Promise<void>;
 }
 
 /** Part of an item's MP3 as it is synthesized. */
@@ -313,6 +317,14 @@ export interface LocalHearResult {
   readonly rate?: number;
 }
 
+export type PlaybackEndReason = "finished" | "barge-in" | "skipped" | "guard" | "error" | "stopped";
+
+export interface PlaybackEndEvent {
+  readonly itemId: number;
+  readonly replyId?: string;
+  readonly reason: PlaybackEndReason;
+}
+
 /** The local engine's running audio loop. */
 export interface LocalVoiceHandle {
   readonly stop: () => void;
@@ -320,6 +332,8 @@ export interface LocalVoiceHandle {
   readonly setEndSilenceMs?: (ms: number) => void;
   /** Ends the utterance in progress now and resolves once every piece has reached the server. */
   readonly endTurn?: () => Promise<void>;
+  /** Stops the current reply at once and drops the rest of its queued/streaming speech. */
+  readonly skip?: () => void;
   /** Stops any turn cue now (mute). */
   readonly quietCues?: () => void;
 }
@@ -329,6 +343,8 @@ export interface LocalSpeechItem {
   readonly text: string;
   /** How much faster to play it, pitch kept (Read aloud's speed, for a model that ignores it). */
   readonly rate?: number;
+  /** The assistant message this item belongs to, so Skip drops only that reply. */
+  readonly replyId?: string;
 }
 
 /** What a client provides: its route request, microphone and audio links. */
@@ -347,6 +363,10 @@ export interface CallPlatform<Microphone, EnvironmentId extends string = string>
     handlers: {
       readonly onHeard: () => void;
       readonly onSpeaking: () => void;
+      /** Playback was skipped by William: clear the call bar's speaking state at once. */
+      readonly onSkipped?: () => void;
+      /** One item's playback ended (finished, barge-in, skipped, guard, error, stopped). */
+      readonly onPlaybackEnd?: ((event: PlaybackEndEvent) => void) | undefined;
       /** The pause that ends an utterance; omitted, the detector's default. */
       readonly endSilenceMs?: number | undefined;
       /** The words judge the wait: shorter than `endSilenceMs` for a short answer, longer mid-thought (`turnEnd.ts`). */
@@ -455,6 +475,8 @@ export interface VoiceCallController<Ref extends CallThreadRef> {
    * turn lab as a ground-truth `TurnTap`.
    */
   readonly endTurn: (source?: TurnTap["source"]) => Promise<void>;
+  /** William tapped Skip (or Esc): stops the reply being read and drops the rest of it. */
+  readonly skipSpeech: () => Promise<void>;
   /** Clears an ended call's bar. */
   readonly dismissCall: () => void;
   /** Reads the server's state of the live call: agent at work, pending request, transcript, end. */
@@ -492,6 +514,8 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     quietCues?: (() => void) | undefined;
     /** The local engine's flush of the utterance in progress (`LocalVoiceHandle.endTurn`). */
     endTurn?: (() => Promise<void>) | undefined;
+    /** The local engine's skip of the reply currently playing (`LocalVoiceHandle.skip`). */
+    skip?: (() => void) | undefined;
     /** Label-mode changes still on their way to the server; a refresh doesn't undo them. */
     labelSending: number;
     /** Pause changes go to the server one after another, so the last one wins. */
@@ -772,10 +796,23 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
             ? { mp3: part.mp3, next: part.next, done: part.done === true }
             : null;
         },
+        skip: async (itemId, replyId) => {
+          await platform
+            .request(environmentId, VOICE_SKIP_ROUTE, {
+              method: "POST",
+              body: JSON.stringify({
+                callId: answer.callId,
+                ...(itemId === undefined ? {} : { itemId }),
+                ...(replyId === undefined || replyId === null ? {} : { replyId }),
+              }),
+            })
+            .catch(() => undefined);
+        },
       },
       {
         onHeard: () => store.setState({ heardAt: input.now() }),
         onSpeaking: () => store.setState({ voiceAt: input.now() }),
+        onSkipped: () => store.setState({ voiceAt: 0 }),
         // The call bar says so: the voice is "speaking" but nothing reaches the speakers.
         onPlaybackProblem: (problem) => {
           if (connection !== current) return;
@@ -805,6 +842,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     current.setEndSilenceMs = (ms) => voice.setEndSilenceMs?.(ms);
     current.quietCues = voice.quietCues;
     current.endTurn = voice.endTurn;
+    current.skip = voice.skip;
     live(answer.callId);
   };
 
@@ -954,9 +992,30 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     await labelled;
   };
 
+  const skipSpeech = async () => {
+    const current = connection;
+    const { callId, phase } = store.getState();
+    if (current === null || callId === null || phase !== "live") return;
+    store.setState({ voiceAt: 0 });
+    if (current.skip !== undefined) {
+      current.skip();
+      return;
+    }
+    await current.platform
+      .request(current.environmentId, VOICE_SKIP_ROUTE, {
+        method: "POST",
+        body: JSON.stringify({ callId }),
+      })
+      .then(
+        () => undefined,
+        () => undefined,
+      );
+  };
+
   return {
     setLabelTurns,
     endTurn,
+    skipSpeech,
     startCall: (threadRef, options) =>
       startCall(threadRef, options?.ringId === undefined ? undefined : { ringId: options.ringId }),
     setPause,

@@ -32,6 +32,10 @@ export const VOICE_BRAIN_PROMPT = [
   "Never make or confirm a decision, and never approve or deny anything.",
   "Say things like 'Got it, asking the agent about the build.' or 'I'll pass on the row height.'",
   "Plain speech only: no markdown, lists, code, file paths or quotes.",
+  "Exception: when a message starts with 'Summarize this reply for speech:', follow its instructions",
+  "and write a 2 to 4 sentence plain-speech summary of the agent's reply, keeping any decision or",
+  "question William must answer, never inventing anything, and ending with 'The details are on screen.'",
+  "where that fits.",
 ].join(" ");
 
 /**
@@ -78,6 +82,8 @@ export interface VoiceBrainError {
 export interface VoiceBrain {
   /** The model's raw reaction to one turn, as soon as it has finished it. */
   readonly react: (turn: string) => Effect.Effect<string, VoiceBrainError>;
+  /** A 2–4 sentence spoken summary of a long agent reply, on the same warm process. */
+  readonly summarize?: (prompt: string) => Effect.Effect<string, VoiceBrainError>;
   /** Ends the model process; safe to call twice. */
   readonly close: () => void;
 }
@@ -221,15 +227,17 @@ export function startClaudeVoiceBrain(
       );
     });
   void send(WARM_UP).catch(() => undefined);
+  const run = (text: string) =>
+    Effect.tryPromise({
+      try: () => send(text),
+      catch: (error) =>
+        typeof error === "object" && error !== null && "message" in error
+          ? { message: String(error.message) }
+          : { message: String(error) },
+    });
   return {
-    react: (turn) =>
-      Effect.tryPromise({
-        try: () => send(turn),
-        catch: (error) =>
-          typeof error === "object" && error !== null && "message" in error
-            ? { message: String(error.message) }
-            : { message: String(error) },
-      }),
+    react: run,
+    summarize: run,
     close: () => {
       if (dead === null) dead = "closed";
       child.stdin.end();

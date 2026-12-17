@@ -499,4 +499,116 @@ describe("local voice loop: sentences back to back", () => {
     expect(h.playing()).toBeNull();
     h.loop.stop();
   });
+
+  it("skip stops the playing reply, drops its queued and prefetched chunks, logs skipped, and plays the next reply", async () => {
+    let now = 0;
+    let nextTimer = 1;
+    const pending = new Map<number, { at: number; run: () => void }>();
+    const flush = async () => {
+      for (let step = 0; step < 10; step++) await Promise.resolve();
+    };
+    const advance = async (ms: number) => {
+      const until = now + ms;
+      while (true) {
+        await flush();
+        let soonest: [number, { at: number; run: () => void }] | null = null;
+        for (const entry of pending.entries())
+          if (entry[1].at <= until && (soonest === null || entry[1].at < soonest[1].at))
+            soonest = entry;
+        if (soonest === null) break;
+        pending.delete(soonest[0]);
+        now = soonest[1].at;
+        soonest[1].run();
+      }
+      now = until;
+      await flush();
+    };
+
+    let items: Array<{ id: number; text: string; replyId?: string }> = [];
+    const log: Array<string> = [];
+    const ended: Array<{ itemId: number; replyId?: string; reason: string }> = [];
+    const skippedRoutes: Array<{ itemId: number | undefined; replyId: string | null | undefined }> =
+      [];
+    const heard: Array<boolean> = [];
+    let skippedCallbacks = 0;
+    let finish: (() => void) | null = null;
+    let playing: string | null = null;
+    const loop = createLocalVoiceLoop({
+      routes: {
+        hear: async () => {
+          heard.push(true);
+          return { turn: true };
+        },
+        speech: async (after) => items.filter((item) => item.id > after),
+        audio: async (id) => `clip-${id}`,
+        skip: async (itemId, replyId) => {
+          skippedRoutes.push({ itemId, replyId });
+        },
+      },
+      player: {
+        play: (mp3) =>
+          new Promise<void>((resolve) => {
+            log.push(`play ${mp3}`);
+            playing = mp3;
+            finish = resolve;
+          }),
+        stop: () => {
+          if (playing !== null) log.push(`stop ${playing}`);
+          playing = null;
+          const done = finish;
+          finish = null;
+          done?.();
+        },
+      },
+      onHeard: () => undefined,
+      onSpeaking: () => undefined,
+      onSkipped: () => {
+        skippedCallbacks++;
+      },
+      onPlaybackEnd: (event) => ended.push(event),
+      pollMs: 100,
+      timers: {
+        setTimeout: (run, ms) => {
+          const id = nextTimer++;
+          pending.set(id, { at: now + ms, run });
+          return id;
+        },
+        clearTimeout: (id: never) => {
+          pending.delete(id as unknown as number);
+        },
+      },
+    });
+
+    items = [
+      { id: 1, text: "First sentence of reply A.", replyId: "msg-a" },
+      { id: 2, text: "Second sentence of reply A.", replyId: "msg-a" },
+      { id: 3, text: "First sentence of reply B.", replyId: "msg-b" },
+    ];
+    await advance(150);
+    expect(playing).toBe("clip-1");
+
+    // Skip reply A: stops clip-1, drops clip-2 (same replyId), plays clip-3 (next reply).
+    loop.skip();
+    await advance(150);
+    expect(log).toEqual(["play clip-1", "stop clip-1", "play clip-3"]);
+    expect(ended).toEqual([{ itemId: 1, replyId: "msg-a", reason: "skipped" }]);
+    expect(skippedRoutes).toEqual([{ itemId: 1, replyId: "msg-a" }]);
+    expect(skippedCallbacks).toBe(1);
+    expect(heard).toEqual([]);
+
+    // Late streamed chunk for reply A is also dropped.
+    items = [...items, { id: 4, text: "Late chunk of reply A.", replyId: "msg-a" }];
+    await advance(150);
+    const current = finish as (() => void) | null;
+    playing = null;
+    finish = null;
+    current?.();
+    await advance(150);
+    expect(log).toEqual(["play clip-1", "stop clip-1", "play clip-3"]);
+    expect(ended).toEqual([
+      { itemId: 1, replyId: "msg-a", reason: "skipped" },
+      { itemId: 3, replyId: "msg-b", reason: "finished" },
+    ]);
+    loop.stop();
+  });
 });

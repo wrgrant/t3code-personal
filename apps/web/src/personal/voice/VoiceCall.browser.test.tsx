@@ -156,7 +156,7 @@ it("calls the thread, shows who has the floor, mutes and hangs up", async () => 
   const width = barWidth();
 
   call.emit({ type: "session.output_transcript.delta", delta: "Sent to the agent." });
-  await expect.element(floor("Speaking")).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Skip" })).toBeVisible();
   expect(barWidth()).toBe(width);
 
   // The server's view: the agent at work, then a request waiting on William.
@@ -584,4 +584,67 @@ it("labels turns on demand: a switch behind the status, then End my turn or Spac
   // Space after the call does nothing.
   await userEvent.keyboard(" ");
   expect(ends()).toHaveLength(2);
+});
+
+it("shows Skip in the status dot slot only while speaking, keeps width fixed, and Escape triggers it outside text fields", async () => {
+  using call = fakeCall();
+  await using screen = await render(
+    <div>
+      <input aria-label="Draft message" />
+      <Composer />
+    </div>,
+    { router: false },
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Call this thread" }));
+  await expect.element(screen.getByRole("button", { name: "Hang up" })).toBeVisible();
+
+  // Listening: no Skip button, measure bar width.
+  expect(screen.getByRole("button", { name: "Skip" }).all()).toHaveLength(0);
+  const bar = document.querySelector<HTMLElement>("[data-voice-call-bar]");
+  expect(bar).not.toBeNull();
+  const listeningWidth = Math.round(bar!.getBoundingClientRect().width);
+
+  // Voice starts speaking: Skip button replaces the status dot at the exact same width.
+  call.emit({ type: "session.output_transcript.delta", delta: "Reading a long reply." });
+  const skipBtn = screen.getByRole("button", { name: "Skip" });
+  await expect.element(skipBtn).toBeVisible();
+  await expect.element(skipBtn).toHaveAttribute("aria-keyshortcuts", "Escape");
+  const speakingWidth = Math.round(bar!.getBoundingClientRect().width);
+  expect(speakingWidth).toBe(listeningWidth);
+
+  if (import.meta.env.VITE_VOICE_CALL_SHOTS === "1") {
+    const composer = screen.getByTestId("composer");
+    for (const theme of ["light", "dark"] as const) {
+      document.documentElement.classList.toggle("dark", theme === "dark");
+      document.body.style.background = theme === "dark" ? "#0b0b0c" : "#ffffff";
+      await composer.screenshot({ path: `__screenshots__/call-bar-skip-${theme}.png` });
+    }
+    document.documentElement.classList.remove("dark");
+    document.body.style.background = "";
+  }
+
+  const skips = () => call.calls.filter((request) => request.route === "/api/personal/voice/skip");
+
+  // Escape inside a text field does NOT skip.
+  const input = screen.getByRole("textbox", { name: "Draft message" });
+  input.element().focus();
+  await userEvent.keyboard("{Escape}");
+  expect(skips()).toHaveLength(0);
+  await expect.element(skipBtn).toBeVisible();
+
+  // Escape outside a text field triggers Skip immediately.
+  (document.activeElement as HTMLElement | null)?.blur();
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => skips().length).toBe(1);
+  expect(skips()[0]?.body).toEqual({ callId: "live_test" });
+  expect(screen.getByRole("button", { name: "Skip" }).all()).toHaveLength(0);
+
+  // Clicking Skip also works.
+  call.emit({ type: "session.output_transcript.delta", delta: "Another reply." });
+  await expect.element(screen.getByRole("button", { name: "Skip" })).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Skip" }));
+  await expect.poll(() => skips().length).toBe(2);
+  expect(screen.getByRole("button", { name: "Skip" }).all()).toHaveLength(0);
+
+  await userEvent.click(screen.getByRole("button", { name: "Hang up" }));
 });

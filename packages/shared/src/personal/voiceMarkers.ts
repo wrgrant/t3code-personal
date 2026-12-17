@@ -54,3 +54,11 @@ export function continuingSummary(
   const space = cut.lastIndexOf(" ");
   return `${(space > limit / 2 ? cut.slice(0, space) : cut).replace(/[\s,;:.–-]+$/, "")}…`;
 }
+
+export {
+  leadSentences,
+  needsSpokenSummary,
+  spokenVersion,
+  spokenVersionOf,
+  type SpokenVersion,
+} from "./spokenVersion.ts";

@@ -22,6 +22,8 @@ export interface LocalSpeechItem {
   readonly text: string;
   /** How much faster to play it, pitch kept, for a model that can't speak at Read aloud's speed. */
   readonly rate?: number;
+  /** The assistant message this item belongs to, so Skip drops only that reply. */
+  readonly replyId?: string;
 }
 
 /** Part of an item's MP3, as it is synthesized. */
@@ -121,6 +123,8 @@ export interface LocalEngineDeps {
    * turn still goes to the thread verbatim; a reaction only fills a wait for the agent's reply.
    */
   readonly brain?: Effect.Effect<VoiceBrain | null>;
+  /** Whether voice reactions are enabled (the brain may also run for spoken summaries alone). */
+  readonly reactionsEnabled?: Effect.Effect<boolean>;
 }
 
 /** The broker's spoken confirmation for a sent message; a reaction already said the turn landed. */
@@ -134,6 +138,7 @@ export const AUDIO_PART_WAIT = Duration.millis(2_000);
 /** One item's audio, synthesized as soon as the item is said, in order. */
 interface ItemAudio {
   readonly text: string;
+  readonly replyId: string | null;
   readonly parts: Array<Uint8Array>;
   size: number;
   /** Fully synthesized (`mp3`), failed (`error`) or skipped (neither). */
@@ -219,6 +224,8 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
         notice: () => null,
       };
       const brain = deps.brain === undefined ? null : yield* deps.brain;
+      const reactionsEnabled =
+        deps.reactionsEnabled === undefined ? true : yield* deps.reactionsEnabled;
       /**
        * What the broker says about a turn inside its reaction gate, held so a reaction can go
        * first. Any line but the confirmation is the agent's reply, which opens the gate at once
@@ -285,13 +292,29 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
         Effect.ignoreCause,
         Effect.forkDetach,
       );
+      const skippedReplyIds = new Set<string>();
       /** Skips every item not yet synthesized: a new turn makes what was queued stale. */
       const skipQueued = () => {
         for (const state of audio.values()) if (state.parts.length === 0) finish(state, {});
       };
-      const say = (text: string, delegationId: string | null = null) => {
+      /** Skips the playing/queued items of one reply (or one standalone item) without barge-in. */
+      const skipReply = (itemId?: number, replyId?: string | null) => {
+        const targetReply =
+          replyId ?? (itemId !== undefined ? (audio.get(itemId)?.replyId ?? null) : null);
+        if (targetReply !== null) {
+          skippedReplyIds.add(targetReply);
+          for (const state of audio.values()) if (state.replyId === targetReply) finish(state, {});
+          return;
+        }
+        if (itemId !== undefined) {
+          const state = audio.get(itemId);
+          if (state !== undefined) finish(state, {});
+        }
+      };
+      const say = (text: string, delegationId: string | null = null, replyId?: string) => {
         const trimmed = text.trim();
         if (trimmed === "") return;
+        if (replyId !== undefined && skippedReplyIds.has(replyId)) return;
         if (trimmed === SENT_CONFIRMATION && delegationId !== null && reactedTo.has(delegationId))
           return;
         const gate = delegationId === null ? undefined : heldForReaction.get(delegationId);
@@ -305,10 +328,12 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
           id: ++nextItem,
           text: trimmed,
           ...(rate === 1 ? {} : { rate }),
+          ...(replyId === undefined ? {} : { replyId }),
         };
         items = [...items, item].slice(-KEEP_ITEMS);
         audio.set(item.id, {
           text: trimmed,
+          replyId: replyId ?? null,
           parts: [],
           size: 0,
           done: false,
@@ -323,11 +348,13 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
       const session: LocalVoiceSession = {
         id,
         sdpAnswer: "",
+        brain,
         attach: (handler) =>
           Effect.sync(() => {
             onEvent = handler;
           }),
-        say: (text, delegationId) => say(text, delegationId),
+        say: (text, delegationId, _exact, replyId) => say(text, delegationId, replyId),
+        skip: skipReply,
         // The local voice says only what it is given, so it needs no steering.
         instruct: () => undefined,
         problem: () => problem ?? callVoice.notice(),
@@ -378,7 +405,8 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
                 undefined,
               );
               const done: LocalHeard = { text: heard, echo, turn: true };
-              if (brain === null || !shouldReact(turn)) return Effect.succeed(done);
+              if (brain === null || !reactionsEnabled || !shouldReact(turn))
+                return Effect.succeed(done);
               if (brainBusy)
                 return Effect.logInfo("Voice reaction", {
                   callId: id,

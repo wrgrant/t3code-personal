@@ -25,6 +25,7 @@ import type { VoiceEngine, VoiceEngineEvent } from "./engine.ts";
 import { DYNAMIC_UNFINISHED_MS } from "@t3tools/shared/personal/voiceCall";
 import { isFastCall, resetFastTurns, turnModelSelection } from "./fastTurn.ts";
 import { initialRelayState, type RelayState } from "./relay.ts";
+import type { VoiceBrain } from "./voiceBrain.ts";
 
 const EFFORT_DESCRIPTOR = {
   id: "reasoningEffort",
@@ -92,6 +93,8 @@ const setup = (
     apiKey?: string | null;
     finalTranscripts?: boolean;
     fastAnswers?: boolean;
+    summarizeLongReplies?: boolean;
+    brain?: VoiceBrain | null;
     endpointsItself?: boolean;
   } = {},
 ) =>
@@ -109,6 +112,8 @@ const setup = (
       dispatch: (command) => Effect.sync(() => (dispatched.push(command), true)),
       saveRecord: (snapshot) => Effect.sync(() => void records.push(snapshot)),
       fastAnswers: Effect.succeed(options.fastAnswers === true),
+      summarizeLongReplies: Effect.succeed(options.summarizeLongReplies === true),
+      ...(options.brain === undefined ? {} : { brain: Effect.succeed(options.brain) }),
       descriptors: Effect.succeed(() => [EFFORT_DESCRIPTOR]),
     });
     // Lets the call's fiber take what was just offered.
@@ -732,6 +737,157 @@ describe("voice call broker", () => {
         );
         yield* settle;
         assert.strictEqual(dispatched.length, 1);
+        yield* broker.hangup("live_1");
+      }),
+    );
+  });
+
+  describe("spoken summaries and skip", () => {
+    const LONG_REPLY = [
+      "I checked the whole pipeline and found three issues in `apps/server/src/personal/voice/broker.ts`.",
+      "```ts",
+      "export function fix(input: string, options: { timeoutMs: number; fallback: boolean }) {",
+      "  const spoken = spokenVersionOf(input);",
+      "  if (needsSpokenSummary(spoken)) return summarize(input, options);",
+      "  return spoken.text;",
+      "}",
+      "```",
+      "The first issue was that long replies streamed verbatim through the broker and took over a minute to read aloud when an agent pasted diffs, tables, and file paths into the thread. The second issue was that tables, markdown links, and file paths were read aloud as noise instead of replaced with short phrases telling you to look at the screen. The third issue was that there was no way to skip a reply mid-stream without triggering barge-in or sending a message to the thread. Should I push the fix now?",
+    ].join("\n\n");
+
+    it.effect("summarizes long replies when enabled, and keeps verbatim path when disabled", () =>
+      Effect.gen(function* () {
+        let brainCalls = 0;
+        const brain: VoiceBrain = {
+          react: () => Effect.succeed("unused"),
+          summarize: () => {
+            brainCalls++;
+            return Effect.succeed(
+              "I found three voice pipeline issues and fixed them. Should I push the fix now? The details are on screen.",
+            );
+          },
+          close: () => undefined,
+        };
+        const on = yield* setup({ summarizeLongReplies: true, brain });
+        yield* on.broker.start("thread-1", "offer", "openai");
+        yield* on.speak("Check the pipeline.", "del_1", 4_000);
+        yield* Queue.offer(
+          on.events,
+          threadEvent("run.created", {
+            id: "run-1",
+            status: "running",
+            userMessageId: "personal-voice:live_1:del_1",
+          }),
+        );
+        yield* Queue.offer(
+          on.events,
+          threadEvent("message.updated", {
+            id: "m-long",
+            runId: "run-1",
+            role: "assistant",
+            text: LONG_REPLY,
+            streaming: false,
+          }),
+        );
+        yield* on.settle;
+        assert.strictEqual(brainCalls, 1);
+        assert.strictEqual(
+          on.fake.said.at(-1)?.text,
+          "I found three voice pipeline issues and fixed them. Should I push the fix now? The details are on screen.",
+        );
+        yield* on.broker.hangup("live_1");
+
+        // With the setting off, Haiku is never called.
+        brainCalls = 0;
+        const off = yield* setup({ summarizeLongReplies: false, brain });
+        yield* off.broker.start("thread-1", "offer", "openai");
+        yield* off.speak("Check the pipeline.", "del_1", 4_000);
+        yield* Queue.offer(
+          off.events,
+          threadEvent("run.created", {
+            id: "run-2",
+            status: "running",
+            userMessageId: "personal-voice:live_1:del_1",
+          }),
+        );
+        yield* Queue.offer(
+          off.events,
+          threadEvent("message.updated", {
+            id: "m-long-off",
+            runId: "run-2",
+            role: "assistant",
+            text: LONG_REPLY,
+            streaming: false,
+          }),
+        );
+        yield* off.settle;
+        assert.strictEqual(brainCalls, 0);
+        assert.isTrue((off.fake.said.at(-1)?.text ?? "").includes("I checked the whole pipeline"));
+        yield* off.broker.hangup("live_1");
+      }),
+    );
+
+    it.effect("skip drops remaining streamed chunks of that reply while the next reply plays", () =>
+      Effect.gen(function* () {
+        const { broker, fake, events, dispatched, speak, settle } = yield* setup({
+          summarizeLongReplies: true,
+        });
+        yield* broker.start("thread-1", "offer", "openai");
+        yield* speak("Tell me what changed.", "del_1", 4_000);
+        yield* Queue.offer(
+          events,
+          threadEvent("run.created", {
+            id: "run-1",
+            status: "running",
+            userMessageId: "personal-voice:live_1:del_1",
+          }),
+        );
+        const before = dispatched.length;
+        const saidBefore = fake.said.length;
+        yield* Queue.offer(
+          events,
+          threadEvent("message.updated", {
+            id: "m1",
+            runId: "run-1",
+            role: "assistant",
+            text: "First sentence of reply one. ",
+            streaming: true,
+          }),
+        );
+        yield* settle;
+        assert.strictEqual(fake.said.at(-1)?.text, "First sentence of reply one.");
+
+        // Skip reply one: nothing sent to the thread, and further chunks of m1 are dropped.
+        assert.isTrue(yield* broker.skip("live_1", 1, "m1"));
+        yield* settle;
+        assert.strictEqual(dispatched.length, before);
+
+        yield* Queue.offer(
+          events,
+          threadEvent("message.updated", {
+            id: "m1",
+            runId: "run-1",
+            role: "assistant",
+            text: "First sentence of reply one. Second sentence of reply one.",
+            streaming: false,
+          }),
+        );
+        yield* settle;
+        assert.strictEqual(fake.said.length, saidBefore + 1);
+
+        // Reply two plays normally.
+        yield* Queue.offer(
+          events,
+          threadEvent("message.updated", {
+            id: "m2",
+            runId: "run-1",
+            role: "assistant",
+            text: "Reply two is here.",
+            streaming: false,
+          }),
+        );
+        yield* settle;
+        assert.strictEqual(fake.said.at(-1)?.text, "Reply two is here.");
         yield* broker.hangup("live_1");
       }),
     );

@@ -3,6 +3,7 @@ import {
   createSpeechActivity,
   type LocalTurnCueOptions,
   type LocalVoiceRoutes,
+  type PlaybackEndEvent,
 } from "@t3tools/shared/personal/voiceCall";
 import workletUrl from "~/speech/pcmWorklet.ts?worker&url";
 import type { CallAudioUpload } from "./callAudioUpload";
@@ -19,6 +20,7 @@ export interface LocalVoice {
   readonly setEndSilenceMs: (ms: number) => void;
   readonly quietCues: () => void;
   readonly endTurn: () => Promise<void>;
+  readonly skip: () => void;
 }
 
 /**
@@ -47,6 +49,8 @@ export async function startLocalVoice(input: {
   readonly routes: LocalVoiceRoutes;
   readonly onHeard: () => void;
   readonly onSpeaking: () => void;
+  readonly onSkipped?: () => void;
+  readonly onPlaybackEnd?: ((event: PlaybackEndEvent) => void) | undefined;
   readonly onError: (message: string) => void;
   readonly endSilenceMs?: number | undefined;
   readonly dynamicTurn?: boolean | undefined;
@@ -64,6 +68,11 @@ export async function startLocalVoice(input: {
     player: createElementPlayer(new Audio()),
     onHeard: input.onHeard,
     onSpeaking: input.onSpeaking,
+    ...(input.onSkipped === undefined ? {} : { onSkipped: input.onSkipped }),
+    onPlaybackEnd: (event) => {
+      console.info("[voice call] playback ended", event);
+      input.onPlaybackEnd?.(event);
+    },
     onError: (message) => {
       console.error("[voice call] local voice:", message);
       input.onError(message);
@@ -86,6 +95,7 @@ export async function startLocalVoice(input: {
     setEndSilenceMs: loop.setEndSilenceMs,
     quietCues: loop.quietCues,
     endTurn: loop.endTurn,
+    skip: loop.skip,
     stop: () => {
       loop.stop();
       // oxlint-disable-next-line unicorn/require-post-message-target-origin -- AudioWorklet MessagePorts do not accept a target origin

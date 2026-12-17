@@ -39,6 +39,11 @@ export interface VoiceSettings {
    */
   readonly voiceReactions: boolean;
   /**
+   * Summarize long replies: replies over ~80 spoken words or >40% code/tables/paths are spoken as
+   * a 2–4 sentence summary instead of read verbatim; the written reply is unchanged. On by default.
+   */
+  readonly summarizeLongReplies: boolean;
+  /**
    * The local call's voice: the model and voice chosen under Settings › Voice › Read aloud when it
    * reads with a local model, sent here by the desktop. "" speaks with Kokoro.
    */
@@ -67,6 +72,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   dynamicTurn: true,
   fastAnswers: false,
   voiceReactions: true,
+  summarizeLongReplies: true,
   localVoiceModel: "",
   localVoice: "",
   localVoiceSpeed: 1.1,
@@ -91,6 +97,10 @@ export function readVoiceSettings(raw: unknown, base: VoiceSettings = DEFAULT_VO
     fastAnswers: typeof value.fastAnswers === "boolean" ? value.fastAnswers : base.fastAnswers,
     voiceReactions:
       typeof value.voiceReactions === "boolean" ? value.voiceReactions : base.voiceReactions,
+    summarizeLongReplies:
+      typeof value.summarizeLongReplies === "boolean"
+        ? value.summarizeLongReplies
+        : base.summarizeLongReplies,
     localVoiceModel: voiceName(value.localVoiceModel) ?? base.localVoiceModel,
     localVoice: voiceName(value.localVoice) ?? base.localVoice,
     localVoiceSpeed:

@@ -6,6 +6,7 @@ import type {
   LocalSpeechItem,
   LocalTurnCueOptions,
   LocalVoiceRoutes,
+  PlaybackEndEvent,
 } from "./voiceCall.ts";
 
 /**
@@ -48,6 +49,8 @@ export interface LocalVoiceLoop {
    * has been heard by the server, so the tap that follows sends all of it.
    */
   readonly endTurn: () => Promise<void>;
+  /** Stops the reply playing now and drops the rest of its queued/streaming speech, without barge-in. */
+  readonly skip: () => void;
 }
 
 const POLL_MS = 400;
@@ -62,6 +65,8 @@ export function createLocalVoiceLoop(input: {
   readonly player: VoicePlayer;
   readonly onHeard: () => void;
   readonly onSpeaking: () => void;
+  readonly onSkipped?: () => void;
+  readonly onPlaybackEnd?: ((event: PlaybackEndEvent) => void) | undefined;
   readonly onError?: (message: string) => void;
   /**
    * A reply or cue the player couldn't play, with the reason; null once a reply plays through
@@ -91,8 +96,11 @@ export function createLocalVoiceLoop(input: {
   let lastSeen = 0;
   let queue: Array<LocalSpeechItem> = [];
   let playingItem: number | null = null;
+  let playingReplyId: string | null = null;
   // Items already skipped by a barge-in.
   let skipThrough = 0;
+  // Replies William explicitly skipped: only items of these replies are dropped; later replies play.
+  const skippedReplies = new Set<string>();
   // Wrapped, not passed bare: a browser's timers throw "Illegal invocation" off `globalThis`.
   const timers = input.timers ?? {
     setTimeout: setTimeout.bind(globalThis),
@@ -131,7 +139,10 @@ export function createLocalVoiceLoop(input: {
       }
   };
   const prefetch = () => {
-    const next = queue.find((item) => item.id > skipThrough);
+    const next = queue.find(
+      (item) =>
+        item.id > skipThrough && (item.replyId === undefined || !skippedReplies.has(item.replyId)),
+    );
     if (next !== undefined) fetchItem(next.id);
   };
   let playbackProblem = false;
@@ -226,11 +237,18 @@ export function createLocalVoiceLoop(input: {
       userSpeaking = true;
       cues?.userSpeechStarted();
       input.onHeard();
+      if (playingItem !== null)
+        input.onPlaybackEnd?.({
+          itemId: playingItem,
+          ...(playingReplyId === null ? {} : { replyId: playingReplyId }),
+          reason: "barge-in",
+        });
       // Barge-in: William talking stops the voice and drops what it had queued.
       skipThrough = Math.max(lastSeen, playingItem ?? 0);
       queue = [];
       dropFetched(skipThrough);
       playingItem = null;
+      playingReplyId = null;
       realPlaying = false;
       detector.setPlaying(false);
       player.stop();
@@ -258,7 +276,9 @@ export function createLocalVoiceLoop(input: {
     const item = queue.shift();
     if (item === undefined) return;
     if (item.id <= skipThrough) return playNext();
+    if (item.replyId !== undefined && skippedReplies.has(item.replyId)) return playNext();
     playingItem = item.id;
+    playingReplyId = item.replyId ?? null;
     const source = fetchItem(item.id);
     let first = await source.first();
     // A server without parts, or a stream that failed before any audio: the whole clip.
@@ -269,6 +289,7 @@ export function createLocalVoiceLoop(input: {
     if (first === null) {
       fetched.delete(item.id);
       playingItem = null;
+      playingReplyId = null;
       return playNext();
     }
     prefetch();
@@ -280,7 +301,13 @@ export function createLocalVoiceLoop(input: {
     input.onSpeaking();
     const guard = timers.setTimeout(() => {
       if (playingItem !== item.id) return;
+      input.onPlaybackEnd?.({
+        itemId: item.id,
+        ...(item.replyId === undefined ? {} : { replyId: item.replyId }),
+        reason: "guard",
+      });
       playingItem = null;
+      playingReplyId = null;
       realPlaying = false;
       detector.setPlaying(false);
       player.stop();
@@ -305,7 +332,13 @@ export function createLocalVoiceLoop(input: {
       input.onPlaybackProblem?.(null);
     }
     if (playingItem !== item.id) return;
+    input.onPlaybackEnd?.({
+      itemId: item.id,
+      ...(item.replyId === undefined ? {} : { replyId: item.replyId }),
+      reason: played ? "finished" : "error",
+    });
     playingItem = null;
+    playingReplyId = null;
     realPlaying = false;
     detector.setPlaying(false);
     if (queue.length === 0) cues?.realAudioEnded();
@@ -317,7 +350,11 @@ export function createLocalVoiceLoop(input: {
     const items = await routes.speech(lastSeen).catch(() => []);
     for (const item of items) {
       lastSeen = Math.max(lastSeen, item.id);
-      if (item.id > skipThrough) queue.push(item);
+      if (
+        item.id > skipThrough &&
+        (item.replyId === undefined || !skippedReplies.has(item.replyId))
+      )
+        queue.push(item);
     }
     if (playingItem !== null) {
       input.onSpeaking();
@@ -342,11 +379,61 @@ export function createLocalVoiceLoop(input: {
       if (!stopped) detector.endTurn();
       return hearing.catch(() => undefined);
     },
+    skip: () => {
+      if (stopped || (playingItem === null && !realPlaying)) return;
+      const skippedItemId = playingItem;
+      const skippedReply = playingReplyId;
+      playingItem = null;
+      playingReplyId = null;
+      realPlaying = false;
+      detector.setPlaying(false);
+      player.stop();
+      if (skippedItemId !== null) {
+        const source = fetched.get(skippedItemId);
+        if (source !== undefined) {
+          source.cancel();
+          fetched.delete(skippedItemId);
+        }
+      }
+      if (skippedReply !== null) {
+        skippedReplies.add(skippedReply);
+        const kept: Array<LocalSpeechItem> = [];
+        for (const item of queue) {
+          if (item.replyId === skippedReply) {
+            const source = fetched.get(item.id);
+            if (source !== undefined) {
+              source.cancel();
+              fetched.delete(item.id);
+            }
+          } else {
+            kept.push(item);
+          }
+        }
+        queue = kept;
+      }
+      if (skippedItemId !== null)
+        input.onPlaybackEnd?.({
+          itemId: skippedItemId,
+          ...(skippedReply === null ? {} : { replyId: skippedReply }),
+          reason: "skipped",
+        });
+      void routes.skip?.(skippedItemId ?? undefined, skippedReply).catch(() => undefined);
+      input.onSkipped?.();
+      if (queue.length === 0) cues?.realAudioEnded();
+      else void playNext();
+    },
     stop: () => {
       cues?.cancel("hung-up");
       stopped = true;
       if (timer !== undefined) timers.clearTimeout(timer as never);
+      if (playingItem !== null)
+        input.onPlaybackEnd?.({
+          itemId: playingItem,
+          ...(playingReplyId === null ? {} : { replyId: playingReplyId }),
+          reason: "stopped",
+        });
       playingItem = null;
+      playingReplyId = null;
       dropFetched(Number.POSITIVE_INFINITY);
       player.stop();
     },

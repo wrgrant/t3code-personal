@@ -15,6 +15,7 @@ import {
   DEFAULT_END_OF_TURN_MS,
   DEFAULT_FAST_ANSWERS,
   DEFAULT_KEEP_CALL_AUDIO,
+  DEFAULT_SUMMARIZE_LONG_REPLIES,
   DEFAULT_TURN_CUES,
   DEFAULT_VOICE_REACTIONS,
   END_OF_TURN_CHOICES_MS,
@@ -43,6 +44,9 @@ export function VoiceCallSection() {
   );
   const voiceReactions = useVoiceCallSettings(
     (settings) => settings.voiceReactions ?? DEFAULT_VOICE_REACTIONS,
+  );
+  const summarizeLongReplies = useVoiceCallSettings(
+    (settings) => settings.summarizeLongReplies ?? DEFAULT_SUMMARIZE_LONG_REPLIES,
   );
   const labels: Record<VoiceCallEngine, string> = {
     codex: gt`Codex subscription`,
@@ -126,6 +130,20 @@ export function VoiceCallSection() {
             checked={fastAnswers}
             aria-label={gt`Fast answers`}
             onCheckedChange={(enabled) => useVoiceCallSettings.setState({ fastAnswers: enabled })}
+          />
+        }
+      />
+      <SettingsRow
+        id="personal-voice-call-summarize-long-replies"
+        title={gt`Summarize long replies`}
+        description={gt`Replies over about 80 words or full of code, tables or file paths are spoken as a 2–4 sentence summary instead of read verbatim. The written reply in the thread is unchanged. Applies from your next call. Shared with the phone.`}
+        control={
+          <Switch
+            checked={summarizeLongReplies}
+            aria-label={gt`Summarize long replies`}
+            onCheckedChange={(enabled) =>
+              useVoiceCallSettings.setState({ summarizeLongReplies: enabled })
+            }
           />
         }
       />

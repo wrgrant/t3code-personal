@@ -15,6 +15,7 @@ import {
   DEFAULT_END_OF_TURN_MS,
   DEFAULT_FAST_ANSWERS,
   DEFAULT_KEEP_CALL_AUDIO,
+  DEFAULT_SUMMARIZE_LONG_REPLIES,
   DEFAULT_TURN_CUES,
   DEFAULT_VOICE_REACTIONS,
   localCallVoice,
@@ -55,7 +56,8 @@ function apply(body: unknown) {
     current.dynamicTurn === settings.dynamicTurn &&
     current.fastAnswers === settings.fastAnswers &&
     current.keepCallAudio === settings.keepCallAudio &&
-    current.voiceReactions === settings.voiceReactions
+    current.voiceReactions === settings.voiceReactions &&
+    current.summarizeLongReplies === settings.summarizeLongReplies
   )
     return;
   applying = true;
@@ -67,6 +69,7 @@ function apply(body: unknown) {
     fastAnswers: settings.fastAnswers,
     keepCallAudio: settings.keepCallAudio,
     voiceReactions: settings.voiceReactions,
+    summarizeLongReplies: settings.summarizeLongReplies,
   });
   applying = false;
 }
@@ -119,7 +122,8 @@ export function VoiceSettingsSync() {
         next.dynamicTurn === previous.dynamicTurn &&
         next.fastAnswers === previous.fastAnswers &&
         next.keepCallAudio === previous.keepCallAudio &&
-        next.voiceReactions === previous.voiceReactions
+        next.voiceReactions === previous.voiceReactions &&
+        next.summarizeLongReplies === previous.summarizeLongReplies
       )
         return;
       void requestEnvironmentRoute(server, VOICE_SETTINGS_ROUTE, {
@@ -132,6 +136,7 @@ export function VoiceSettingsSync() {
           fastAnswers: next.fastAnswers ?? DEFAULT_FAST_ANSWERS,
           keepCallAudio: next.keepCallAudio ?? DEFAULT_KEEP_CALL_AUDIO,
           voiceReactions: next.voiceReactions ?? DEFAULT_VOICE_REACTIONS,
+          summarizeLongReplies: next.summarizeLongReplies ?? DEFAULT_SUMMARIZE_LONG_REPLIES,
         }),
       }).catch(() => undefined);
     });

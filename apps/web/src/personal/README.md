@@ -1377,6 +1377,23 @@ option's number or label answers a question. Anything unclear is asked again, ne
   decision (`promisesOutcome`) is dropped and the call behaves as before. The process ends at hang-up. Latency harness, run by
   hand: `node scripts/personal/voice-reaction-harness.ts <report.md>`; receipt in the vault at
   `outputs/t3-personal-voice-reactions/`.
+- **Spoken summaries** (`packages/shared/src/personal/spokenVersion.ts`,
+  `apps/server/src/personal/voice/replySpeech.ts`; Settings › Personal › Voice calls › Summarize
+  long replies, `summarizeLongReplies` in the shared voice settings, on by default): deterministic
+  `spokenVersion(text)` drops fenced code, long inline code, tables, file paths, URLs and markdown
+  syntax, inserting one short phrase per dropped block ("I put the code on screen.", "There's a
+  table on screen.") while leaving `[[continue]]` and `[[quiet]]` to `voiceMarkers.ts`. Short plain
+  replies still stream sentence by sentence; replies over 80 spoken words or 40% non-speech ask the
+  call's warm Haiku voice brain for a 2–4 sentence spoken summary (ending with "The details are on
+  screen." where it fits, keeping any decision or question), falling back to the first 2–3
+  sentences if Haiku takes over 2.5 s or fails. The thread's written reply is unchanged.
+- **Skip** (`POST /api/personal/voice/skip`, `localVoiceLoop.skip()`, desktop and phone call bar):
+  while the voice is speaking, a Skip icon button replaces the status dot in the same fixed-width
+  slot (bar stays 152 px on desktop; phone ships OTA with no native changes). On desktop, `Escape`
+  triggers Skip when no text field has focus. Skip stops the playing audio at once, drops the rest
+  of that reply's queued, prefetched and streaming chunks (while letting the next reply play
+  normally), does not count as barge-in or send anything to the thread, and logs playback end with
+  reason `"skipped"`.
 - **Cost guard:** one call at a time; three minutes with no speech either way and no agent at work
   hangs up, after a spoken warning 30 seconds before. Only the billed engine (OpenAI key) has a
   30-minute ceiling, also warned. The call bar shows the running minutes. Each ended call's
