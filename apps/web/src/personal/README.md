@@ -1402,7 +1402,10 @@ option's number or label answers a question. Anything unclear is asked again, ne
   Turn cues stay quiet while it is on. Off, the bar has no extra button. In any other thread the composer offers no call, and the call's
   pill sits under the thread header as its own row, never covering the composer or the messages,
   with the same controls; its running time is a button back to the call's thread
-  ("← David · 3:12"). What William says also lands in the thread as his own messages. The call
+  ("← David · 3:12"). Hanging up clears the UI optimistically to idle right away (so another
+  thread's call button appears immediately without a lingering "Call ended" bar), reconciles
+  with `/api/personal/voice/hangup`, and rolls back to the live call with a dismissible notice
+  beside the bar if the server refuses. What William says also lands in the thread as his own messages. The call
   lives outside React (`voiceCallStore.ts`), so it survives moving between threads; on a page with
   no chat (Settings) the bar floats at the bottom of the window. The update banner, which shares
   that spot, sits below the pill while one shows (`useCallPillShown`).

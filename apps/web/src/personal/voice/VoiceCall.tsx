@@ -31,6 +31,7 @@ import {
   continueOnLocal,
   cutOffEngine,
   dismissCall,
+  dismissHangupError,
   endTurn,
   formatCallTime,
   hangUp,
@@ -296,7 +297,8 @@ export function CallBar({
     <div
       className={cn(
         "relative flex items-center gap-0.5",
-        floating && "rounded-full border bg-popover px-1.5 py-1 text-popover-foreground shadow-lg",
+        floating &&
+          "max-w-full rounded-full border bg-popover px-1.5 py-1 text-popover-foreground shadow-lg",
       )}
       data-voice-call-bar={status}
     >
@@ -351,15 +353,25 @@ export function CallBar({
           data-voice-call-back
         >
           <ComposerControlIcon icon={ArrowLeftIcon} size={size} />
-          <span data-composer-control-label className="max-w-48 truncate">
-            {backTo.title}
-          </span>
-          <span className="min-w-[6ch] text-start text-muted-foreground tabular-nums" role="timer">
-            · {formatCallTime(elapsed)}
+          {backTo.title !== "" ? (
+            <span data-composer-control-label className="max-w-36 truncate sm:max-w-48">
+              {backTo.title}
+            </span>
+          ) : null}
+          <span className="min-w-[5ch] text-start text-muted-foreground tabular-nums" role="timer">
+            {backTo.title !== "" ? `· ${formatCallTime(elapsed)}` : formatCallTime(elapsed)}
           </span>
         </ComposerControl>
       )}
-      {state.phase === "live" && state.voiceProblem !== null ? (
+      {state.phase === "live" && state.hangupError !== null ? (
+        <VoiceProblem
+          key={`hangup:${state.hangupError}`}
+          message={state.hangupError}
+          side={side}
+          showSettings={false}
+          onDismiss={dismissHangupError}
+        />
+      ) : state.phase === "live" && state.voiceProblem !== null ? (
         <VoiceProblem key={state.voiceProblem} message={state.voiceProblem} side={side} />
       ) : null}
       {state.phase === "live" && state.labelTurns ? (
@@ -399,7 +411,17 @@ export function CallBar({
  * The voice can't speak or play a reply: a notice beside the bar, never in it, so the bar keeps its
  * width. It is announced in full, opens Read aloud settings, and can be put away for this message.
  */
-function VoiceProblem({ message, side }: { message: string; side: PopoverSide }) {
+function VoiceProblem({
+  message,
+  side,
+  showSettings = true,
+  onDismiss,
+}: {
+  message: string;
+  side: PopoverSide;
+  showSettings?: boolean;
+  onDismiss?: () => void;
+}) {
   const gt = useGT();
   const navigate = useNavigate();
   const [hidden, setHidden] = useState(false);
@@ -415,20 +437,25 @@ function VoiceProblem({ message, side }: { message: string; side: PopoverSide })
     >
       <TriangleAlertIcon aria-hidden className="size-4 shrink-0 text-destructive" />
       <span className="min-w-0 px-1">{message}</span>
-      <ComposerControl
-        size="sm"
-        className="shrink-0"
-        aria-label={gt`Open Read aloud settings`}
-        title={gt`Read aloud settings`}
-        onClick={() => void navigate({ to: "/settings/voice", hash: "read-aloud-section" })}
-      >
-        <ComposerControlIcon icon={Settings2Icon} size="sm" />
-      </ComposerControl>
+      {showSettings ? (
+        <ComposerControl
+          size="sm"
+          className="shrink-0"
+          aria-label={gt`Open Read aloud settings`}
+          title={gt`Read aloud settings`}
+          onClick={() => void navigate({ to: "/settings/voice", hash: "read-aloud-section" })}
+        >
+          <ComposerControlIcon icon={Settings2Icon} size="sm" />
+        </ComposerControl>
+      ) : null}
       <ComposerControl
         size="sm"
         className="shrink-0"
         aria-label={gt`Dismiss`}
-        onClick={() => setHidden(true)}
+        onClick={() => {
+          setHidden(true);
+          onDismiss?.();
+        }}
       >
         <ComposerControlIcon icon={XIcon} size="sm" />
       </ComposerControl>

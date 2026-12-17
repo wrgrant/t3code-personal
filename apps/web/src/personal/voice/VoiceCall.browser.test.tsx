@@ -1,3 +1,4 @@
+import { assert } from "@effect/vitest";
 import { EnvironmentId, type ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -54,7 +55,10 @@ class FakePeer extends EventTarget {
 
 /** A fake server for the call routes, and the call's transport pointed at it. */
 function fakeCall(options: { failPeer?: boolean } = {}) {
-  const control = { refuseReconnect: false };
+  const control = {
+    refuseReconnect: false,
+    onHangup: null as (() => Promise<unknown>) | null,
+  };
   const calls: Array<{ route: string; body: unknown }> = [];
   const server = {
     live: true,
@@ -80,6 +84,9 @@ function fakeCall(options: { failPeer?: boolean } = {}) {
       // The local engine: nothing for the voice to say, so nothing ever plays.
       if (route.startsWith("/api/personal/voice/local/speech"))
         return Promise.resolve({ items: [] });
+      if (route === "/api/personal/voice/hangup" && control.onHangup !== null) {
+        return control.onHangup();
+      }
       return Promise.resolve({ ended: true });
     },
     microphone: () => Promise.resolve(new AudioContext().createMediaStreamDestination().stream),
@@ -190,11 +197,8 @@ it("calls the thread, shows who has the floor, mutes and hangs up", async () => 
     route: "/api/personal/voice/hangup",
     body: { callId: "live_test" },
   });
-  await expect.element(screen.getByText("Call ended")).toBeVisible();
-  // A normal end clears itself back to the call button.
-  await expect
-    .element(screen.getByRole("button", { name: "Call this thread" }), { timeout: 6_000 })
-    .toBeVisible();
+  // Hanging up returns to the call button immediately (no 4 s "Call ended" linger).
+  await expect.element(screen.getByRole("button", { name: "Call this thread" })).toBeVisible();
 });
 
 const otherThread: ScopedThreadRef = {
@@ -243,7 +247,7 @@ it("keeps the call in its thread's composer, and pins a way back under the heade
   );
   const back = screen.getByRole("button", { name: /^Back to the call in/ });
   await expect.element(back).toBeVisible();
-  expect(back.element().textContent).toMatch(/· \d+:\d\d$/);
+  expect(back.element().textContent).toMatch(/\d+:\d\d$/);
   await expect.element(screen.getByRole("button", { name: "Mute" })).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Hang up" })).toBeVisible();
   expect(screen.getByTestId("composer").element().childElementCount).toBe(0);
@@ -253,9 +257,7 @@ it("keeps the call in its thread's composer, and pins a way back under the heade
   expect(screen.router?.state.location.pathname).toBe("/env-local/thread-voice");
 
   await userEvent.click(screen.getByRole("button", { name: "Hang up" }));
-  await expect
-    .element(screen.getByRole("button", { name: "Call this thread" }), { timeout: 6_000 })
-    .toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Call this thread" })).toBeVisible();
   expect(screen.container.querySelector("[data-voice-call-pill]")).toBeNull();
 });
 
@@ -334,7 +336,7 @@ it("says plainly when Codex cuts a call off, and continues it on this Mac in one
   // The setting is untouched: the next fresh call is Codex again.
   expect(useVoiceCallSettings.getState().engine).toBe("codex");
   await userEvent.click(screen.getByRole("button", { name: "Hang up" }));
-  await expect.element(screen.getByText("Call ended")).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Call this thread" })).toBeVisible();
 });
 
 it("keeps a dropped call up, offering Reconnect or local voice after the automatic try fails", async () => {
@@ -514,7 +516,7 @@ it("drives the desktop's menu bar for a Codex call and a local call, silently", 
 
     // End from the menu bar hangs up on the server and clears the menu bar.
     main.send?.("hang-up");
-    await expect.element(screen.getByText("Call ended")).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Call this thread" })).toBeVisible();
     expect(call.calls.at(-1)?.route).toBe("/api/personal/voice/hangup");
     expect(live).toBe(false);
     connection.dispose();
@@ -584,4 +586,66 @@ it("labels turns on demand: a switch behind the status, then End my turn or Spac
   // Space after the call does nothing.
   await userEvent.keyboard(" ");
   expect(ends()).toHaveLength(2);
+});
+
+it("ends immediately across threads while hang-up reconciles, and places the call bar in the composer", async () => {
+  using call = fakeCall();
+  await using screen = await render(<Chat viewing={threadRef} />);
+  await userEvent.click(screen.getByRole("button", { name: "Call this thread" }));
+  await expect.element(screen.getByRole("button", { name: "Hang up" })).toBeVisible();
+
+  // Call bar is inside the composer with no duplicate at the top.
+  const composer = screen.getByTestId("composer").element();
+  assert.isNotNull(composer.querySelector("[data-voice-call-unit] [data-voice-call-bar]"));
+  assert.isNull(screen.container.querySelector("[data-voice-call-pill]"));
+
+  // Switch to another thread: compact pill appears at the top, composer has no call button.
+  await screen.rerender(<Chat viewing={otherThread} />);
+  assert.isNotNull(screen.container.querySelector("[data-voice-call-pill]"));
+  assert.strictEqual(screen.getByTestId("composer").element().childElementCount, 0);
+
+  // Hold the server hang-up response: clicking Hang up must immediately clear the pill and show
+  // the new thread's call button before the server responds.
+  let resolveHangup!: (value: unknown) => void;
+  call.control.onHangup = () =>
+    new Promise((resolve) => {
+      resolveHangup = resolve;
+    });
+  await userEvent.click(screen.getByRole("button", { name: "Hang up" }));
+  await expect.element(screen.getByRole("button", { name: "Call this thread" })).toBeVisible();
+  assert.isNull(screen.container.querySelector("[data-voice-call-pill]"));
+  assert.strictEqual(useVoiceCallStore.getState().phase, "idle");
+
+  resolveHangup({ ended: true });
+  await expect.poll(() => call.calls.at(-1)?.route).toBe("/api/personal/voice/hangup");
+});
+
+it("rolls back an optimistic hang-up with a dismissible notice when the server refuses", async () => {
+  using call = fakeCall();
+  await using screen = await render(<Chat viewing={threadRef} />);
+  await userEvent.click(screen.getByRole("button", { name: "Call this thread" }));
+  await expect.element(screen.getByRole("button", { name: "Hang up" })).toBeVisible();
+  await screen.rerender(<Chat viewing={otherThread} />);
+  await expect.element(screen.getByRole("button", { name: /^Back to the call in/ })).toBeVisible();
+
+  call.control.onHangup = () =>
+    Promise.reject({ body: { error: "Could not end call on server." } });
+  await userEvent.click(screen.getByRole("button", { name: "Hang up" }));
+
+  // Rolls back to the live call pill with the refusal notice.
+  await expect
+    .element(screen.getByRole("alert"))
+    .toHaveTextContent("Could not end call on server.");
+  assert.isNotNull(screen.container.querySelector("[data-voice-call-pill]"));
+  assert.strictEqual(useVoiceCallStore.getState().phase, "live");
+  assert.strictEqual(useVoiceCallStore.getState().hangupError, "Could not end call on server.");
+
+  await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+  assert.isNull(useVoiceCallStore.getState().hangupError);
+  assert.isNull(screen.container.querySelector("[data-voice-call-problem]"));
+
+  // Next hang-up succeeds and clears immediately.
+  call.control.onHangup = null;
+  await userEvent.click(screen.getByRole("button", { name: "Hang up" }));
+  await expect.element(screen.getByRole("button", { name: "Call this thread" })).toBeVisible();
 });

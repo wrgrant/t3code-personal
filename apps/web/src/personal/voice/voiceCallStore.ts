@@ -186,6 +186,7 @@ export const {
   hangUp,
   toggleMute,
   dismissCall,
+  dismissHangupError,
   refreshCall,
   setLabelTurns,
   endTurn,

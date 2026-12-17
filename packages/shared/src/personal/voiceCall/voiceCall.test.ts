@@ -1,3 +1,4 @@
+import { assert } from "@effect/vitest";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { createLocalVoiceLoop, PLAYBACK_GUARD_MS } from "./localVoiceLoop.ts";
@@ -47,6 +48,8 @@ interface Fake {
   };
   /** Whether the server refuses a reconnect. */
   refuseReconnect: boolean;
+  /** Optional custom handler for POST /api/personal/voice/hangup (deferred or refusal). */
+  onHangup: (() => Promise<unknown>) | null;
   microphones: number;
   peers: number;
   /** Each peer's stop, in open order. */
@@ -78,6 +81,7 @@ function fakePlatform(
     calls: [],
     server: { live: true, endReason: null, working: false },
     refuseReconnect: false,
+    onHangup: null,
     microphones: 0,
     peers: 0,
     stopped: [],
@@ -120,6 +124,9 @@ function fakePlatform(
       if (route === "/api/personal/voice/reconnect") {
         if (fake.refuseReconnect) throw { body: { error: "Codex voice sent no answer" } };
         return { sdp: "answer-2" };
+      }
+      if (route === "/api/personal/voice/hangup" && fake.onHangup !== null) {
+        return fake.onHangup();
       }
       return { ok: true };
     },
@@ -276,17 +283,68 @@ describe("the call controller", () => {
     expect(fake.calls.some((call) => call.route === "/api/personal/voice/ready")).toBe(false);
   });
 
-  it("hangs up: posts the hang-up, releases the mic, reports the end once", async () => {
+  it("hangs up optimistically: goes idle immediately, then posts hang-up and releases mic", async () => {
     const { store, fake, controller, lifecycle } = setup();
     await controller.startCall(thread);
-    await controller.hangUp();
-    expect(fake.calls.at(-1)).toEqual({
+    let resolveHangup!: (value: unknown) => void;
+    fake.onHangup = () =>
+      new Promise((resolve) => {
+        resolveHangup = resolve;
+      });
+    const hanging = controller.hangUp();
+    // Immediately idle before the server responds, with mic muted so nothing leaks in flight.
+    assert.strictEqual(store.getState().phase, "idle");
+    assert.strictEqual(store.getState().callId, null);
+    assert.strictEqual(fake.enabled.at(-1), false);
+    assert.deepStrictEqual(fake.released, []);
+    assert.deepStrictEqual(lifecycle, ["live:call-1"]);
+
+    resolveHangup({ ended: true });
+    await hanging;
+    assert.deepStrictEqual(fake.calls.at(-1), {
       route: "/api/personal/voice/hangup",
       body: { callId: "call-1" },
     });
-    expect(fake.released).toEqual(["mic"]);
-    expect(store.getState()).toMatchObject({ phase: "ended", endReason: "hung-up" });
-    expect(lifecycle).toEqual(["live:call-1", "end:hung-up"]);
+    assert.deepStrictEqual(fake.released, ["mic"]);
+    assert.strictEqual(store.getState().phase, "idle");
+    assert.deepStrictEqual(lifecycle, ["live:call-1", "end:hung-up"]);
+  });
+
+  it("rolls back an optimistic hang-up with a notice when the server refuses", async () => {
+    const { store, fake, controller, lifecycle } = setup();
+    await controller.startCall(thread);
+    fake.onHangup = () => Promise.reject({ body: { error: "Server busy; call still live." } });
+    await controller.hangUp();
+    assert.strictEqual(store.getState().phase, "live");
+    assert.strictEqual(store.getState().callId, "call-1");
+    assert.strictEqual(store.getState().hangupError, "Server busy; call still live.");
+    // Microphone was re-enabled on rollback and never released; onEnd never fired.
+    assert.strictEqual(fake.enabled.at(-1), true);
+    assert.deepStrictEqual(fake.released, []);
+    assert.deepStrictEqual(lifecycle, ["live:call-1"]);
+
+    controller.dismissHangupError();
+    assert.strictEqual(store.getState().hangupError, null);
+  });
+
+  it("waits for an in-flight hang-up before starting a call on another thread", async () => {
+    const { store, fake, controller } = setup();
+    await controller.startCall(thread);
+    let resolveHangup!: (value: unknown) => void;
+    fake.onHangup = () =>
+      new Promise((resolve) => {
+        resolveHangup = resolve;
+      });
+    const hanging = controller.hangUp();
+    assert.strictEqual(store.getState().phase, "idle");
+    const otherThread: CallThreadRef = { environmentId: "env", threadId: "thread-2" };
+    const starting = controller.startCall(otherThread);
+    // Start hasn't posted yet while hang-up is still reconciling.
+    assert.strictEqual(fake.calls.filter((c) => c.route === "/api/personal/voice/call").length, 1);
+    resolveHangup({ ended: true });
+    await Promise.all([hanging, starting]);
+    assert.strictEqual(store.getState().phase, "live");
+    assert.deepStrictEqual(store.getState().threadRef, otherThread);
   });
 
   it("ends when the server says the call is over (the idle timeout)", async () => {
@@ -372,7 +430,7 @@ describe("the call controller", () => {
       const before = fake.calls.length;
       await controller.continueOnLocal();
       expect(fake.calls).toHaveLength(before);
-      expect(store.getState().phase).toBe("ended");
+      expect(store.getState().phase).toBe("idle");
     });
   });
 

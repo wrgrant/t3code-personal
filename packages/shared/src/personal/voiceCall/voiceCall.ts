@@ -146,6 +146,8 @@ export interface VoiceCallState<Ref extends CallThreadRef = CallThreadRef> {
   readonly link: "up" | "reconnecting" | "dropped";
   /** Why the voice can't speak on this call (no local voice installed); the bar says so. */
   readonly voiceProblem: string | null;
+  /** Why the server refused to end the call after an optimistic hang-up rolled back. */
+  readonly hangupError: string | null;
   /**
    * "Label my turns", a training mode for the voice turn lab: William's turn ends only when he
    * taps End my turn (Space on the desktop), and each tap is kept as a ground-truth end of turn.
@@ -172,6 +174,7 @@ export const idleVoiceCall: VoiceCallState<never> = {
   error: null,
   link: "up",
   voiceProblem: null,
+  hangupError: null,
   labelTurns: false,
   inlineBars: 0,
 };
@@ -457,6 +460,8 @@ export interface VoiceCallController<Ref extends CallThreadRef> {
   readonly endTurn: (source?: TurnTap["source"]) => Promise<void>;
   /** Clears an ended call's bar. */
   readonly dismissCall: () => void;
+  /** Clears a hang-up refusal notice while keeping the call live. */
+  readonly dismissHangupError: () => void;
   /** Reads the server's state of the live call: agent at work, pending request, transcript, end. */
   readonly refreshCall: () => Promise<void>;
 }
@@ -507,15 +512,21 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     playbackProblem: string | null;
   }
   let connection: Connection | null = null;
+  /** An optimistic hang-up still reconciling with the server; a new call waits for it first. */
+  let pendingHangup: Promise<void> | null = null;
   const idle = idleVoiceCall as VoiceCallState<Ref>;
 
-  const release = () => {
-    const current = connection;
-    connection = null;
+  const releaseConnection = (current: Connection | null) => {
     if (current === null) return;
     current.stopWatch();
     current.platform.releaseMicrophone(current.microphone);
     current.stop();
+  };
+
+  const release = () => {
+    const current = connection;
+    connection = null;
+    releaseConnection(current);
   };
 
   const end = (reason: string) => {
@@ -808,17 +819,64 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     live(answer.callId);
   };
 
+  const hangupRefusalMessage = (error: unknown): string => {
+    if (typeof error === "object" && error !== null && "body" in error) {
+      const body = (error as { body?: { error?: string } }).body;
+      if (typeof body?.error === "string" && body.error.trim() !== "") return body.error;
+    }
+    return "Couldn't end the call. Try again.";
+  };
+
   const hangUp = async () => {
-    const { callId } = store.getState();
+    const previous = store.getState();
     const current = connection;
-    end("hung-up");
-    if (callId === null || current === null) return;
-    await current.platform
+    if (previous.phase === "idle") return;
+    if (previous.phase === "ended") {
+      release();
+      store.setState((state) => ({ ...idle, inlineBars: state.inlineBars }));
+      return;
+    }
+    connection = null;
+    if (current !== null) {
+      if (!previous.muted) current.platform.setMicrophoneEnabled(current.microphone, false);
+      current.quietCues?.();
+    }
+    store.setState((state) => ({ ...idle, inlineBars: state.inlineBars }));
+    if (previous.callId === null || current === null) {
+      releaseConnection(current);
+      if (previous.phase === "live") input.onEnd?.("hung-up");
+      return;
+    }
+    const run = current.platform
       .request(current.environmentId, VOICE_HANGUP_ROUTE, {
         method: "POST",
-        body: JSON.stringify({ callId }),
+        body: JSON.stringify({ callId: previous.callId }),
       })
-      .catch(() => undefined);
+      .then(
+        () => {
+          releaseConnection(current);
+          input.onEnd?.("hung-up");
+        },
+        (error: unknown) => {
+          if (connection !== null || store.getState().phase !== "idle") {
+            releaseConnection(current);
+            input.warn?.("Server refused to end the previous call.", error);
+            return;
+          }
+          connection = current;
+          if (!previous.muted) current.platform.setMicrophoneEnabled(current.microphone, true);
+          store.setState((state) => ({
+            ...previous,
+            inlineBars: state.inlineBars,
+            hangupError: hangupRefusalMessage(error),
+          }));
+        },
+      )
+      .finally(() => {
+        if (pendingHangup === run) pendingHangup = null;
+      });
+    pendingHangup = run;
+    await run;
   };
 
   const startCall = async (
@@ -831,6 +889,8 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
   ) => {
     if (store.getState().phase === "connecting") return;
     if (store.getState().phase === "live") await hangUp();
+    if (pendingHangup !== null) await pendingHangup;
+    if (store.getState().phase === "live" || store.getState().phase === "connecting") return;
     const { inlineBars } = store.getState();
     const engine = options?.engine ?? input.engine();
     // Before the platform: a client may shape it by the call's engine (the phone's CallKit mode).
@@ -976,6 +1036,9 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     dismissCall: () => {
       release();
       store.setState((state) => ({ ...idle, inlineBars: state.inlineBars }));
+    },
+    dismissHangupError: () => {
+      store.setState({ hangupError: null });
     },
     refreshCall: async () => {
       const { callId, phase } = store.getState();
