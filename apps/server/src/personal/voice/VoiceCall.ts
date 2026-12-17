@@ -29,6 +29,7 @@ import { CodexInstallation } from "../../provider/CodexInstallation.ts";
 import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import { initialRelayState, type RelayState } from "./relay.ts";
 import { type LocalVoiceSession, makeLocalEngine } from "./localEngine.ts";
+import { type CallVoicePick, makeCallVoice, planCallVoice } from "./callVoice.ts";
 import * as LocalSpeechSynthesis from "../../speech/LocalSpeechSynthesis.ts";
 import { removeSpeechFillerWords } from "../../speech/fillerWords.ts";
 import * as SpeechService from "../../speech/SpeechService.ts";
@@ -55,9 +56,6 @@ const LOCAL_SPEECH_ROUTE = "/api/personal/voice/local/speech";
 const LOCAL_AUDIO_ROUTE = "/api/personal/voice/local/audio";
 /** A turn cue's clip in the call's voice (`turnCues.ts`): no transcript, no message. */
 const LOCAL_CUE_ROUTE = "/api/personal/voice/local/cue";
-/** The local voice: Kokoro when installed, else the first installed local read-aloud model. */
-const LOCAL_VOICE_MODEL = "kokoro-82m";
-const LOCAL_VOICE = "af_heart";
 
 const StartBody = Schema.Struct({
   threadId: Schema.String,
@@ -138,19 +136,47 @@ const make = Effect.gen(function* () {
   const speech = yield* SpeechService.SpeechService;
   const synthesis = yield* LocalSpeechSynthesis.LocalSpeechSynthesis;
   const NO_LOCAL_VOICE = "Install Kokoro under Settings › Voice › Read aloud.";
-  /** The installed read-aloud model the local voice speaks with: Kokoro, else the first one. */
-  const localVoiceModel = synthesis.catalog.pipe(
-    Effect.map((catalog) => {
-      const installed = catalog.models.filter((model) => model.install?.state === "installed");
-      return installed.find((entry) => entry.id === LOCAL_VOICE_MODEL) ?? installed.at(0) ?? null;
-    }),
+  /** The installed read-aloud models a call can speak with. */
+  const installedVoices = synthesis.catalog.pipe(
+    Effect.map((catalog) =>
+      catalog.models
+        .filter((model) => model.install?.state === "installed")
+        .map((model) => ({ id: model.id, name: model.name, voices: model.voices })),
+    ),
   );
+  const synthesize = Effect.fn("synthesize")(function* (voice: CallVoicePick, text: string) {
+    const parts = yield* synthesis
+      .stream({ text, model: voice.model, voice: voice.voice, speed: 1.1, language: "en" })
+      .pipe(
+        Stream.filter((part): part is Uint8Array => part instanceof Uint8Array),
+        Stream.runCollect,
+        Effect.mapError((error) => ({ message: error.message })),
+      );
+    const mp3 = new Uint8Array(parts.reduce((size, part) => size + part.byteLength, 0));
+    let offset = 0;
+    for (const part of parts) {
+      mp3.set(part, offset);
+      offset += part.byteLength;
+    }
+    return mp3;
+  });
   const local = makeLocalEngine({
     // Checked at call start, so the call bar can say so before William talks.
-    synthesisProblem: localVoiceModel.pipe(
-      Effect.map((model) => (model === null ? NO_LOCAL_VOICE : null)),
+    synthesisProblem: installedVoices.pipe(
+      Effect.map((installed) => (installed.length === 0 ? NO_LOCAL_VOICE : null)),
       Effect.catchCause(() => Effect.succeed(null)),
     ),
+    // The model and voice Read aloud uses (Settings › Voice), with Kokoro standing by.
+    voice: Effect.gen(function* () {
+      const { localVoiceModel, localVoice } = VoiceSettings.current();
+      const plan = planCallVoice(yield* installedVoices, {
+        model: localVoiceModel,
+        voice: localVoice,
+      });
+      // Loads the model while the call connects, so the first reply starts sooner.
+      if (plan.chosen !== null) yield* Effect.forkDetach(synthesis.prepare(plan.chosen.model));
+      return makeCallVoice({ plan, synthesize });
+    }).pipe(Effect.catchCause(() => Effect.succeed(null))),
     // Fillers stay in what's heard ("um" says he hasn't finished) and leave what's sent.
     transcribe: (pcm) =>
       speech
@@ -160,25 +186,6 @@ const make = Effect.gen(function* () {
         })
         .pipe(Effect.mapError((error) => ({ message: error.message }))),
     clean: (text) => removeSpeechFillerWords(text, "en"),
-    synthesize: Effect.fn("synthesize")(function* (text: string) {
-      const model = yield* localVoiceModel;
-      if (model === null) return yield* Effect.fail({ message: NO_LOCAL_VOICE });
-      const voice = model.voices.includes(LOCAL_VOICE) ? LOCAL_VOICE : (model.voices[0] ?? "");
-      const parts = yield* synthesis
-        .stream({ text, model: model.id, voice, speed: 1.1, language: "en" })
-        .pipe(
-          Stream.filter((part): part is Uint8Array => part instanceof Uint8Array),
-          Stream.runCollect,
-          Effect.mapError((error) => ({ message: error.message })),
-        );
-      const mp3 = new Uint8Array(parts.reduce((size, part) => size + part.byteLength, 0));
-      let offset = 0;
-      for (const part of parts) {
-        mp3.set(part, offset);
-        offset += part.byteLength;
-      }
-      return mp3;
-    }),
   });
 
   const http = yield* HttpClient.HttpClient;

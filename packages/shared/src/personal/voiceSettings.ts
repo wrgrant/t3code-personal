@@ -31,6 +31,12 @@ export interface VoiceSettings {
    * effort (`apps/server/src/personal/voice/fastTurn.ts`). Opt-in, off by default.
    */
   readonly fastAnswers: boolean;
+  /**
+   * The local call's voice: the model and voice chosen under Settings › Voice › Read aloud when it
+   * reads with a local model, sent here by the desktop. "" speaks with Kokoro.
+   */
+  readonly localVoiceModel: string;
+  readonly localVoice: string;
   /** When any changed, so a client knows the server's copy is newer than its own. */
   readonly updatedAt: string;
 }
@@ -41,8 +47,13 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   turnCues: true,
   dynamicTurn: true,
   fastAnswers: false,
+  localVoiceModel: "",
+  localVoice: "",
   updatedAt: "",
 };
+
+const voiceName = (value: unknown) =>
+  typeof value === "string" && value.length <= 160 ? value : undefined;
 
 /** Reads a stored or posted value, keeping only what is valid. */
 export function readVoiceSettings(raw: unknown, base: VoiceSettings = DEFAULT_VOICE_SETTINGS) {
@@ -53,6 +64,8 @@ export function readVoiceSettings(raw: unknown, base: VoiceSettings = DEFAULT_VO
     turnCues: typeof value.turnCues === "boolean" ? value.turnCues : base.turnCues,
     dynamicTurn: typeof value.dynamicTurn === "boolean" ? value.dynamicTurn : base.dynamicTurn,
     fastAnswers: typeof value.fastAnswers === "boolean" ? value.fastAnswers : base.fastAnswers,
+    localVoiceModel: voiceName(value.localVoiceModel) ?? base.localVoiceModel,
+    localVoice: voiceName(value.localVoice) ?? base.localVoice,
     updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : base.updatedAt,
   } satisfies VoiceSettings;
 }

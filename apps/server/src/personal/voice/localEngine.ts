@@ -6,8 +6,8 @@ import type { VoiceEngine, VoiceEngineEvent, VoiceEngineSession } from "./engine
 
 /**
  * The on-device engine, $0: the renderer detects each utterance and posts its 16 kHz PCM; the
- * speech service transcribes it (Parakeet). What the voice says is synthesized locally (Kokoro)
- * when the renderer asks, and the renderer stops playback when William talks over it.
+ * speech service transcribes it (Parakeet). What the voice says is synthesized locally (the
+ * Read aloud model, else Kokoro: `callVoice.ts`) when the renderer asks, and the renderer stops playback when William talks over it.
  */
 
 export const LOCAL_VOICE_NAME = "local";
@@ -58,12 +58,24 @@ export interface LocalVoiceError {
   readonly message: string;
 }
 
+/** One call's voice, chosen at call start. */
+export interface LocalCallVoice {
+  /** The model and voice speaking now; cue clips are cached under it. */
+  readonly key: () => string;
+  readonly synthesize: (text: string) => Effect.Effect<Uint8Array, LocalVoiceError>;
+  /** Why the call isn't speaking with the chosen voice, for the call bar; null when it is. */
+  readonly notice: () => string | null;
+}
+
 export interface LocalEngineDeps {
   /** The words as heard, fillers ("um") kept: they tell whether he has finished a thought. */
   readonly transcribe: (pcm: Uint8Array) => Effect.Effect<string, LocalVoiceError>;
   /** The words as sent to the thread, fillers removed; omitted, sent as heard. */
   readonly clean?: (text: string) => string;
-  readonly synthesize: (text: string) => Effect.Effect<Uint8Array, LocalVoiceError>;
+  /** One voice for every call; `voice` replaces it. */
+  readonly synthesize?: (text: string) => Effect.Effect<Uint8Array, LocalVoiceError>;
+  /** Each call's voice, read at call start; null when no local voice is installed. */
+  readonly voice?: Effect.Effect<LocalCallVoice | null>;
   /** Why nothing can be synthesized (no voice installed), checked at call start; null when fine. */
   readonly synthesisProblem?: Effect.Effect<string | null>;
 }
@@ -102,7 +114,7 @@ export function joinPiece(held: string, piece: string): string {
 
 export function makeLocalEngine(deps: LocalEngineDeps) {
   const sessions = new Map<string, LocalVoiceSession>();
-  // Turn cue clips by phrase, rendered once per server run and shared by every call.
+  // Turn cue clips by voice and phrase, rendered once per server run and shared by every call.
   const cueClips = new Map<string, Uint8Array>();
   let started = 0;
   const engine: VoiceEngine = {
@@ -123,6 +135,13 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
           return Effect.logWarning("Local voice can't speak", { callId: id, message });
         });
       if (problem !== null) yield* logProblem(problem);
+      const callVoice: LocalCallVoice = (deps.voice === undefined ? null : yield* deps.voice) ?? {
+        key: () => "",
+        synthesize:
+          deps.synthesize ??
+          (() => Effect.fail({ message: problem ?? "No local voice is installed." })),
+        notice: () => null,
+      };
       let onEvent: ((event: VoiceEngineEvent, eventId: string | undefined) => void) | null = null;
       let items: Array<LocalSpeechItem> = [];
       let nextItem = 0;
@@ -149,7 +168,7 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
         say,
         // The local voice says only what it is given, so it needs no steering.
         instruct: () => undefined,
-        problem: () => problem,
+        problem: () => problem ?? callVoice.notice(),
         close: () => {
           onEvent = null;
           sessions.delete(id);
@@ -187,22 +206,23 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
               return { text: heard, echo, turn: turn !== "" };
             }),
           ),
-        cue: (kind, index) => {
+        cue: Effect.fn("LocalVoice.cue")(function* (kind: TurnCueKind, index: number) {
           const text = TURN_CUES[kind]?.[index];
-          if (text === undefined) return Effect.succeed(null);
-          const cached = cueClips.get(text);
-          if (cached !== undefined) return Effect.succeed(cached);
-          return deps
-            .synthesize(text)
-            .pipe(Effect.tap((mp3) => Effect.sync(() => cueClips.set(text, mp3))));
-        },
+          if (text === undefined) return null;
+          const key = `${callVoice.key()}\n${text}`;
+          const cached = cueClips.get(key);
+          if (cached !== undefined) return cached;
+          const mp3 = yield* callVoice.synthesize(text);
+          cueClips.set(key, mp3);
+          return mp3;
+        }),
         speech: (after) => items.filter((item) => item.id > after),
         audio: (itemId) => {
           const item = items.find((entry) => entry.id === itemId);
           if (item === undefined) return Effect.succeed(null);
           const cached = audio.get(itemId);
           if (cached !== undefined) return Effect.succeed(cached);
-          return deps.synthesize(item.text).pipe(
+          return callVoice.synthesize(item.text).pipe(
             Effect.tap((mp3) =>
               Effect.sync(() => {
                 problem = null;
