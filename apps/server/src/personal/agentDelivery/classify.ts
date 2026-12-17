@@ -71,9 +71,12 @@ export interface RunMessage {
   readonly workItemWake: boolean;
   /** A work-item wake that carries William's answer to a card. */
   readonly answeredCard: boolean;
+  /** William sent it himself from the CLI (`t3 thread send --author william`). */
+  readonly williamAuthored?: boolean;
 }
 
-const isWilliams = (message: RunMessage) => message.createdBy === "user" || message.answeredCard;
+const isWilliams = (message: RunMessage) =>
+  message.createdBy === "user" || message.answeredCard || message.williamAuthored === true;
 
 /**
  * Who a run belongs to: William's if any of its messages is his, whatever started it (he can

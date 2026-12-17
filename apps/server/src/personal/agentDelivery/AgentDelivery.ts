@@ -18,6 +18,7 @@ import {
 } from "../../orchestration-v2/ThreadManagementService.ts";
 import { type McpInvocationScope, threadLinkFor } from "../../mcp/McpInvocationContext.ts";
 import { soulSlugOf } from "../agentRoles.ts";
+import { cliAuthorOf } from "./cliAuthor.ts";
 import * as WorkItems from "../workItems/WorkItems.ts";
 import { isWakeMessageId } from "../workItems/schemas.ts";
 import {
@@ -49,6 +50,7 @@ const toRunMessage = (message: Message): RunMessage => ({
   creationSource: message.creationSource,
   workItemWake: isWakeMessageId(message.id),
   answeredCard: WorkItems.wakeCarriesAnswer(message.id),
+  williamAuthored: WorkItems.messageAuthor(message.id) === WorkItems.WILLIAM_AUTHOR,
 });
 
 /** What the sender's run and thread say about who it works for. */
@@ -102,6 +104,15 @@ const heldResult = (hold: HoldInput, delivery: "routine" | "fyi") =>
 
 const holdSendUnsafe = Effect.fn("AgentDelivery.holdSend")(function* (hold: HoldInput) {
   const { parent: caller, input: send, target, threadManagement, scope } = hold;
+  // A CLI send names its author on its session; record it whatever the send's delivery.
+  const author = caller === undefined ? cliAuthorOf(scope) : undefined;
+  if (author !== undefined) {
+    yield* WorkItems.recordMessageAuthor({
+      messageId: hold.messageId,
+      threadId: target.thread.id,
+      author,
+    });
+  }
   // A retry of a note already held gets the same answer, however it would classify now.
   const filed = WorkItems.filedNote(hold.messageId);
   if (filed !== undefined && filed.threadId === target.thread.id)
@@ -140,6 +151,7 @@ const holdSendUnsafe = Effect.fn("AgentDelivery.holdSend")(function* (hold: Hold
     senderThreadId: caller?.thread.id ?? null,
     class: delivery,
     text: send.message,
+    ...(author === undefined ? {} : { senderLabel: author }),
   });
   return stored ? heldResult(hold, delivery) : undefined;
 });

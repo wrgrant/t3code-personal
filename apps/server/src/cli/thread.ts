@@ -37,6 +37,7 @@ import * as Struct from "effect/Struct";
 import { Argument, Command, Flag, GlobalFlag } from "effect/cli";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import { personalSendFlags, sendInput, sendLabel } from "../personal/agentDelivery/cliFlags.ts";
 import * as ServerConfig from "../config.ts";
 import { mcpToolSession, type McpToolSession } from "../mcp/AcpMcpStdioBridge.ts";
 import { isNativeMaintenanceCommand } from "../orchestration-v2/CommandPolicy.ts";
@@ -1259,6 +1260,7 @@ const threadSendCommand = Command.make("send", {
   outputSchema: outputSchemaFlag,
   wait: waitFlag,
   json: jsonFlag,
+  ...personalSendFlags,
 }).pipe(
   Command.withDescription(
     "Send a message to a thread. A busy thread gets it as its next turn; nothing is interrupted. A thread waiting on a question gets it as the answer.",
@@ -1269,7 +1271,7 @@ const threadSendCommand = Command.make("send", {
       const message = yield* readMessageArgument(flags.message);
       const output = yield* readOutputSchema(flags.outputSchema);
       yield* withThreadTools(
-        flags,
+        { ...flags, ...sendLabel(flags) },
         Effect.fn("cli.thread.send")(function* (tools) {
           // Work already running when this is sent is not this message's to wait for.
           const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;
@@ -1292,7 +1294,7 @@ const threadSendCommand = Command.make("send", {
           }
           const sent = yield* tools.call(
             "t3_thread_send",
-            { threadId, message, mode: "queue", ...output },
+            { threadId, message, mode: "queue", ...output, ...sendInput(flags) },
             OrchestratorMcpThreadSendResult,
           );
           if (flags.wait && sent.runId !== undefined) {

@@ -1455,6 +1455,19 @@ Agents can send each other informational notes without starting a turn for each 
   replay reads it.
 - `now` delivers as upstream does.
 
+A turn that never ran gives its notes back: when a run fails before its provider turn starts (no
+`startedAt`), the notes its start claimed go back on the queue for the next turn
+(`requeueIfNeverRan` in `workItems/events.ts`), so no note shows as delivered on a turn no provider
+read.
+
+A routine note is raised to now when its work item becomes urgent (`workItems/promotion.ts`). The
+note is about the item between its sender and its recipient: the item is in the recipient's list
+and the sender asked for it or works it (`links.workerThreadId`), or the recipient asked for it
+and the sender owns or works it. The item is urgent while it is open and its deadline (or the due
+date of the card asking William) is today or past, or it is `waiting on William`. The wake sweep
+checks every few seconds; a raised note goes at once in a wake of its own, and a note filed about
+an item already urgent goes the same way.
+
 A held note returns `batched` or `filed` with no `runId`: no run answers it. `item_list` with
 `notes: true` lists a thread's notes (routine and FYI) in full, newest first; `query` searches
 them all. Notes are kept 90 days, and a note still waiting is never pruned.
@@ -1473,6 +1486,16 @@ A note is delivered now when:
 
 An explicit `routine` or `fyi` holds from any caller. Work-item assignments, done wakes and card
 answers keep their own path and still wake the owner.
+
+**From the CLI.** `t3 thread send --author <name>` says who a message is from
+(`agentDelivery/cliAuthor.ts`, `cliFlags.ts`). The CLI names its MCP session
+`t3 thread cli · author:<name>`, and the server reads the name back from the session it issued,
+only for a full-access client outside every thread, never from the text. `--author william` means
+William typed it: it counts as his, so a run it started relays to David now, David's answer to it
+never folds (the notes route returns `williamMessageIds`), and the agent reads "William sent this
+himself from the t3 CLI". Any other name labels a script, such as `sync-upstream`: its held notes
+show that name as their sender, and the agent reads that the script sent it, not William.
+`--delivery now|routine|fyi` is the same choice an agent's send has. Authors are kept 90 days.
 
 Each note's event id is the send's message id, stable when the sender passes `clientRequestId`: a
 retry with the same id returns the first answer, and two notes with the same words are both kept.
@@ -1511,9 +1534,18 @@ them separately, with no notification or sound:
   from it.
   Failed items, cards and other persistent cards stay outside the fold, as upstream already keeps
   them. The run's starting message keeps upstream's one-line agent fold.
-- **Not yet:** a way for an agent to promote one background result so it stays unfolded, failure
-  and needs counts in the fold's label, and the phone app (its timeline has its own rows).
+- **Not yet:** a way for an agent to promote one background result so it stays unfolded, and
+  failure and needs counts in the fold's label.
 
+**What William sees (phone).** The same quiet "N agent notes" row sits under the user bubble in a
+thread (`apps/mobile/src/personal/agentNotes/AgentNotesRow.tsx`), and opens to each note's sender,
+first line and id. It reads the desktop's notes route over the phone's own connection; a thread asks
+once when it opens, and an agent's thread, or one that has had notes, asks again just after a new
+turn starts. The route's shape and the grouping helpers are shared with the web in
+`packages/shared/src/personal/agentNotes.ts`. The phone doesn't fold background turns yet.
+
+- **Phone hook:** `features/threads/ThreadFeed.tsx` renders `<AgentNotesRow>` under a visible user
+  bubble (two lines). The feed draws its rows inline with no slot.
 - **Web hooks:** `TimelineUserMessageRow.tsx` mounts `PersonalMessageLines` (the memory recall
   line and the notes line); `TimelineWorkEntryRow.tsx` passes a plain work row through
   `withPersonalWorkLines`, which adds the notes line under a wake's notification row; `MessagesTimeline.tsx` passes `useBackgroundRunIds` as the rows input
@@ -1523,7 +1555,7 @@ them separately, with no notification or sound:
   answer is the one entry it always keeps, so the fold has to learn which runs may lose it there;
   the label is built in the same loop.
 
-Files: `apps/web/src/personal/agentNotes/`, `apps/web/src/personal/PersonalMessageLines.tsx`, `apps/web/src/components/chat/TimelineUserMessageRow.tsx`, `apps/web/src/components/chat/TimelineWorkEntryRow.tsx`, `apps/web/src/components/chat/MessagesTimeline.logic.ts`, `apps/web/src/components/chat/MessagesTimeline.tsx`, `apps/server/src/personal/workItems/http.ts`, `apps/server/src/personal/workItems/orchestratorHooks.ts`, `apps/server/src/personal/agentDelivery/`, `apps/server/src/personal/workItems/WorkItems.ts`, `apps/server/src/personal/workItems/WorkItemStore.ts`, `apps/server/src/personal/workItems/format.ts`, `apps/server/src/personal/agentRoles.ts`, `apps/server/src/mcp/OrchestratorMcpService.ts`, `packages/contracts/src/orchestratorMcp.ts`, `apps/server/src/cli/thread.ts`, `apps/server/src/workflows/WorkflowAgentLinks.ts`, `apps/server/src/peer/RemoteDelegation.ts`
+Files: `apps/web/src/personal/agentNotes/`, `apps/mobile/src/personal/agentNotes/`, `apps/mobile/src/features/threads/ThreadFeed.tsx`, `packages/shared/src/personal/agentNotes.ts`, `packages/shared/package.json`, `apps/web/src/personal/PersonalMessageLines.tsx`, `apps/web/src/components/chat/TimelineUserMessageRow.tsx`, `apps/web/src/components/chat/TimelineWorkEntryRow.tsx`, `apps/web/src/components/chat/MessagesTimeline.logic.ts`, `apps/web/src/components/chat/MessagesTimeline.tsx`, `apps/server/src/personal/workItems/http.ts`, `apps/server/src/personal/workItems/orchestratorHooks.ts`, `apps/server/src/personal/agentDelivery/`, `apps/server/src/personal/workItems/WorkItems.ts`, `apps/server/src/personal/workItems/WorkItemStore.ts`, `apps/server/src/personal/workItems/format.ts`, `apps/server/src/personal/agentRoles.ts`, `apps/server/src/mcp/OrchestratorMcpService.ts`, `packages/contracts/src/orchestratorMcp.ts`, `apps/server/src/cli/thread.ts`, `apps/server/src/workflows/WorkflowAgentLinks.ts`, `apps/server/src/peer/RemoteDelegation.ts`
 
 ### `personalSettings`
 

@@ -30,6 +30,9 @@ export function useBackgroundRunIds(
   const answerWakeIds = useAgentNotesStore((state) =>
     notesKey === null ? undefined : state.threads[notesKey]?.answerWakeIds,
   );
+  const williamMessageIds = useAgentNotesStore((state) =>
+    notesKey === null ? undefined : state.threads[notesKey]?.williamMessageIds,
+  );
   const loaded = useAgentNotesStore(
     (state) => notesKey !== null && state.threads[notesKey]?.fetchedAt != null,
   );
@@ -38,5 +41,5 @@ export function useBackgroundRunIds(
     if (!folds || loaded || environmentId === null || threadId === null) return;
     void loadThreadNotes(environmentId, threadId);
   }, [folds, loaded, environmentId, threadId]);
-  return folds ? backgroundRunIds(entries, answerWakeIds) : NONE;
+  return folds ? backgroundRunIds(entries, answerWakeIds, williamMessageIds) : NONE;
 }

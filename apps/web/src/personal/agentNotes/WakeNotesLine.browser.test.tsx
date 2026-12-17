@@ -62,6 +62,7 @@ function seed(): Disposable {
         fetchedAt: Date.parse("2026-12-15T08:00:01Z"),
         truncated: false,
         answerWakeIds: new Set(),
+        williamMessageIds: undefined,
         askedMessageIds: new Set(),
       },
     },

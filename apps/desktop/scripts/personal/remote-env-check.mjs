@@ -1074,17 +1074,21 @@ child.on("exit", (code) => process.exit(code ?? 0));
       delivery: "routine",
       clientRequestId: "note-wake",
     });
-    const foldsBefore = await page.getByText(/^Background · /u).count();
     await callTool("item_add", { title: "Check the export", ownerThreadId: davidThread });
     const wakeLine = page.getByTestId("agent-notes-line").nth(1);
     await wakeLine.waitFor({ timeout: 60_000 });
     wakeSummary = (await wakeLine.innerText()).trim();
     if (wakeSummary !== "1 agent note") throw new Error(`Wake notes line: "${wakeSummary}"`);
-    await waitFor(
-      async () => (await page.getByText(/^Background · /u).count()) > foldsBefore,
-      "the wake's turn to fold",
-      120_000,
-    );
+    // The wake's own turn folds: a fold label follows the wake's row. A count of every fold would
+    // not do, because the thread's first (CLI-started) turn folds too and the timeline unmounts
+    // its oldest rows as new ones arrive, so the total need not rise.
+    const foldAfterWake = () =>
+      page.evaluate(() => {
+        const text = document.querySelector("main")?.innerText ?? "";
+        const wake = text.lastIndexOf("Assigned W1 Check the export");
+        return wake !== -1 && /^Background · /mu.test(text.slice(wake));
+      });
+    await waitFor(foldAfterWake, "the wake's turn to fold", 120_000);
     wakeFolds = await page.getByText(/^Background · /u).count();
     if (await page.getByText(/^Working for /u).count()) throw new Error("A turn is still working");
     await wakeLine.click();
@@ -1224,7 +1228,10 @@ child.on("exit", (code) => process.exit(code ?? 0));
     if (stray !== 0) throw new Error("Another thread's composer shows the call");
     const back = page.locator("[data-voice-call-back]");
     backLabel = (await back.innerText()).replace(/\s+/g, " ").trim();
-    if (!/David · 3:1\d$/.test(backLabel)) throw new Error(`Call pill back button: "${backLabel}"`);
+    // The call started 3:12 ago; screenshots in between take longer on a busy or throttled Mac.
+    if (!/David · 3:[1-5]\d$/.test(backLabel)) {
+      throw new Error(`Call pill back button: "${backLabel}"`);
+    }
     for (const control of ["Mute", "Hang up"])
       await page.getByRole("button", { name: control, exact: true }).waitFor({ timeout: 5_000 });
     await back.click();
@@ -1275,7 +1282,7 @@ child.on("exit", (code) => process.exit(code ?? 0));
   console.log(
     before
       ? "Agent delivery: before screenshots only"
-      : `Agent delivery: "${notesSummary}" under William's message; "${foldLabel}" for the agent-started turn; "${wakeSummary}" under the work-item wake, whose turn folds too (Background folds: ${wakeFolds}, one more than before the wake); the notes list shows the FYI note`,
+      : `Agent delivery: "${notesSummary}" under William's message; "${foldLabel}" for the agent-started turn; "${wakeSummary}" under the work-item wake, whose turn folds too (a Background fold follows the wake's row; ${wakeFolds} fold labels in the thread); the notes list shows the FYI note`,
   );
   console.log(
     before

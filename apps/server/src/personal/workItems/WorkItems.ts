@@ -43,6 +43,7 @@ import { answerableCards, answerableView } from "./answerable.ts";
 import * as ThreadIds from "./threadIds.ts";
 import { ThreadManagement } from "./threadManagementTag.ts";
 import * as WorkIndex from "./workIndex.ts";
+import { urgentItemFor } from "./promotion.ts";
 import type { DependencyInput } from "./dependencies.ts";
 import {
   CHAT_SOURCE_KEY,
@@ -297,14 +298,19 @@ const sendWakeBatch = Effect.fn("WorkItems.sendWakeBatch")(function* (
   const frozenId = rows.find(({ batchId }) => batchId !== null)?.batchId;
   // Routine notes never start a turn: they wait for the thread's next one (`takeNoteDigest`),
   // or go along with a live item wake. A frozen batch is a retry and goes as it was.
-  if (frozenId == null && rows.every(isNoteRow)) return;
+  if (frozenId == null && rows.every((row) => waitsForTurn(store, row))) return;
   const candidates = frozenId == null ? rows : rows.filter(({ batchId }) => batchId === frozenId);
   const preview = renderWake(store, threadId, wakeRefs(candidates));
   if (preview === undefined) {
     store.deleteQueuedWakes(candidates.map(({ key }) => key));
     return;
   }
-  if (frozenId == null && preview.items.every((ref) => ref.reason.kind === "note")) {
+  if (
+    frozenId == null &&
+    preview.items.every(
+      (ref) => ref.reason.kind === "note" && store.note(ref.reason.eventId)?.promotedAt == null,
+    )
+  ) {
     // Every item wake went stale: drop those, and leave the notes for the next turn.
     store.deleteQueuedWakes(candidates.filter((row) => !isNoteRow(row)).map(({ key }) => key));
     return;
@@ -361,6 +367,31 @@ const sendWakeBatch = Effect.fn("WorkItems.sendWakeBatch")(function* (
 
 const isNoteRow = (row: QueuedWake) => row.itemId.startsWith(NOTE_ITEM_PREFIX);
 
+/** A queued routine note waits for the thread's next turn, unless it was raised to now. */
+const waitsForTurn = (store: WorkItemStore, row: QueuedWake) =>
+  isNoteRow(row) && store.note(row.itemId.slice(NOTE_ITEM_PREFIX.length))?.promotedAt == null;
+
+/**
+ * Raises every waiting routine note whose work item is urgent to now (`promotion.ts`), so the
+ * wake sweep sends it at once. Returns the raised notes' event ids.
+ */
+const promoteUrgentNotes = (store: WorkItemStore, now: number): string[] => {
+  const waiting = store.queuedWakes().flatMap((row) => {
+    if (row.batchId !== null || !isNoteRow(row)) return [];
+    const note = store.note(row.itemId.slice(NOTE_ITEM_PREFIX.length));
+    return note === undefined || note.promotedAt != null || note.senderThreadId === null
+      ? []
+      : [note];
+  });
+  if (waiting.length === 0) return [];
+  const open = store.listAll();
+  return waiting.flatMap((note) =>
+    urgentItemFor(open, note, now) !== undefined && store.promoteNote(note.eventId, now)
+      ? [note.eventId]
+      : [],
+  );
+};
+
 export const NOTE_ITEM_PREFIX = "note:";
 
 export interface NoteInput {
@@ -369,6 +400,8 @@ export interface NoteInput {
   readonly senderThreadId: string | null;
   readonly class: "routine" | "fyi";
   readonly text: string;
+  /** A CLI sender outside any thread, as `t3 thread send --author` named it. */
+  readonly senderLabel?: string | undefined;
 }
 
 // Delivered and FYI notes stay searchable this long; a note still waiting is kept.
@@ -388,7 +421,12 @@ export const fileNote = Effect.fn("WorkItems.fileNote")(function* (input: NoteIn
   // One transaction, so a crash can't leave a filed routine note that is never queued.
   store.transaction(() => {
     store.pruneNotes(now - NOTE_RETENTION_MS);
-    if (!store.putNote({ ...input, createdAt: now }) || input.class !== "routine") return;
+    if (
+      !store.putNote({ ...input, senderLabel: input.senderLabel ?? null, createdAt: now }) ||
+      input.class !== "routine"
+    ) {
+      return;
+    }
     const reason: WorkItemWakeReason = { kind: "note", eventId: input.eventId };
     store.enqueueWake(
       { key, threadId: input.threadId, itemId: key, reason: encodeWakeReason(reason) },
@@ -461,9 +499,16 @@ export const presentThreadNotes = Effect.fn("WorkItems.presentThreadNotes")(func
       text: note.text,
       createdAt: note.createdAt,
       deliveredMessageId: note.deliveredMessageId ?? null,
+      senderLabel: note.senderLabel ?? null,
+      promoted: note.promotedAt != null,
     })),
     truncated,
-    ...(messageIds === undefined ? { answerWakeIds: answerWakeIdsFor(store, threadId) } : {}),
+    ...(messageIds === undefined
+      ? {
+          answerWakeIds: answerWakeIdsFor(store, threadId),
+          williamMessageIds: store.messagesBy(threadId, WILLIAM_AUTHOR, AUTHOR_PAGE_LIMIT),
+        }
+      : {}),
   };
 });
 
@@ -482,6 +527,45 @@ const answerWakeIdsFor = (store: WorkItemStore, threadId: string): string[] =>
     });
     return answered ? [messageId] : [];
   });
+
+/** The author `t3 thread send --author william` records: William typed it himself. */
+export const WILLIAM_AUTHOR = "william";
+// The web folds only recent turns, so it needs only William's recent CLI messages.
+const AUTHOR_PAGE_LIMIT = 200;
+const AUTHOR_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
+
+/** Records who wrote a CLI message (`t3 thread send --author`). A no-op before the store opens. */
+export const recordMessageAuthor = Effect.fn("WorkItems.recordMessageAuthor")(function* (input: {
+  readonly messageId: string;
+  readonly threadId: string;
+  readonly author: string;
+}) {
+  const store = current;
+  if (store === undefined) return;
+  const now = yield* Clock.currentTimeMillis;
+  store.transaction(() => {
+    store.pruneMessageAuthors(now - AUTHOR_RETENTION_MS);
+    store.putMessageAuthor(input.messageId, input.threadId, input.author, now);
+  });
+});
+
+/** Who wrote a CLI message, as `--author` named it; undefined for every other message. */
+export const messageAuthor = (messageId: string): string | undefined =>
+  current?.messageAuthor(messageId);
+
+/**
+ * A turn that never ran (its run failed before the provider started it) gives its notes back:
+ * they go back on the thread's queue for its next turn, so none is shown as delivered on a turn no
+ * provider read. Returns their event ids.
+ */
+export const requeueNotesOfFailedStart = Effect.fn("WorkItems.requeueNotesOfFailedStart")(
+  function* (threadId: string, messageId: string) {
+    const store = current;
+    if (store === undefined) return [];
+    const now = yield* Clock.currentTimeMillis;
+    return store.requeueNotesOf(threadId, NOTE_ITEM_PREFIX, messageId, now);
+  },
+);
 
 /** Whether a work-item wake message carries William's answer to a card. */
 export const wakeCarriesAnswer = (messageId: string): boolean => {
@@ -760,6 +844,7 @@ export const runDueWakes = Effect.gen(function* () {
       );
     }
   });
+  promoteUrgentNotes(store, now);
   yield* sendCardClosures(store);
   yield* sendQueuedWakes(store);
 });
@@ -1068,8 +1153,17 @@ const turnContext = Effect.fn("WorkItems.withTurnContext")(function* (
     extra,
   });
   const notes = takeNoteDigest(store, threadId, messageId);
-  return [text, block, notes].filter((part) => part !== undefined).join("\n\n");
+  const author = messageId === undefined ? undefined : store.messageAuthor(messageId);
+  return [text, author === undefined ? undefined : authorLine(author), block, notes]
+    .filter((part) => part !== undefined)
+    .join("\n\n");
 });
+
+/** Who sent a CLI message, for the agent reading it: William himself, or a named script. */
+export const authorLine = (author: string) =>
+  author === WILLIAM_AUTHOR
+    ? "[T3 Personal: William sent this himself from the t3 CLI.]"
+    : `[T3 Personal: ${JSON.stringify(author)} sent this from the t3 CLI, not William.]`;
 
 const STORE_FILE = "personal-work-items.sqlite";
 const WAKE_INTERVAL = "5 seconds";

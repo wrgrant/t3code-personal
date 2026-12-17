@@ -158,7 +158,7 @@ function NotesLine(props: {
               )}
             >
               {note.senderThreadId === null ? (
-                <span className="shrink-0">{gt`Outside client`}</span>
+                <span className="shrink-0">{note.senderLabel ?? gt`Outside client`}</span>
               ) : (
                 <button
                   type="button"

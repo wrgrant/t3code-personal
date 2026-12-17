@@ -113,7 +113,7 @@ function AgentNotesDialog({ threadRef }: { readonly threadRef: ScopedThreadRef }
                         <li key={note.eventId} className="rounded-md border px-2 py-1.5">
                           <div className="flex items-baseline gap-2 text-xs text-muted-foreground">
                             {note.senderThreadId === null ? (
-                              <span>{gt`Outside client`}</span>
+                              <span>{note.senderLabel ?? gt`Outside client`}</span>
                             ) : (
                               <button
                                 type="button"

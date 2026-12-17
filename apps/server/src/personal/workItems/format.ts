@@ -244,7 +244,8 @@ const cut = (text: string, chars: number) =>
 
 const noteLine = (note: AgentNote, chars: number): string => {
   const shown = cut(note.text.replace(/\s+/gu, " ").trim(), chars);
-  const from = note.senderThreadId === null ? "" : ` from ${note.senderThreadId}`;
+  const sender = note.senderThreadId ?? note.senderLabel ?? null;
+  const from = sender === null ? "" : ` from ${sender}`;
   return `- ${shown.text} [${note.eventId}${from}${shown.cut ? ", cut" : ""}]`;
 };
 

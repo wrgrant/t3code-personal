@@ -337,6 +337,10 @@ export interface AgentNote {
   readonly createdAt: number;
   /** The message whose turn carried the note; null while it waits, and always for FYI. */
   readonly deliveredMessageId?: string | null;
+  /** Who sent a note from outside any thread, as `t3 thread send --author` named it. */
+  readonly senderLabel?: string | null;
+  /** When the note was raised to now because its work item became urgent (`promotion.ts`). */
+  readonly promotedAt?: number | null;
 }
 
 interface NoteRow {
@@ -347,6 +351,8 @@ interface NoteRow {
   readonly text: string;
   readonly created_at: number;
   readonly delivered_message_id: string | null;
+  readonly sender_label: string | null;
+  readonly promoted_at: number | null;
 }
 
 const toNote = (row: NoteRow): AgentNote => ({
@@ -357,10 +363,12 @@ const toNote = (row: NoteRow): AgentNote => ({
   text: row.text,
   createdAt: row.created_at,
   deliveredMessageId: row.delivered_message_id ?? null,
+  senderLabel: row.sender_label ?? null,
+  promotedAt: row.promoted_at ?? null,
 });
 
 const NOTE_COLUMNS =
-  "event_id, thread_id, sender_thread_id, class, text, created_at, delivered_message_id";
+  "event_id, thread_id, sender_thread_id, class, text, created_at, delivered_message_id, sender_label, promoted_at";
 
 export interface QueuedWake {
   readonly key: string;
@@ -472,6 +480,13 @@ CREATE TABLE IF NOT EXISTS agent_notes (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS agent_notes_thread ON agent_notes (thread_id, created_at);
+CREATE TABLE IF NOT EXISTS message_authors (
+  message_id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL,
+  author TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS message_authors_thread ON message_authors (thread_id, created_at);
 CREATE TABLE IF NOT EXISTS item_signals (
   item_id TEXT NOT NULL,
   signal TEXT NOT NULL,
@@ -686,6 +701,8 @@ export class WorkItemStore {
       this.#addColumn("work_items", "vault_refs", "TEXT");
       this.#addColumn("work_items", "next_action", "TEXT");
       this.#addColumn("agent_notes", "delivered_message_id", "TEXT");
+      this.#addColumn("agent_notes", "sender_label", "TEXT");
+      this.#addColumn("agent_notes", "promoted_at", "INTEGER");
       this.#db.exec(
         "CREATE UNIQUE INDEX IF NOT EXISTS work_items_source_event ON work_items (requester, source_event) WHERE source_event IS NOT NULL",
       );
@@ -1166,11 +1183,95 @@ export class WorkItemStore {
   putNote(note: AgentNote): boolean {
     const result = this.#db
       .prepare(
-        `INSERT INTO agent_notes (event_id, thread_id, sender_thread_id, class, text, created_at)
-         VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (event_id) DO NOTHING`,
+        `INSERT INTO agent_notes (event_id, thread_id, sender_thread_id, class, text, created_at, sender_label)
+         VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (event_id) DO NOTHING`,
       )
-      .run(note.eventId, note.threadId, note.senderThreadId, note.class, note.text, note.createdAt);
+      .run(
+        note.eventId,
+        note.threadId,
+        note.senderThreadId,
+        note.class,
+        note.text,
+        note.createdAt,
+        note.senderLabel ?? null,
+      );
     return Number(result.changes) > 0;
+  }
+
+  /** Raises a waiting routine note to now; returns whether it was waiting and not yet raised. */
+  promoteNote(eventId: string, now: number): boolean {
+    const result = this.#db
+      .prepare(
+        `UPDATE agent_notes SET promoted_at = ?
+         WHERE event_id = ? AND class = 'routine' AND delivered_message_id IS NULL AND promoted_at IS NULL`,
+      )
+      .run(now, eventId);
+    return Number(result.changes) > 0;
+  }
+
+  /**
+   * Puts the routine notes recorded under `messageId` back on `threadId`'s queue, for a turn that
+   * never ran: no provider read them. Returns their event ids.
+   */
+  requeueNotesOf(threadId: string, prefix: string, messageId: string, now: number): string[] {
+    return this.transaction(() => {
+      const rows = this.#db
+        .prepare(
+          `SELECT event_id FROM agent_notes
+           WHERE thread_id = ? AND class = 'routine' AND delivered_message_id = ?`,
+        )
+        .all(threadId, messageId) as unknown as Array<{ event_id: string }>;
+      const ids = rows.map((row) => row.event_id);
+      const clear = this.#db.prepare(
+        "UPDATE agent_notes SET delivered_message_id = NULL WHERE event_id = ?",
+      );
+      for (const eventId of ids) {
+        clear.run(eventId);
+        const key = `${prefix}${eventId}`;
+        this.enqueueWake(
+          {
+            key,
+            threadId,
+            itemId: key,
+            reason: JSON.stringify({ kind: "note", eventId }),
+          },
+          now,
+        );
+      }
+      return ids;
+    });
+  }
+
+  /** Records who wrote a message sent from the CLI (`t3 thread send --author`). */
+  putMessageAuthor(messageId: string, threadId: string, author: string, now: number): void {
+    this.#db
+      .prepare(
+        `INSERT INTO message_authors (message_id, thread_id, author, created_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (message_id) DO NOTHING`,
+      )
+      .run(messageId, threadId, author, now);
+  }
+
+  pruneMessageAuthors(before: number): void {
+    this.#db.prepare("DELETE FROM message_authors WHERE created_at < ?").run(before);
+  }
+
+  messageAuthor(messageId: string): string | undefined {
+    const row = this.#db
+      .prepare("SELECT author FROM message_authors WHERE message_id = ?")
+      .get(messageId) as { author: string } | undefined;
+    return row?.author;
+  }
+
+  /** `threadId`'s newest messages `author` wrote, at most `limit`. */
+  messagesBy(threadId: string, author: string, limit: number): string[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT message_id FROM message_authors WHERE thread_id = ? AND author = ?
+         ORDER BY created_at DESC, message_id DESC LIMIT ?`,
+      )
+      .all(threadId, author, limit) as unknown as Array<{ message_id: string }>;
+    return rows.map((row) => row.message_id);
   }
 
   note(eventId: string): AgentNote | undefined {

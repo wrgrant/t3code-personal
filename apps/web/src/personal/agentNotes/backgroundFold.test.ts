@@ -183,3 +183,17 @@ describe("folding a background turn", () => {
     );
   });
 });
+
+describe("t3 thread send --author william", () => {
+  it("a CLI ask William sent himself never folds; an agent's CLI send still does", () => {
+    const cli = userMessage(
+      "cli-ask",
+      runId,
+      { createdBy: "agent", creationSource: "mcp" },
+      "2026-12-15T08:00:00Z",
+    );
+    expect(backgroundRunIds([cli]).has(runId)).toBe(true);
+    expect(backgroundRunIds([cli], undefined, new Set(["cli-ask"])).has(runId)).toBe(false);
+    expect(backgroundRunIds([cli], undefined, new Set(["other"])).has(runId)).toBe(true);
+  });
+});

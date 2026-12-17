@@ -385,6 +385,10 @@
       "types": "./src/personal/callAnywhere.ts",
       "import": "./src/personal/callAnywhere.ts"
     },
+    "./personal/agentNotes": {
+      "types": "./src/personal/agentNotes.ts",
+      "import": "./src/personal/agentNotes.ts"
+    },
     "./threadPullRequests": {
       "types": "./src/threadPullRequests.ts",
       "import": "./src/threadPullRequests.ts"

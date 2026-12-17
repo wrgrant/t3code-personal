@@ -17,7 +17,9 @@ import { NOTE_DIGEST_SHOWN } from "../workItems/format.ts";
 import { WAKE_MESSAGE_PREFIX } from "../workItems/schemas.ts";
 import * as WorkItems from "../workItems/WorkItems.ts";
 import { WorkItemStore } from "../workItems/WorkItemStore.ts";
+import { requeueIfNeverRan } from "../workItems/events.ts";
 import { holdSend } from "./AgentDelivery.ts";
+import { cliAuthorLabel } from "./cliAuthor.ts";
 
 const DAVID = "thread:david";
 const WORKER = "thread:worker";
@@ -44,6 +46,8 @@ interface SendOptions {
   /** The first message of the sender's thread (its first run). */
   readonly firstMessage?: FakeMessage;
   readonly outside?: boolean;
+  /** Sent by `t3 thread send --author <name>`: a CLI session outside every thread. */
+  readonly cliAuthor?: string;
 }
 
 const agentMessage = (id: string): FakeMessage => ({
@@ -152,8 +156,22 @@ const harness = <A, E>(
         );
         const held = yield* holdSend({
           threadManagement,
-          scope: { environmentId: "environment:test", client: undefined } as never,
-          parent: sendOptions.outside === true ? undefined : (projection(WORKER) as never),
+          scope: {
+            environmentId: "environment:test",
+            thread: undefined,
+            client:
+              sendOptions.cliAuthor === undefined
+                ? undefined
+                : {
+                    sessionId: "cli",
+                    label: cliAuthorLabel(sendOptions.cliAuthor),
+                    access: "full-access",
+                  },
+          } as never,
+          parent:
+            sendOptions.outside === true || sendOptions.cliAuthor !== undefined
+              ? undefined
+              : (projection(WORKER) as never),
           target: projection(DAVID) as never,
           input: { threadId: ThreadId.make(DAVID), ...input } as OrchestratorMcpThreadSendInput,
           messageId,
@@ -694,6 +712,143 @@ describe("agent delivery", () => {
       Effect.gen(function* () {
         setSoulsForTests({});
         assert.strictEqual((yield* send({ message: "hello" })).delivery, "upstream");
+      }),
+    ),
+  );
+  it.effect(
+    "CLI --author william: his message counts as his, for relays, folds and the agent",
+    () =>
+      harness(({ send, upstreamSends }) =>
+        Effect.gen(function* () {
+          // William types to David from the terminal: delivered now, and recorded as his.
+          const direct = yield* send(
+            { message: "Move my 2pm", mode: "queue" },
+            { cliAuthor: "William", clientRequestId: "cli-1" },
+          );
+          assert.strictEqual(direct.delivery, "upstream");
+          assert.strictEqual(WorkItems.messageAuthor("message:cli-1"), WorkItems.WILLIAM_AUTHOR);
+          // The web reads it to keep David's answer unfolded.
+          const notes = yield* WorkItems.presentThreadNotes(DAVID);
+          assert.deepStrictEqual(notes.williamMessageIds, ["message:cli-1"]);
+          // David's turn says the message is William's own.
+          assert.include(
+            yield* WorkItems.withTurnContext(DAVID, false, "Move my 2pm", "message:cli-1"),
+            "William sent this himself from the t3 CLI",
+          );
+          // A worker William drove from the CLI relays to David now, as a run he spoke into does.
+          yield* WorkItems.recordMessageAuthor({
+            messageId: "m:cli-worker",
+            threadId: WORKER,
+            author: "william",
+          });
+          const relay = yield* send(
+            { message: "William asks: move the 2pm" },
+            { runMessages: [agentMessage("m:cli-worker")] },
+          );
+          assert.strictEqual(relay.delivery, "upstream");
+          // The same run without the flag is an agent's, and batches.
+          const agentRun = yield* send(
+            { message: "progress" },
+            { runMessages: [agentMessage("m:plain-cli")] },
+          );
+          assert.strictEqual(agentRun.delivery, "batched");
+          assert.strictEqual(upstreamSends.length, 2);
+        }),
+      ),
+  );
+
+  it.effect("CLI --author names a script: its notes and messages say who sent them", () =>
+    harness(({ send }) =>
+      Effect.gen(function* () {
+        const held = yield* send(
+          { message: "Upstream sync passed", mode: "queue", delivery: "routine" },
+          { cliAuthor: "sync-upstream", clientRequestId: "sync-1" },
+        );
+        assert.strictEqual(held.delivery, "batched");
+        const [note] = (yield* WorkItems.presentThreadNotes(DAVID)).notes;
+        assert.strictEqual(note!.senderThreadId, null);
+        assert.strictEqual(note!.senderLabel, "sync-upstream");
+        const turn = yield* nextTurn("Heartbeat");
+        assert.include(turn, "[message:sync-1 from sync-upstream]");
+        // A delivered-now message carries the label to the agent reading it.
+        yield* send(
+          { message: "Sync failed", mode: "queue" },
+          { cliAuthor: "sync-upstream", clientRequestId: "sync-2" },
+        );
+        assert.include(
+          yield* WorkItems.withTurnContext(DAVID, false, "Sync failed", "message:sync-2"),
+          '"sync-upstream" sent this from the t3 CLI, not William',
+        );
+        assert.deepStrictEqual((yield* WorkItems.presentThreadNotes(DAVID)).williamMessageIds, []);
+      }),
+    ),
+  );
+
+  it.effect("a turn that never ran gives its notes back; one that ran keeps them", () =>
+    harness(({ send }) =>
+      Effect.gen(function* () {
+        yield* send({ message: "first" }, { clientRequestId: "n1" });
+        yield* send({ message: "second" }, { clientRequestId: "n2" });
+        assert.include(yield* WorkItems.withTurnContext(DAVID, false, "Hi", "m:failed"), "first");
+        // The run fails before its provider turn starts: no provider read the notes.
+        const failed = (userMessageId: string, startedAt: unknown) =>
+          ({
+            type: "run.updated",
+            payload: { threadId: DAVID, userMessageId, status: "failed", startedAt },
+          }) as never;
+        yield* requeueIfNeverRan(failed("m:failed", null));
+        const waiting = (yield* WorkItems.presentThreadNotes(DAVID)).notes;
+        assert.deepStrictEqual(
+          waiting.map((note) => note.deliveredMessageId),
+          [null, null],
+          "never shown as delivered on the failed turn",
+        );
+        // The thread's next turn carries them, once.
+        const next = yield* WorkItems.withTurnContext(DAVID, false, "Again", "m:next");
+        assert.include(next, "first");
+        assert.include(next, "second");
+        // A run that started and then failed did reach the provider: its notes stay delivered.
+        yield* requeueIfNeverRan(failed("m:next", "2026-12-17T10:00:00.000Z"));
+        const kept = (yield* WorkItems.presentThreadNotes(DAVID)).notes;
+        assert.deepStrictEqual(
+          kept.map((note) => note.deliveredMessageId),
+          ["m:next", "m:next"],
+        );
+        assert.notInclude(yield* nextTurn("Heartbeat"), "Agent notes");
+      }),
+    ),
+  );
+
+  it.effect("L3: a routine note is raised to now when its work item becomes urgent", () =>
+    harness(({ send, sent }) =>
+      Effect.gen(function* () {
+        // The worker asked David for W1; its first wake goes at once, as an assignment does.
+        yield* WorkItems.addItem(WORKER, { title: "Ship the export", ownerThreadId: DAVID });
+        yield* tick(1_000);
+        assert.strictEqual(sent.length, 1);
+        // A routine progress note about it waits, while W1 has no deadline.
+        assert.strictEqual(
+          (yield* send({ message: "export 80% done" }, { clientRequestId: "p1" })).delivery,
+          "batched",
+        );
+        yield* tick(HOUR);
+        assert.strictEqual(sent.length, 1, "not urgent: the note waits");
+        // W1's deadline comes: the note goes now, in a wake of its own.
+        yield* WorkItems.updateItem(DAVID, "W1", { deadline: "1970-01-01" });
+        yield* tick(1_000);
+        const wake = sent.filter((message) => message.threadId === DAVID).at(-1)!;
+        assert.strictEqual(sent.length, 2);
+        assert.include(wake.text, "export 80% done");
+        assert.include(wake.summary ?? "", "1 agent note");
+        assert.isNotNull(WorkItems.filedNote("message:p1")!.promotedAt);
+        const [note] = (yield* WorkItems.presentThreadNotes(DAVID)).notes;
+        assert.isTrue(note!.promoted);
+        assert.strictEqual(note!.deliveredMessageId, wake.messageId);
+        // A note about an urgent item is raised as soon as it is filed.
+        yield* send({ message: "export done" }, { clientRequestId: "p2" });
+        yield* tick(1_000);
+        assert.strictEqual(sent.length, 3);
+        assert.include(sent[2]!.text, "export done");
       }),
     ),
   );

@@ -2,7 +2,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import { create } from "zustand";
 
 import { requestEnvironmentRoute } from "../environmentRequest";
-import type { AgentNote } from "./agentNotes";
+import { type AgentNote, agentNotesRoute } from "./agentNotes";
 
 interface ThreadNotes {
   readonly notes: ReadonlyArray<AgentNote>;
@@ -11,6 +11,8 @@ interface ThreadNotes {
   readonly truncated: boolean;
   /** Wakes that carried William's card answer; undefined until the server has said. */
   readonly answerWakeIds: ReadonlySet<string> | undefined;
+  /** Messages William sent himself from the CLI (`t3 thread send --author william`). */
+  readonly williamMessageIds: ReadonlySet<string> | undefined;
   /** Messages past the page already asked about, so each is asked once. */
   readonly askedMessageIds: ReadonlySet<string>;
 }
@@ -27,15 +29,13 @@ const NONE: ReadonlySet<string> = new Set();
 export const threadNotesKey = (environmentId: EnvironmentId, threadId: string) =>
   `${environmentId}:${threadId}`;
 
-const route = (threadId: string, messageIds?: ReadonlyArray<string>) =>
-  `/api/personal/work-items/notes?threadId=${encodeURIComponent(threadId)}${
-    messageIds === undefined ? "" : `&messageIds=${messageIds.map(encodeURIComponent).join(",")}`
-  }`;
+const route = agentNotesRoute;
 
 interface NotesBody {
   readonly notes?: ReadonlyArray<AgentNote>;
   readonly truncated?: boolean;
   readonly answerWakeIds?: ReadonlyArray<string>;
+  readonly williamMessageIds?: ReadonlyArray<string>;
 }
 
 /** `incoming` plus the notes of `kept` that it doesn't already hold. */
@@ -75,6 +75,10 @@ export async function loadThreadNotes(environmentId: EnvironmentId, threadId: st
             body?.answerWakeIds === undefined
               ? previous?.answerWakeIds
               : new Set(body.answerWakeIds),
+          williamMessageIds:
+            body?.williamMessageIds === undefined
+              ? previous?.williamMessageIds
+              : new Set(body.williamMessageIds),
           askedMessageIds: asked,
         },
       },

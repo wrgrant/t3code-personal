@@ -21,9 +21,9 @@
       "why": "Every web caller reads the row layout helpers through this module, so re-exporting the fork's preset-default versions here makes the quiet row the default for the sidebar, Settings' editor and its Reset at once."
     },
     "apps/server/src/cli/thread.ts": {
-      "lines": 2,
+      "lines": 8,
       "feature": "agentDelivery",
-      "why": "t3_thread_send's runId is optional for a held note, so `t3 thread send --wait` waits only when the send names a run."
+      "why": "t3_thread_send's runId is optional for a held note, so `t3 thread send --wait` waits only when the send names a run; the send command spreads the fork's `--author` and `--delivery` flags into its flags, session and input, which only the command's own definition can do."
     },
     "apps/server/src/workflows/WorkflowAgentLinks.ts": {
       "lines": 2,
@@ -468,8 +468,9 @@
       "why": "McpProviderSessionTools is the one value the server hands each adapter, so the optional nativeBlocks field carries the per-thread blocks to it; CODEX_DIRECT_ONLY_T3_TOOLS is the one list that puts a T3 tool on Codex's direct registration, which is how thread_tools (and its off line) and vault_search reach a Codex model that defers MCP tools."
     },
     "packages/shared/package.json": {
-      "lines": 44,
+      "lines": 48,
       "feature": [
+        "agentDelivery",
         "messageSearch",
         "mobileAgents",
         "mobileDecisionCard",
@@ -481,7 +482,7 @@
         "mobilePersonalSettings",
         "questionDrafts"
       ],
-      "why": "Exports the shared personal modules so web, server and phone import one ranking, one agent-row model, one decision-card rule, one fork attribution, one voice-call controller for desktop and phone, and one desktop call-controls model, and one work-item search for the web Work page and the phone Work tab, one row-part list and quiet preset for desktop and phone, and one voice-settings shape for both, and one question-draft keeper for both."
+      "why": "Exports the shared personal modules so web, server and phone import one ranking, one agent-row model, one decision-card rule, one fork attribution, one voice-call controller for desktop and phone, and one desktop call-controls model, and one work-item search for the web Work page and the phone Work tab, one row-part list and quiet preset for desktop and phone, and one voice-settings shape for both, and one question-draft keeper for both, and one agent-notes model for both."
     },
     "apps/mobile/src/state/use-selected-thread-requests.ts": {
       "lines": 7,
@@ -557,6 +558,11 @@
       "lines": 5,
       "feature": "workPage",
       "why": "The list of utility pages (Back in the sidebar, return to the last thread on leaving) is a hard-coded check here, so the Work page has to be named in it."
+    },
+    "apps/mobile/src/features/threads/ThreadFeed.tsx": {
+      "lines": 2,
+      "feature": "agentDelivery",
+      "why": "The feed draws the user bubble inline with no slot, so the agent-notes row mounts under it there."
     },
     "apps/mobile/src/features/home/HomeScreen.tsx": {
       "lines": 10,
