@@ -315,6 +315,8 @@ export interface CallPlatform<Microphone, EnvironmentId extends string = string>
       readonly dynamicTurn?: boolean | undefined;
       /** Turn cues; omitted, none play. */
       readonly cues?: LocalTurnCueOptions | undefined;
+      /** A clip the client couldn't play, with the reason; null once a reply plays again. */
+      readonly onPlaybackProblem?: ((problem: string | null) => void) | undefined;
     },
   ) => Promise<LocalVoiceHandle>;
   /**
@@ -446,6 +448,9 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     retried: boolean;
     /** The agent's ring this call answers, if any. */
     readonly ringId: string | undefined;
+    /** Why the voice can't speak: the server's reason, and the client's own playback failure. */
+    serverProblem: string | null;
+    playbackProblem: string | null;
   }
   let connection: Connection | null = null;
   const idle = idleVoiceCall as VoiceCallState<Ref>;
@@ -705,6 +710,12 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
       {
         onHeard: () => store.setState({ heardAt: input.now() }),
         onSpeaking: () => store.setState({ voiceAt: input.now() }),
+        // The call bar says so: the voice is "speaking" but nothing reaches the speakers.
+        onPlaybackProblem: (problem) => {
+          if (connection !== current) return;
+          current.playbackProblem = problem;
+          store.setState({ voiceProblem: current.serverProblem ?? problem });
+        },
         endSilenceMs: input.endOfTurnMs?.(),
         dynamicTurn: input.dynamicTurn?.() ?? true,
         cues:
@@ -766,6 +777,8 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         stopWatch: () => undefined,
         retried: false,
         ringId: options?.ringId,
+        serverProblem: null,
+        playbackProblem: null,
       };
       connection = current;
       if (engine === "local") await startLocalCall(current, threadRef, options?.continues);
@@ -846,12 +859,13 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         .request(current.environmentId, `${VOICE_CALL_ROUTE}?callId=${encodeURIComponent(callId)}`)
         .catch(() => null)) as ServerCall | null;
       if (call === null || store.getState().callId !== callId) return;
+      current.serverProblem = call.voiceProblem ?? null;
       store.setState({
         working: call.working,
         pending: call.pending,
         held: call.held ?? 0,
         transcript: call.transcript,
-        voiceProblem: call.voiceProblem ?? null,
+        voiceProblem: current.serverProblem ?? current.playbackProblem,
       });
       if (!call.live) {
         store.setState({ endReason: call.endReason });

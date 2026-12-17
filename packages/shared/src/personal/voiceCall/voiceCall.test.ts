@@ -62,6 +62,8 @@ interface Fake {
   /** The turn-cue options the local loop was given, and how often cues were quieted. */
   cues: Parameters<CallPlatform<string>["openLocal"]>[2]["cues"] | null;
   quieted: number;
+  /** The local loop's playback problem report. */
+  playbackProblem: ((problem: string | null) => void) | null;
   /** Connects the newest peer's audio link, when the fake holds it (`holdLink`). */
   linkUp: (() => void) | null;
 }
@@ -84,6 +86,7 @@ function fakePlatform(options: { deny?: boolean; refuse?: string; holdLink?: boo
     silences: [],
     cues: null,
     quieted: 0,
+    playbackProblem: null,
     linkUp: null,
   };
   const platform: CallPlatform<string> = {
@@ -142,6 +145,7 @@ function fakePlatform(options: { deny?: boolean; refuse?: string; holdLink?: boo
       fake.local.routes = routes;
       fake.silences.push(handlers.endSilenceMs);
       fake.cues = handlers.cues ?? null;
+      fake.playbackProblem = handlers.onPlaybackProblem ?? null;
       return {
         stop: () => undefined,
         setEndSilenceMs: (ms) => void fake.silences.push(ms),
@@ -431,6 +435,21 @@ describe("the call controller", () => {
     await controller.refreshCall();
     expect(store.getState().voiceProblem).toBe(install);
     fake.server = { ...fake.server, voiceProblem: null };
+    await controller.refreshCall();
+    expect(store.getState().voiceProblem).toBeNull();
+  });
+
+  it("says on the call bar when the client can't play the voice, and clears it once it can", async () => {
+    const { store, fake, controller } = setup("local");
+    await controller.startCall(thread);
+    const refused = "Couldn't play the reply: NotSupportedError: no supported source";
+    fake.playbackProblem?.(refused);
+    expect(store.getState().voiceProblem).toBe(refused);
+    // The server's view refreshes without wiping it.
+    await controller.refreshCall();
+    expect(store.getState().voiceProblem).toBe(refused);
+    fake.playbackProblem?.(null);
+    expect(store.getState().voiceProblem).toBeNull();
     await controller.refreshCall();
     expect(store.getState().voiceProblem).toBeNull();
   });

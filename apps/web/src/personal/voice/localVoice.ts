@@ -1,50 +1,22 @@
-import {
-  createLocalVoiceLoop,
-  type VoicePlayer,
-} from "@t3tools/shared/personal/voiceCall/localVoiceLoop";
+import { createLocalVoiceLoop } from "@t3tools/shared/personal/voiceCall/localVoiceLoop";
 import {
   createSpeechActivity,
   type LocalTurnCueOptions,
   type LocalVoiceRoutes,
 } from "@t3tools/shared/personal/voiceCall";
 import workletUrl from "~/speech/pcmWorklet.ts?worker&url";
+import { createElementPlayer } from "./elementPlayer";
 
 /**
  * The local engine's renderer half: the shared PCM worklet feeds the shared local voice loop
  * (`packages/shared/src/personal/voiceCall/localVoiceLoop.ts`), and an audio element plays what
- * the voice says.
+ * the voice says (`elementPlayer.ts`).
  */
 
 export interface LocalVoice {
   readonly stop: () => void;
   readonly setEndSilenceMs: (ms: number) => void;
   readonly quietCues: () => void;
-}
-
-function audioElementPlayer(): VoicePlayer {
-  const player = new Audio();
-  let finish: (() => void) | null = null;
-  const done = () => {
-    const current = finish;
-    finish = null;
-    current?.();
-  };
-  return {
-    play: (mp3) =>
-      new Promise<void>((resolve) => {
-        done();
-        finish = resolve;
-        player.src = `data:audio/mpeg;base64,${mp3}`;
-        player.onended = done;
-        player.onerror = done;
-        player.play().catch(done);
-      }),
-    stop: () => {
-      player.pause();
-      player.removeAttribute("src");
-      done();
-    },
-  };
 }
 
 /** Runs the local engine's audio for one call until `stop`. */
@@ -57,6 +29,7 @@ export async function startLocalVoice(input: {
   readonly endSilenceMs?: number | undefined;
   readonly dynamicTurn?: boolean | undefined;
   readonly cues?: LocalTurnCueOptions | undefined;
+  readonly onPlaybackProblem?: ((problem: string | null) => void) | undefined;
 }): Promise<LocalVoice> {
   const context = new AudioContext();
   await context.audioWorklet.addModule(workletUrl);
@@ -65,10 +38,17 @@ export async function startLocalVoice(input: {
   source.connect(node);
   const loop = createLocalVoiceLoop({
     routes: input.routes,
-    player: audioElementPlayer(),
+    player: createElementPlayer(new Audio()),
     onHeard: input.onHeard,
     onSpeaking: input.onSpeaking,
-    onError: input.onError,
+    onError: (message) => {
+      console.error("[voice call] local voice:", message);
+      input.onError(message);
+    },
+    onPlaybackProblem: (problem) => {
+      if (problem !== null) console.error("[voice call]", problem);
+      input.onPlaybackProblem?.(problem);
+    },
     endSilenceMs: input.endSilenceMs,
     dynamicTurn: input.dynamicTurn,
     cues: input.cues,

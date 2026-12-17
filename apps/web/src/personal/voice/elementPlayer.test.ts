@@ -1,0 +1,149 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import { createElementPlayer, type PlayerElement } from "./elementPlayer";
+
+/**
+ * An audio element that never makes a sound: `play()` resolves or rejects as the test says, and
+ * events fire when the test fires them. Like Chromium, a new load or a pause rejects the pending
+ * `play()` with an AbortError.
+ */
+function fakeElement(options: { refuse?: (src: string) => Error | null } = {}) {
+  let pending: { reject: (error: Error) => void } | null = null;
+  const abortPending = (why: string) => {
+    const current = pending;
+    pending = null;
+    // Chromium delivers the rejection a task later, after the caller has moved on.
+    if (current) queueMicrotask(() => current.reject(new DOMException(why, "AbortError")));
+  };
+  const element = {
+    src: "",
+    srcs: [] as Array<string>,
+    onended: null as (() => void) | null,
+    onerror: null as (() => void) | null,
+    error: null as { code: number; message: string } | null,
+    play: () => {
+      element.srcs.push(element.src);
+      const refused = options.refuse?.(element.src) ?? null;
+      if (refused !== null) {
+        element.error = { code: 4, message: refused.message };
+        queueMicrotask(() => element.onerror?.());
+        return Promise.reject(refused);
+      }
+      // Still starting: a pause or a new load aborts it.
+      return new Promise<void>((_resolve, reject) => {
+        pending = { reject };
+      });
+    },
+    pause: () => abortPending("The play() request was interrupted by a call to pause()."),
+    removeAttribute: (name: string) => {
+      if (name === "src") element.src = "";
+    },
+    end: () => element.onended?.(),
+  };
+  // Setting a new source aborts the pending play, as a new load request does.
+  let src = "";
+  Object.defineProperty(element, "src", {
+    get: () => src,
+    set: (next: string) => {
+      if (src !== "") abortPending("The play() request was interrupted by a new load request.");
+      src = next;
+    },
+  });
+  return element;
+}
+
+function objectUrls() {
+  let next = 0;
+  const live = new Set<string>();
+  return {
+    live,
+    urls: {
+      createObjectURL: (_blob: Blob) => {
+        const url = `blob:t3://app/${++next}`;
+        live.add(url);
+        return url;
+      },
+      revokeObjectURL: (url: string) => void live.delete(url),
+    },
+  };
+}
+
+const settle = async () => {
+  for (let index = 0; index < 10; index++) await Promise.resolve();
+};
+const MP3 = btoa("ID3 not really an mp3");
+
+describe("the local call's audio element player", () => {
+  it("plays from a blob: URL, never a data: URL the desktop's media-src policy blocks", async () => {
+    const element = fakeElement();
+    const urls = objectUrls();
+    const player = createElementPlayer(element as unknown as PlayerElement, urls.urls);
+    const done = player.play(MP3);
+    await settle();
+    expect(element.srcs).toHaveLength(1);
+    expect(element.srcs[0]).toMatch(/^blob:/);
+    element.end();
+    await expect(done).resolves.toBeUndefined();
+    // The clip's URL is released once it has played.
+    expect(urls.live.size).toBe(0);
+  });
+
+  it("a source the page refuses rejects the play, with the reason", async () => {
+    // What the desktop did with the reply's data: URL (Chromium, under its media-src).
+    const element = fakeElement({
+      refuse: () =>
+        new DOMException(
+          "Failed to load because no supported source was found.",
+          "NotSupportedError",
+        ),
+    });
+    const player = createElementPlayer(element as unknown as PlayerElement, objectUrls().urls);
+    await expect(player.play(MP3)).rejects.toThrow(/no supported source/);
+  });
+
+  it("a decode error mid-play rejects the play", async () => {
+    const element = fakeElement();
+    const player = createElementPlayer(element as unknown as PlayerElement, objectUrls().urls);
+    const done = player.play(MP3);
+    await settle();
+    element.error = { code: 3, message: "PIPELINE_ERROR_DECODE" };
+    element.onerror?.();
+    await expect(done).rejects.toThrow(/PIPELINE_ERROR_DECODE/);
+  });
+
+  it("stop resolves the play, and its own abort doesn't fail or end the next clip", async () => {
+    const element = fakeElement();
+    const urls = objectUrls();
+    const player = createElementPlayer(element as unknown as PlayerElement, urls.urls);
+    const first = player.play(MP3);
+    await settle();
+    player.stop();
+    await expect(first).resolves.toBeUndefined();
+    let secondSettled = false;
+    const second = player.play(MP3).finally(() => {
+      secondSettled = true;
+    });
+    // The first play()'s AbortError arrives after the second clip has started.
+    await settle();
+    expect(secondSettled).toBe(false);
+    element.end();
+    await expect(second).resolves.toBeUndefined();
+    expect(urls.live.size).toBe(0);
+  });
+
+  it("a new clip supersedes the playing one: the old play resolves, the new one keeps playing", async () => {
+    const element = fakeElement();
+    const player = createElementPlayer(element as unknown as PlayerElement, objectUrls().urls);
+    const first = player.play(MP3);
+    await settle();
+    let secondSettled = false;
+    const second = player.play(MP3).finally(() => {
+      secondSettled = true;
+    });
+    await expect(first).resolves.toBeUndefined();
+    await settle();
+    expect(secondSettled).toBe(false);
+    element.end();
+    await expect(second).resolves.toBeUndefined();
+  });
+});
