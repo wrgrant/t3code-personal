@@ -28,6 +28,8 @@ export const DEFAULT_FAST_ANSWERS = false;
 export const DEFAULT_KEEP_CALL_AUDIO = true;
 /** Voice reactions: on a local call, a fast model fills a long wait for the agent. On by default. */
 export const DEFAULT_VOICE_REACTIONS = true;
+/** Summarize long replies: speak a short summary of long or code-heavy replies. On by default. */
+export const DEFAULT_SUMMARIZE_LONG_REPLIES = true;
 
 export interface VoiceCallSettings {
   readonly engine: VoiceCallEngine;
@@ -43,6 +45,8 @@ export interface VoiceCallSettings {
   readonly keepCallAudio?: boolean;
   /** A fast model fills a long wait on a local call; older saved settings lack it. */
   readonly voiceReactions?: boolean;
+  /** Long or code-heavy replies are spoken as a short summary; older saved settings lack it. */
+  readonly summarizeLongReplies?: boolean;
 }
 
 export const useVoiceCallSettings = create<VoiceCallSettings>()(
@@ -55,6 +59,7 @@ export const useVoiceCallSettings = create<VoiceCallSettings>()(
       fastAnswers: DEFAULT_FAST_ANSWERS,
       keepCallAudio: DEFAULT_KEEP_CALL_AUDIO,
       voiceReactions: DEFAULT_VOICE_REACTIONS,
+      summarizeLongReplies: DEFAULT_SUMMARIZE_LONG_REPLIES,
     }),
     {
       name: "t3-personal:voice-call-settings",

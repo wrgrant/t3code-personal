@@ -1,5 +1,6 @@
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import { MIC_QUIET_HANG_MS, trailsOff, turnWaitMs } from "@t3tools/shared/personal/voiceCall";
+import { spokenVersion } from "@t3tools/shared/personal/voiceMarkers";
 
 import type { VoiceEngineEvent } from "./engine.ts";
 import {
@@ -78,7 +79,19 @@ export interface TranscriptLine {
 
 export type CallOutput =
   | { readonly type: "act"; readonly action: VoiceAction; readonly delegationId: string }
-  | { readonly type: "say"; readonly text: string; readonly delegationId: string | null }
+  | {
+      readonly type: "say";
+      readonly text: string;
+      readonly delegationId: string | null;
+      readonly replyId?: string;
+    }
+  | {
+      readonly type: "summarize";
+      readonly markdown: string;
+      readonly alreadySaid: string;
+      readonly replyId: string;
+      readonly delegationId: string | null;
+    }
   | { readonly type: "instruct"; readonly text: string }
   | { readonly type: "hangup"; readonly reason: "idle" | "max-duration" | "engine-closed" }
   /** The voice connection closed under the call; the call waits for a reconnect or a switch. */
@@ -155,6 +168,10 @@ export interface CallState {
   readonly maxCallMs: number | null;
   readonly idleWarnedAt: number | null;
   readonly maxWarned: boolean;
+  /** Replies William skipped: further chunks and pending summaries for these ids are dropped. */
+  readonly skippedReplyIds?: ReadonlySet<string>;
+  /** The most recent assistant reply spoken or being summarized, for Skip without an explicit id. */
+  readonly lastReplyId?: string | null;
 }
 
 export interface CallOptions {
@@ -608,7 +625,41 @@ export function onThreadEvent(
     next = line(next, now, "call", describeAction(action));
     follow.push({ type: "act", action, delegationId: `continue-${step.follow.messageId}` });
   }
+  if (step.summarize !== undefined) {
+    if (tracked.skippedReplyIds?.has(step.summarize.replyId))
+      return { state: next, outputs: follow };
+    if (!isOwnSpeech(tracked, event)) {
+      const heldText = spokenVersion(step.summarize.markdown);
+      return heldText === ""
+        ? { state: next, outputs: follow }
+        : {
+            state: line(
+              { ...next, held: [...next.held, heldText], offered: false },
+              now,
+              "call",
+              `Held: ${heldText}`,
+            ),
+            outputs: [],
+          };
+    }
+    const output: CallOutput = {
+      type: "summarize",
+      markdown: step.summarize.markdown,
+      alreadySaid: step.summarize.alreadySaid,
+      replyId: step.summarize.replyId,
+      delegationId: next.lastDelegationId,
+    };
+    next = { ...next, lastActivityAt: now, lastSpokenAt: now, lastReplyId: step.summarize.replyId };
+    if (isSpeaking(next, now) || next.dropped !== null)
+      return {
+        state: { ...next, deferred: [...next.deferred, output] },
+        outputs: follow,
+      };
+    return { state: next, outputs: [...follow, output] };
+  }
   if (step.speak === null) return { state: next, outputs: follow };
+  if (step.replyId !== undefined && tracked.skippedReplyIds?.has(step.replyId))
+    return { state: next, outputs: follow };
   if (!isOwnSpeech(tracked, event)) {
     // Another agent or a worker: never read out over William; offered when he is free.
     return {
@@ -623,12 +674,22 @@ export function onThreadEvent(
   }
   const outputs: CallOutput[] = [...follow];
   next = line(
-    { ...next, lastActivityAt: now, lastSpokenAt: now },
+    {
+      ...next,
+      lastActivityAt: now,
+      lastSpokenAt: now,
+      ...(step.replyId === undefined ? {} : { lastReplyId: step.replyId }),
+    },
     now,
     "call",
     `Update: ${step.speak}`,
   );
-  outputs.push({ type: "say", text: step.speak, delegationId: next.lastDelegationId });
+  outputs.push({
+    type: "say",
+    text: step.speak,
+    delegationId: next.lastDelegationId,
+    ...(step.replyId === undefined ? {} : { replyId: step.replyId }),
+  });
   // A new request: the next answer is about it, and it needs a clear yes or no.
   if (step.state.pending !== null && step.state.pending !== state.relay.pending)
     outputs.push({
@@ -796,4 +857,27 @@ export function onLabelTurns(state: CallState, on: boolean, now: number): CallSt
 export function onEndTurnTap(state: CallState, now: number): CallStep {
   if (state.ended) return { state, outputs: [] };
   return onTick({ ...state, endTurnAt: now, lastActivityAt: now }, now);
+}
+
+/**
+ * William skipped the reply being read: future streamed chunks and pending summaries for that
+ * reply are dropped. Doesn't count as barge-in and sends nothing to the thread.
+ */
+export function onSkip(state: CallState, replyId: string | undefined, now: number): CallStep {
+  if (state.ended) return { state, outputs: [] };
+  const target = replyId ?? state.lastReplyId ?? null;
+  if (target === null) return { state: { ...state, lastActivityAt: now }, outputs: [] };
+  const skippedReplyIds = new Set(state.skippedReplyIds);
+  skippedReplyIds.add(target);
+  const deferred = state.deferred.filter(
+    (output) =>
+      !(
+        (output.type === "say" && output.replyId === target) ||
+        (output.type === "summarize" && output.replyId === target)
+      ),
+  );
+  return {
+    state: { ...state, skippedReplyIds, deferred, lastActivityAt: now },
+    outputs: [],
+  };
 }

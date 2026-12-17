@@ -564,5 +564,30 @@ describe("local engine", () => {
           }
         }),
     );
+
+    it.effect(
+      "skip drops queued audio for that reply while letting the next reply synthesize",
+      () =>
+        Effect.gen(function* () {
+          const local = makeLocalEngine({
+            transcribe: () => Effect.succeed(""),
+            synthesize: (text) => Effect.succeed(encoder.encode(`mp3:${text}`)),
+          });
+          const call = yield* start(local);
+          call.local.say("Sentence one.", null, false, "msg-1");
+          call.local.say("Sentence two.", null, false, "msg-1");
+          call.local.skip?.(1, "msg-1");
+          // Late chunk of skipped reply is dropped.
+          call.local.say("Sentence three.", null, false, "msg-1");
+          // Next reply synthesizes normally.
+          call.local.say("Next reply.", null, false, "msg-2");
+          const nextItem = call.local.speech(0).find((item) => item.replyId === "msg-2");
+          assert.isDefined(nextItem);
+          const skippedAudio = yield* call.local.audio(2);
+          assert.isNull(skippedAudio);
+          const nextAudio = yield* call.local.audio(nextItem!.id);
+          assert.isNotNull(nextAudio);
+        }),
+    );
   });
 });

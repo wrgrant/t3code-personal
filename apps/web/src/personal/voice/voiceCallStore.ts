@@ -190,6 +190,7 @@ export const {
   refreshCall,
   setLabelTurns,
   endTurn,
+  skipSpeech,
 } = controller;
 
 /**

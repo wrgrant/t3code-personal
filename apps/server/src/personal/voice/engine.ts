@@ -3,6 +3,8 @@ import * as Schema from "effect/Schema";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import { WebSocket } from "undici";
 
+import type { VoiceBrain } from "./voiceBrain.ts";
+
 /**
  * The voice layer behind a call: Codex subscription voice (`codexEngine.ts`, the default) and
  * GPT-Live with an OpenAI key (below, the fallback) share this interface. Credentials stay on the
@@ -43,8 +45,18 @@ export interface VoiceEngineSession {
   /**
    * Something for the voice to say, paraphrased; tied to a delegation when it answers one.
    * `exact`: a fixed line, such as an answered ring's opening, said word for word.
+   * `replyId`: the assistant message this speech belongs to, so Skip drops only that reply.
    */
-  readonly say: (text: string, delegationId: string | null, exact?: boolean) => void;
+  readonly say: (
+    text: string,
+    delegationId: string | null,
+    exact?: boolean,
+    replyId?: string,
+  ) => void;
+  /** Drops the currently playing/queued audio for a skipped item or reply, without barge-in. */
+  readonly skip?: (itemId?: number, replyId?: string | null) => void;
+  /** The call's warm Haiku voice brain, if this engine already started one (shared with summaries). */
+  readonly brain?: VoiceBrain | null;
   /** A behavior instruction for the voice, such as "the next answer is about this approval". */
   readonly instruct: (text: string) => void;
   readonly close: () => void;

@@ -30,4 +30,11 @@ describe("voice settings", () => {
     expect(readVoiceSettings({ engine: "local" }, saved).localVoiceSpeed).toBe(1.5);
     expect(readVoiceSettings({ localVoiceSpeed: 4 }, saved).localVoiceSpeed).toBe(1.5);
   });
+
+  it("summarizes long replies by default and keeps an explicit off choice", () => {
+    expect(DEFAULT_VOICE_SETTINGS.summarizeLongReplies).toBe(true);
+    const saved = readVoiceSettings({ summarizeLongReplies: false });
+    expect(saved.summarizeLongReplies).toBe(false);
+    expect(readVoiceSettings({ engine: "local" }, saved).summarizeLongReplies).toBe(false);
+  });
 });

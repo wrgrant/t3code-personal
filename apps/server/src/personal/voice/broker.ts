@@ -27,6 +27,7 @@ import {
   onLabelTurns,
   onMicActivity,
   onReconnected,
+  onSkip,
   onThreadEvent,
   onTick,
   type TranscriptLine,
@@ -40,6 +41,8 @@ import {
 } from "./engine.ts";
 import { type DescriptorLookup, endFastCall, startFastCall } from "./fastTurn.ts";
 import type { RelayState, VoiceAction } from "./relay.ts";
+import { prepareReplySpeech } from "./replySpeech.ts";
+import type { VoiceBrain } from "./voiceBrain.ts";
 
 /**
  * The session broker: starts a call for a thread, runs it, and ends it. One fiber per call reads
@@ -130,6 +133,13 @@ export interface BrokerDeps {
   readonly saveRecord: (snapshot: CallSnapshot) => Effect.Effect<void>;
   /** Fast answers (the shared voice setting), read at call start; omitted, off. */
   readonly fastAnswers?: Effect.Effect<boolean>;
+  /** Summarize long or code-heavy replies (the shared voice setting), read at call start; omitted, off. */
+  readonly summarizeLongReplies?: Effect.Effect<boolean>;
+  /**
+   * Warm Haiku process for summarizing long replies on engines that didn't start their own
+   * (`session.brain`); local calls reuse their own process. Omitted, fallback to lead sentences.
+   */
+  readonly brain?: Effect.Effect<VoiceBrain | null>;
   /** The models' option descriptors, for lowering a fast turn's effort; omitted, none lowered. */
   readonly descriptors?: Effect.Effect<DescriptorLookup>;
 }
@@ -151,6 +161,15 @@ type Input =
   | { readonly type: "pause"; readonly ms: number }
   | { readonly type: "label-turns"; readonly on: boolean }
   | { readonly type: "end-turn" }
+  | { readonly type: "skip"; readonly itemId?: number; readonly replyId?: string }
+  | {
+      readonly type: "summary-ready";
+      readonly text: string;
+      readonly delegationId: string | null;
+      readonly replyId: string;
+      readonly source: "spoken" | "summary" | "fallback";
+      readonly ms: number;
+    }
   | { readonly type: "hangup"; readonly reason: string };
 
 /** The thread command a spoken action sends; ids derive from the delegation, so a replay is a no-op. */
@@ -251,6 +270,7 @@ interface LiveCall {
     readonly text: string;
     readonly delegationId: string | null;
     readonly exact: boolean;
+    readonly replyId?: string;
   }> | null;
   /** When the held words go: the fallback, or just after the client reports its link up. */
   sayAt: number;
@@ -313,7 +333,13 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     const initial = yield* deps.initialRelay(threadId);
     if (initial === null) return yield* Effect.fail<VoiceCallError>({ reason: "no-thread" });
     const fast = deps.fastAnswers === undefined ? false : yield* deps.fastAnswers;
-    const relay: RelayState = fast ? { ...initial, fast } : initial;
+    const summarize =
+      deps.summarizeLongReplies === undefined ? false : yield* deps.summarizeLongReplies;
+    const relay: RelayState = {
+      ...initial,
+      ...(fast ? { fast } : {}),
+      ...(summarize ? { summarize } : {}),
+    };
     const engine = deps.engines[engineName];
     if (engine === undefined) return yield* Effect.fail<VoiceCallError>({ reason: "no-engine" });
     const apiKey = engine.needsApiKey ? yield* deps.apiKey : null;
@@ -324,6 +350,11 @@ export function makeVoiceBroker(deps: BrokerDeps) {
       .pipe(
         Effect.mapError((error): VoiceCallError => ({ reason: "engine", message: error.message })),
       );
+    const ownedBrain =
+      session.brain !== undefined || !summarize || deps.brain === undefined
+        ? null
+        : yield* deps.brain;
+    const summaryBrain = () => call.session.brain ?? ownedBrain;
     const callId = session.id;
     const inputs = yield* Queue.unbounded<Input>();
     const previous = continuesCallId === undefined ? undefined : calls.get(continuesCallId);
@@ -361,9 +392,15 @@ export function makeVoiceBroker(deps: BrokerDeps) {
       startFastCall(threadId, callId, yield* deps.descriptors);
 
     /** Says it now, or holds it until the client's audio link is up. */
-    const say = (text: string, delegationId: string | null, exact = false) => {
-      if (call.heldSays === null) call.session.say(text, delegationId, exact);
-      else call.heldSays.push({ text, delegationId, exact });
+    const say = (text: string, delegationId: string | null, exact = false, replyId?: string) => {
+      if (call.heldSays === null) call.session.say(text, delegationId, exact, replyId);
+      else
+        call.heldSays.push({
+          text,
+          delegationId,
+          exact,
+          ...(replyId === undefined ? {} : { replyId }),
+        });
     };
     const sayHeld = Effect.fnUntraced(function* (now: number) {
       const held = call.heldSays;
@@ -374,7 +411,8 @@ export function makeVoiceBroker(deps: BrokerDeps) {
         waitedMs: now - startedAt,
         held: held.length,
       });
-      for (const { text, delegationId, exact } of held) call.session.say(text, delegationId, exact);
+      for (const { text, delegationId, exact, replyId } of held)
+        call.session.say(text, delegationId, exact, replyId);
     });
     yield* Effect.logInfo("Voice call started", {
       callId,
@@ -387,7 +425,27 @@ export function makeVoiceBroker(deps: BrokerDeps) {
       switch (output.type) {
         case "say":
           yield* Effect.logInfo("Voice call says", { callId, text: output.text });
-          say(output.text, output.delegationId);
+          say(output.text, output.delegationId, false, output.replyId);
+          return;
+        case "summarize":
+          yield* prepareReplySpeech({
+            markdown: output.markdown,
+            alreadySaid: output.alreadySaid,
+            brain: summaryBrain(),
+          }).pipe(
+            Effect.flatMap((prepared) =>
+              Queue.offer(inputs, {
+                type: "summary-ready",
+                text: prepared.text,
+                delegationId: output.delegationId,
+                replyId: output.replyId,
+                source: prepared.source,
+                ms: prepared.ms,
+              }),
+            ),
+            Effect.ignoreCause,
+            Effect.forkDetach,
+          );
           return;
         case "instruct":
           call.session.instruct(output.text);
@@ -438,6 +496,38 @@ export function makeVoiceBroker(deps: BrokerDeps) {
         if (input.type === "ready") {
           if (call.heldSays !== null) call.sayAt = Math.min(call.sayAt, now + READY_SETTLE_MS);
           yield* sayHeld(now);
+          continue;
+        }
+        if (input.type === "skip") {
+          const targetReply = input.replyId ?? call.state.lastReplyId ?? undefined;
+          call.state = onSkip(call.state, targetReply, now).state;
+          yield* Effect.logInfo("Voice playback ended", {
+            callId,
+            reason: "skipped",
+            ...(input.itemId === undefined ? {} : { itemId: input.itemId }),
+            ...(targetReply === undefined ? {} : { replyId: targetReply }),
+          });
+          call.session.skip?.(input.itemId, targetReply);
+          continue;
+        }
+        if (input.type === "summary-ready") {
+          if (call.state.skippedReplyIds?.has(input.replyId) || input.text.trim() === "") continue;
+          yield* Effect.logInfo("Voice call summarizes reply", {
+            callId,
+            replyId: input.replyId,
+            source: input.source,
+            ms: input.ms,
+          });
+          call.state = {
+            ...call.state,
+            lastActivityAt: now,
+            lastSpokenAt: now,
+            transcript: [
+              ...call.state.transcript,
+              { at: now, speaker: "call", text: `Update: ${input.text}` },
+            ],
+          };
+          say(input.text, input.delegationId, false, input.replyId);
           continue;
         }
         if (input.type === "pause") {
@@ -491,6 +581,7 @@ export function makeVoiceBroker(deps: BrokerDeps) {
       yield* loop;
       yield* Fiber.interrupt(feeders);
       endFastCall(threadId, callId);
+      ownedBrain?.close();
       call.session.close();
       const ended = snapshot(call, yield* Clock.currentTimeMillis);
       yield* Effect.logInfo("Voice call ended", {
@@ -616,6 +707,18 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     return true;
   });
 
+  /** William skipped the reply being read: drops its remaining speech without barge-in. */
+  const skip = Effect.fnUntraced(function* (callId: string, itemId?: number, replyId?: string) {
+    const call = calls.get(callId);
+    if (call === undefined || call.endReason !== null) return false;
+    yield* Queue.offer(call.inputs, {
+      type: "skip",
+      ...(itemId === undefined ? {} : { itemId }),
+      ...(replyId === undefined ? {} : { replyId }),
+    });
+    return true;
+  });
+
   const get = Effect.fnUntraced(function* (callId: string) {
     const call = calls.get(callId);
     return call === undefined ? null : snapshot(call, yield* Clock.currentTimeMillis);
@@ -632,6 +735,7 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     setPause,
     setLabelTurns,
     endTurn,
+    skip,
     get,
     hangupAll,
   };

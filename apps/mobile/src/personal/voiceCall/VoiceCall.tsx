@@ -33,6 +33,7 @@ import {
   type PhoneCallState,
   setLabelTurns,
   setVoiceCallEngine,
+  skipSpeech,
   startCall,
   toggleMute,
   useVoiceCall,
@@ -405,9 +406,35 @@ export function VoiceCallBar(props: {
   const route = routeOf(state);
   const bar = (
     <View
-      className="mb-2 flex-row items-center gap-1 self-center rounded-full bg-subtle-strong py-1 pl-4 pr-1"
+      className="mb-2 flex-row items-center gap-1 self-center rounded-full bg-subtle-strong py-1 pl-2 pr-1"
       testID={`voice-call-bar-${status}`}
     >
+      {state.phase === "live" && status === "speaking" ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Skip`}
+          className="h-[40px] w-[28px] items-center justify-center active:opacity-70"
+          onPress={() => void skipSpeech()}
+          testID="voice-call-skip"
+        >
+          <SymbolView
+            name={{ ios: "forward.end.fill", android: "close" }}
+            size={15}
+            tintColorClassName="accent-sky-500"
+            type="monochrome"
+          />
+        </Pressable>
+      ) : (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`${label(status)}. Call transcript`}
+          className="h-[40px] w-[28px] items-center justify-center active:opacity-70"
+          onPress={() => setTranscriptOpen(true)}
+          testID="voice-call-status"
+        >
+          <StatusMark status={status} />
+        </Pressable>
+      )}
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={
@@ -418,9 +445,7 @@ export function VoiceCallBar(props: {
         accessibilityLiveRegion="polite"
         className="h-[40px] flex-row items-center gap-2"
         onPress={() => setTranscriptOpen(true)}
-        testID="voice-call-status"
       >
-        <StatusMark status={status} />
         <Text
           className="min-w-[38px] text-sm text-foreground-muted"
           style={{ fontVariant: ["tabular-nums"] }}

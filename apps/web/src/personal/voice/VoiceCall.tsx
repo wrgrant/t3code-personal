@@ -10,6 +10,7 @@ import {
   PhoneOffIcon,
   RefreshCwIcon,
   Settings2Icon,
+  SkipForwardIcon,
   TriangleAlertIcon,
   XIcon,
 } from "lucide-react";
@@ -38,6 +39,7 @@ import {
   reconnect,
   refreshCall,
   setLabelTurns,
+  skipSpeech,
   startCall,
   toggleMute,
   useVoiceCallStore,
@@ -87,7 +89,7 @@ export const useCallPillShown = () => useCallPills((state) => state.count > 0);
  */
 function StatusMark({ status }: { status: CallStatus }) {
   return (
-    <span aria-hidden className="relative flex size-3 items-center justify-center" data-call-mark>
+    <span aria-hidden className="relative flex size-4 items-center justify-center" data-call-mark>
       {status === "working" ? (
         <span className="size-2.5 animate-spin rounded-full border-2 border-info border-t-transparent motion-reduce:animate-none" />
       ) : (
@@ -302,36 +304,51 @@ export function CallBar({
       )}
       data-voice-call-bar={status}
     >
-      <Popover>
-        <PopoverTrigger
-          render={
-            <ComposerControl
-              size={size}
-              aria-label={gt`${label(status)}. Call transcript`}
-              title={label(status)}
-            />
-          }
+      {state.phase === "live" && status === "speaking" ? (
+        <ComposerControl
+          size={size}
+          aria-label={gt`Skip`}
+          aria-keyshortcuts="Escape"
+          title={gt`Skip (Esc)`}
+          className="text-info hover:bg-info/10 hover:text-info [&_svg:not([class*='text-'])]:text-info"
+          onClick={() => void skipSpeech()}
+          data-voice-call-skip
           data-voice-call-status={status}
         >
-          <StatusMark status={status} />
-        </PopoverTrigger>
-        <PopoverPopup side={side} align="start" width="md" aria-label={gt`Call transcript`}>
-          <div className="flex flex-col gap-3">
-            <CallTranscript state={state} />
-            {state.phase === "live" ? (
-              <label className="flex items-center justify-between gap-3 border-t pt-2 text-sm">
-                <span>{gt`Label my turns`}</span>
-                <Switch
-                  size="sm"
-                  checked={state.labelTurns}
-                  onCheckedChange={(on) => void setLabelTurns(on)}
-                  data-voice-call-label-turns
-                />
-              </label>
-            ) : null}
-          </div>
-        </PopoverPopup>
-      </Popover>
+          <ComposerControlIcon icon={SkipForwardIcon} size={size} />
+        </ComposerControl>
+      ) : (
+        <Popover>
+          <PopoverTrigger
+            render={
+              <ComposerControl
+                size={size}
+                aria-label={gt`${label(status)}. Call transcript`}
+                title={label(status)}
+              />
+            }
+            data-voice-call-status={status}
+          >
+            <StatusMark status={status} />
+          </PopoverTrigger>
+          <PopoverPopup side={side} align="start" width="md" aria-label={gt`Call transcript`}>
+            <div className="flex flex-col gap-3">
+              <CallTranscript state={state} />
+              {state.phase === "live" ? (
+                <label className="flex items-center justify-between gap-3 border-t pt-2 text-sm">
+                  <span>{gt`Label my turns`}</span>
+                  <Switch
+                    size="sm"
+                    checked={state.labelTurns}
+                    onCheckedChange={(on) => void setLabelTurns(on)}
+                    data-voice-call-label-turns
+                  />
+                </label>
+              ) : null}
+            </div>
+          </PopoverPopup>
+        </Popover>
+      )}
       <span role="status" className="sr-only">
         {label(status)}
       </span>
@@ -565,6 +582,29 @@ function useEndTurnKey(active: boolean) {
   }, [active]);
 }
 
+/** Escape skips the reply being read only when no text field has focus. */
+const TEXT_FIELDS =
+  "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role=textbox]";
+
+/** Escape skips the voice reply currently being spoken while a call is live and no text field has focus. */
+function useSkipSpeechKey(active: boolean) {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a window key listener lives as long as a call is live, which only an effect sees
+  useEffect(() => {
+    if (!active) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.repeat || event.defaultPrevented) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      const focused = document.activeElement;
+      if (focused instanceof Element && focused.closest(TEXT_FIELDS) !== null) return;
+      if (callStatus(useVoiceCallStore.getState(), Date.now()) !== "speaking") return;
+      event.preventDefault();
+      void skipSpeech();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [active]);
+}
+
 /**
  * Mounted once in `PersonalHost`: keeps a live call's state current from the server, clears an
  * ended call's bar, and floats the call bar on a page with no chat (Settings), where no pill is.
@@ -576,6 +616,7 @@ export function VoiceCallHost() {
   const inline = useVoiceCallStore((state) => state.inlineBars);
   const labelling = useVoiceCallStore((state) => state.phase === "live" && state.labelTurns);
   useEndTurnKey(labelling);
+  useSkipSpeechKey(phase === "live");
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors the server's call state, which changes without any client event
   useEffect(() => {

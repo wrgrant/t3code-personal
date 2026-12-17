@@ -61,6 +61,7 @@ const MIC_ROUTE = "/api/personal/voice/mic";
 const READY_ROUTE = "/api/personal/voice/ready";
 const LABEL_TURNS_ROUTE = "/api/personal/voice/label-turns";
 const END_TURN_ROUTE = "/api/personal/voice/end-turn";
+const SKIP_ROUTE = "/api/personal/voice/skip";
 const LOCAL_HEAR_ROUTE = "/api/personal/voice/local/hear";
 const LOCAL_SPEECH_ROUTE = "/api/personal/voice/local/speech";
 const LOCAL_AUDIO_ROUTE = "/api/personal/voice/local/audio";
@@ -100,6 +101,11 @@ const HangupBody = Schema.Struct({ callId: Schema.String });
 const PauseBody = Schema.Struct({ callId: Schema.String, endOfTurnMs: Schema.Number });
 const LabelTurnsBody = Schema.Struct({ callId: Schema.String, on: Schema.Boolean });
 const EndTurnBody = Schema.Struct({ callId: Schema.String });
+const SkipBody = Schema.Struct({
+  callId: Schema.String,
+  itemId: Schema.optional(Schema.Number),
+  replyId: Schema.optional(Schema.String),
+});
 /** One utterance: 16 kHz mono Float32 PCM, base64. */
 const HearBody = Schema.Struct({
   callId: Schema.String,
@@ -234,9 +240,10 @@ const make = Effect.gen(function* () {
         })
         .pipe(Effect.mapError((error) => ({ message: error.message }))),
     clean: (text) => removeSpeechFillerWords(text, "en"),
-    // Haiku reacts to each turn on the signed-in Claude CLI; off, cooling down, or failing, the call is as before.
+    // Haiku reacts to turns and summarizes long replies on the signed-in Claude CLI (one warm process per call).
     brain: Effect.gen(function* () {
-      if (!VoiceSettings.current().voiceReactions) return null;
+      const current = VoiceSettings.current();
+      if (!current.voiceReactions && !current.summarizeLongReplies) return null;
       if (
         sharedVoiceBrainBreaker.isOpen(DEFAULT_VOICE_BRAIN_PROVIDER, yield* Clock.currentTimeMillis)
       ) {
@@ -245,6 +252,7 @@ const make = Effect.gen(function* () {
       return startClaudeVoiceBrain({ breaker: sharedVoiceBrainBreaker });
     }).pipe(Effect.catchCause(() => Effect.succeed(null))),
     brainBreaker: sharedVoiceBrainBreaker,
+    reactionsEnabled: Effect.sync(() => VoiceSettings.current().voiceReactions),
   });
 
   const http = yield* HttpClient.HttpClient;
@@ -283,6 +291,11 @@ const make = Effect.gen(function* () {
         ),
       ),
     fastAnswers: Effect.sync(() => VoiceSettings.current().fastAnswers),
+    summarizeLongReplies: Effect.sync(() => VoiceSettings.current().summarizeLongReplies),
+    // Shared with non-local engines (Codex) when summarizing long replies; local calls reuse session.brain.
+    brain: Effect.sync(() =>
+      VoiceSettings.current().summarizeLongReplies ? startClaudeVoiceBrain() : null,
+    ).pipe(Effect.catchCause(() => Effect.succeed(null))),
     // Read once per call: which effort options each model offers, for its fast turns.
     descriptors: Effect.gen(function* () {
       if (providers._tag === "None") return () => undefined;
@@ -655,6 +668,23 @@ const routes = (broker: VoiceBroker, phoneCalls: PhoneCalls) =>
         );
         if (body._tag === "None") return HttpServerResponse.text("Bad Request", { status: 400 });
         const live = yield* broker.endTurn(body.value.callId);
+        return live
+          ? HttpServerResponse.jsonUnsafe({ ok: true })
+          : HttpServerResponse.text("Not Found", { status: 404 });
+      }),
+    ),
+    HttpRouter.add(
+      "POST",
+      SKIP_ROUTE,
+      Effect.gen(function* () {
+        yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const body = yield* request.json.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(SkipBody)),
+          Effect.option,
+        );
+        if (body._tag === "None") return HttpServerResponse.text("Bad Request", { status: 400 });
+        const live = yield* broker.skip(body.value.callId, body.value.itemId, body.value.replyId);
         return live
           ? HttpServerResponse.jsonUnsafe({ ok: true })
           : HttpServerResponse.text("Not Found", { status: 404 });
