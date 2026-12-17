@@ -40,6 +40,7 @@ interface Fake {
   readonly calls: Array<{ route: string; body: unknown }>;
   server: {
     live: boolean;
+    threadId?: string;
     endReason: string | null;
     working: boolean;
     dropped?: string | null;
@@ -188,6 +189,7 @@ function setup(
   const store = memoryStore();
   const { fake, platform } = fakePlatform(options);
   const lifecycle: Array<string> = [];
+  const switched: Array<CallThreadRef> = [];
   const controller = createVoiceCallController({
     store,
     platform: () => platform,
@@ -198,8 +200,9 @@ function setup(
     now: () => 50_000,
     onLive: (callId) => lifecycle.push(`live:${callId}`),
     onEnd: (reason) => lifecycle.push(`end:${reason}`),
+    onThreadSwitched: (nextRef) => switched.push(nextRef),
   });
-  return { store, fake, controller, lifecycle };
+  return { store, fake, controller, lifecycle, switched };
 }
 
 describe("call bar words", () => {
@@ -508,6 +511,42 @@ describe("the call controller", () => {
     fake.server = { ...fake.server, voiceProblem: null };
     await controller.refreshCall();
     expect(store.getState().voiceProblem).toBeNull();
+  });
+
+  describe("following across threads", () => {
+    it("moves the live call via /switch without reconnecting and toggles followLocked", async () => {
+      const { store, fake, controller } = setup("codex");
+      await controller.startCall(thread);
+      const other = { environmentId: thread.environmentId, threadId: "thread-2" };
+      const ok = await controller.switchThread(other);
+      expect(ok).toBe(true);
+      expect(store.getState().threadRef).toEqual(other);
+      expect(fake.peers).toBe(1);
+      expect(
+        fake.calls.some(
+          (call) =>
+            call.route === "/api/personal/voice/switch" &&
+            JSON.stringify(call.body) ===
+              JSON.stringify({ callId: "call-1", threadId: "thread-2" }),
+        ),
+      ).toBe(true);
+      controller.setFollowLocked(true);
+      expect(store.getState().followLocked).toBe(true);
+      controller.setFollowLocked(false);
+      expect(store.getState().followLocked).toBe(false);
+    });
+
+    it("syncs server-initiated thread switches during refreshCall and notifies onThreadSwitched", async () => {
+      const { store, fake, controller, switched } = setup("local");
+      await controller.startCall(thread);
+      fake.server = { ...fake.server, threadId: "thread-david" };
+      await controller.refreshCall();
+      expect(store.getState().threadRef).toEqual({
+        environmentId: thread.environmentId,
+        threadId: "thread-david",
+      });
+      expect(switched).toEqual([{ environmentId: thread.environmentId, threadId: "thread-david" }]);
+    });
   });
 
   it("says on the call bar when the client can't play the voice, and clears it once it can", async () => {

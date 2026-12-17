@@ -168,6 +168,16 @@ function browserPlatform(): CallPlatform<MediaStream, ScopedThreadRef["environme
   };
 }
 
+const threadSwitchListeners = new Set<(threadRef: ScopedThreadRef) => void>();
+
+/** Subscribes to server-initiated thread switches (e.g. `voice_call_switch_thread`), returning unsubscribe. */
+export function subscribeThreadSwitch(listener: (threadRef: ScopedThreadRef) => void): () => void {
+  threadSwitchListeners.add(listener);
+  return () => {
+    threadSwitchListeners.delete(listener);
+  };
+}
+
 const controller = createVoiceCallController({
   store: useVoiceCallStore,
   now: Date.now,
@@ -177,6 +187,9 @@ const controller = createVoiceCallController({
   endOfTurnMs: () => useVoiceCallSettings.getState().endOfTurnMs,
   turnCues: () => useVoiceCallSettings.getState().turnCues ?? DEFAULT_TURN_CUES,
   dynamicTurn: () => useVoiceCallSettings.getState().dynamicTurn ?? DEFAULT_DYNAMIC_TURN,
+  onThreadSwitched: (threadRef) => {
+    for (const listener of threadSwitchListeners) listener(threadRef);
+  },
 });
 
 export const {
@@ -189,6 +202,8 @@ export const {
   dismissHangupError,
   refreshCall,
   setLabelTurns,
+  switchThread,
+  setFollowLocked,
   endTurn,
   skipSpeech,
 } = controller;

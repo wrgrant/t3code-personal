@@ -132,6 +132,7 @@ import * as WorkItemsHandlers from "../personal/workItems/handlers.ts";
 import { WorkItemsToolkit } from "../personal/workItems/tools.ts";
 import * as VaultSearchTool from "../personal/memoryRecall/vaultSearchTool.ts";
 import * as PhoneCallsTool from "../personal/phoneCalls/tool.ts";
+import * as VoiceSwitchTool from "../personal/voice/switchTool.ts";
 import { MCP_HTTP_PATH } from "../httpCors.ts";
 import { requestUrl } from "../requestUrl.ts";
 import { routineSpan } from "@t3tools/shared/observability";
@@ -2036,5 +2037,6 @@ export const layer = layerMcpTransport(
     toolkitRegistration(WorkItemsToolkit, WorkItemsHandlers.layer),
     toolkitRegistration(VaultSearchTool.VaultSearchToolkit, VaultSearchTool.handlers),
     toolkitRegistration(PhoneCallsTool.PhoneCallsToolkit, PhoneCallsTool.handlers),
+    toolkitRegistration(VoiceSwitchTool.VoiceSwitchToolkit, VoiceSwitchTool.handlers),
   ).pipe(Layer.provide([ToolFailures.layer, HtmlRender.layer])),
 );

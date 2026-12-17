@@ -8,6 +8,7 @@ import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretReso
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { TURN_CUE_KINDS } from "@t3tools/shared/personal/voiceCall";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -19,9 +20,11 @@ import { HttpClient, HttpRouter, HttpServerRequest, HttpServerResponse } from "e
 import * as ServerConfig from "../../config.ts";
 import { authenticateRawRouteWithScope } from "../../http.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
+import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { requireSettingsSecret } from "../../secrets/settingsSecretValue.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import { soulSlugOf } from "../agentRoles.ts";
 import { shellIsRunning } from "../settleWhenDone.ts";
 import { makeVoiceBroker, VOICE_ENGINES, type VoiceBroker, type VoiceCallError } from "./broker.ts";
 import { makeCodexEngine } from "./codexEngine.ts";
@@ -44,6 +47,8 @@ import * as PhoneCallsHttp from "../phoneCalls/http.ts";
 import * as VoiceSettings from "./voiceSettings.ts";
 import { type CallAudioRecorder, makeCallAudioRecorder } from "./lab/callAudio.ts";
 import { labRoutes } from "./lab/labRoutes.ts";
+import { setVoiceSwitchRuntime } from "./switchTool.ts";
+import type { SwitchCandidate } from "./threadMatch.ts";
 
 /**
  * Voice call mode's server: the broker with real dependencies and its routes. The OpenAI key is
@@ -52,6 +57,8 @@ import { labRoutes } from "./lab/labRoutes.ts";
  */
 const CALL_ROUTE = "/api/personal/voice/call";
 const HANGUP_ROUTE = "/api/personal/voice/hangup";
+/** Moves a live call to a new target thread without reconnecting the voice engine. */
+const SWITCH_ROUTE = "/api/personal/voice/switch";
 const PAUSE_ROUTE = "/api/personal/voice/pause";
 /** A new offer for a live call whose voice connection dropped; the call carries on. */
 const RECONNECT_ROUTE = "/api/personal/voice/reconnect";
@@ -98,6 +105,7 @@ const clampEndOfTurn = (ms: number | undefined) =>
     ? undefined
     : Math.min(END_OF_TURN_RANGE.max, Math.max(END_OF_TURN_RANGE.min, Math.round(ms)));
 const HangupBody = Schema.Struct({ callId: Schema.String });
+const SwitchBody = Schema.Struct({ callId: Schema.String, threadId: Schema.String });
 const PauseBody = Schema.Struct({ callId: Schema.String, endOfTurnMs: Schema.Number });
 const LabelTurnsBody = Schema.Struct({ callId: Schema.String, on: Schema.Boolean });
 const EndTurnBody = Schema.Struct({ callId: Schema.String });
@@ -120,6 +128,7 @@ const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const engine = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const projectStore = yield* ProjectStore.ProjectStoreV2;
   const settings = yield* ServerSettings.ServerSettingsService;
   const resolver = yield* SecretResolver.SecretResolver;
   const fs = yield* FileSystem.FileSystem;
@@ -160,6 +169,51 @@ const make = Effect.gen(function* () {
         };
       }),
     );
+
+  const threadTitle = (threadId: string) =>
+    projections.getThreadShell(ThreadId.make(threadId)).pipe(
+      Effect.orElseSucceed(() => null),
+      Effect.map((shell) => (shell !== null && shell.deletedAt === null ? shell.title : null)),
+    );
+
+  const isArchived = (threadId: string) =>
+    projections.getThreadShell(ThreadId.make(threadId)).pipe(
+      Effect.orElseSucceed(() => null),
+      Effect.map((shell) => shell !== null && shell.archivedAt !== null),
+    );
+
+  const listSwitchCandidates = Effect.fn("VoiceCall.listSwitchCandidates")(
+    function* () {
+      const decode = yield* projections.readShellSnapshot();
+      const [shells, projects] = yield* Effect.all([decode, projectStore.listShells()]);
+      const projectTitles = new Map(projects.map((project) => [project.id, project.title]));
+      const toCandidate = (
+        shell: (typeof shells.threads)[number],
+        archived: boolean,
+      ): SwitchCandidate => {
+        const id = String(shell.id);
+        const soulSlug = soulSlugOf(id);
+        return {
+          threadId: id,
+          title: shell.title,
+          projectTitle: projectTitles.get(shell.projectId),
+          soulSlug,
+          isAgent: soulSlug !== undefined,
+          archived,
+          updatedAt: DateTime.toEpochMillis(shell.updatedAt),
+        };
+      };
+      return [
+        ...shells.threads
+          .filter((shell) => shell.deletedAt === null)
+          .map((shell) => toCandidate(shell, false)),
+        ...shells.archivedThreads
+          .filter((shell) => shell.deletedAt === null)
+          .map((shell) => toCandidate(shell, true)),
+      ] as ReadonlyArray<SwitchCandidate>;
+    },
+    Effect.orElseSucceed(() => [] as ReadonlyArray<SwitchCandidate>),
+  );
 
   const speech = yield* SpeechService.SpeechService;
   const synthesis = yield* LocalSpeechSynthesis.LocalSpeechSynthesis;
@@ -273,6 +327,8 @@ const make = Effect.gen(function* () {
     },
     apiKey,
     initialRelay,
+    threadTitle,
+    isArchived,
     threadEvents: engine.streamDomainEvents.pipe(
       Stream.catchCause((cause) =>
         Stream.fromEffect(Effect.logWarning("Voice call lost the thread's events", { cause })).pipe(
@@ -318,13 +374,18 @@ const make = Effect.gen(function* () {
         ),
       ),
   });
-  return { broker, localSession: local.session, recorder };
+  return { broker, localSession: local.session, recorder, listSwitchCandidates };
 });
 
 const failure = (error: VoiceCallError) => {
   switch (error.reason) {
     case "no-thread":
       return HttpServerResponse.jsonUnsafe({ error: "No such thread." }, { status: 404 });
+    case "archived":
+      return HttpServerResponse.jsonUnsafe(
+        { error: "That thread is archived. Unarchive it first to move the call there." },
+        { status: 409 },
+      );
     case "no-key":
       return HttpServerResponse.jsonUnsafe(
         { error: "Add an OpenAI key in Settings › Voice to make calls." },
@@ -570,6 +631,24 @@ const routes = (broker: VoiceBroker, phoneCalls: PhoneCalls) =>
     ),
     HttpRouter.add(
       "POST",
+      SWITCH_ROUTE,
+      Effect.gen(function* () {
+        yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const body = yield* request.json.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(SwitchBody)),
+          Effect.option,
+        );
+        if (body._tag === "None") return HttpServerResponse.text("Bad Request", { status: 400 });
+        const switched = yield* broker
+          .switchThread(body.value.callId, body.value.threadId, "sidebar")
+          .pipe(Effect.result);
+        if (switched._tag === "Failure") return failure(switched.failure);
+        return HttpServerResponse.jsonUnsafe(switched.success);
+      }),
+    ),
+    HttpRouter.add(
+      "POST",
       RECONNECT_ROUTE,
       Effect.gen(function* () {
         yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
@@ -695,8 +774,15 @@ const routes = (broker: VoiceBroker, phoneCalls: PhoneCalls) =>
 /** The broker and its routes; a server shutdown hangs up a running call. */
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
-    const { broker, localSession, recorder } = yield* make;
-    yield* Effect.addFinalizer(() => broker.hangupAll);
+    const { broker, localSession, recorder, listSwitchCandidates } = yield* make;
+    setVoiceSwitchRuntime({
+      activeCall: broker.activeCall,
+      listCandidates: listSwitchCandidates,
+      switchThread: (callId, toThreadId, by) => broker.switchThread(callId, toThreadId, by),
+    });
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => setVoiceSwitchRuntime(undefined)).pipe(Effect.andThen(broker.hangupAll)),
+    );
     const phoneCalls = yield* PhoneCallsHttp.make;
     return Layer.mergeAll(
       routes(broker, phoneCalls),
@@ -708,4 +794,4 @@ export const layer = Layer.unwrap(
       VoiceSettings.routes,
     );
   }),
-).pipe(Layer.provide(ProjectionStore.layer));
+).pipe(Layer.provide(Layer.mergeAll(ProjectionStore.layer, ProjectStore.layer)));

@@ -12,6 +12,8 @@ export type VoiceCallEngine = (typeof VOICE_CALL_ENGINES)[number];
 
 export const VOICE_CALL_ROUTE = "/api/personal/voice/call";
 export const VOICE_HANGUP_ROUTE = "/api/personal/voice/hangup";
+/** Moves a live call to another thread without reconnecting the voice engine. */
+export const VOICE_SWITCH_ROUTE = "/api/personal/voice/switch";
 export const VOICE_LOCAL_ROUTE = "/api/personal/voice/local";
 /** Changes a live call's pause before sending; the next turn waits that long. */
 export const VOICE_PAUSE_ROUTE = "/api/personal/voice/pause";
@@ -155,6 +157,8 @@ export interface VoiceCallState<Ref extends CallThreadRef = CallThreadRef> {
    * taps End my turn (Space on the desktop), and each tap is kept as a ground-truth end of turn.
    */
   readonly labelTurns: boolean;
+  /** "Keep call here": opt out of automatically following sidebar thread switches. */
+  readonly followLocked: boolean;
   /** Call pills pinned under a chat header (web only); the host floats one only where none is. */
   readonly inlineBars: number;
 }
@@ -178,6 +182,7 @@ export const idleVoiceCall: VoiceCallState<never> = {
   voiceProblem: null,
   hangupError: null,
   labelTurns: false,
+  followLocked: false,
   inlineBars: 0,
 };
 
@@ -410,6 +415,8 @@ interface StartedCall {
 
 interface ServerCall {
   readonly live: boolean;
+  /** The call's active target thread on the server; changes when switched by sidebar or agent tool. */
+  readonly threadId?: string;
   readonly endReason: string | null;
   /** Why the voice connection dropped, while the server holds the call for a reconnect. */
   readonly dropped?: string | null;
@@ -472,6 +479,10 @@ export interface VoiceCallController<Ref extends CallThreadRef> {
   readonly setPause: (ms: number) => Promise<void>;
   /** "Label my turns" on or off for the live call. No call, nothing to do. */
   readonly setLabelTurns: (on: boolean) => Promise<void>;
+  /** Moves the live call to another thread on the same environment without reconnecting. */
+  readonly switchThread: (threadRef: Ref) => Promise<boolean>;
+  /** Pins or unpins the call to its current thread so sidebar switches don't move it. */
+  readonly setFollowLocked: (locked: boolean) => void;
   /**
    * William's tap (or Space): ends his turn now. The local engine first sends what it is still
    * hearing, so every word is in the turn; the server then sends it. The tap also goes to the voice
@@ -508,6 +519,8 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
   readonly warn?: (message: string, error: unknown) => void;
   readonly onLive?: (callId: string) => void;
   readonly onEnd?: (reason: string) => void;
+  /** Fired when the server moves the live call to another thread (e.g. via `voice_call_switch_thread`). */
+  readonly onThreadSwitched?: (threadRef: Ref) => void;
 }): VoiceCallController<Ref> {
   const { store } = input;
   interface Connection {
@@ -523,6 +536,8 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     skip?: (() => void) | undefined;
     /** Label-mode changes still on their way to the server; a refresh doesn't undo them. */
     labelSending: number;
+    /** Thread switches still on their way to the server; a refresh doesn't undo them. */
+    switching: number;
     /** Pause changes go to the server one after another, so the last one wins. */
     pauseSent: Promise<void>;
     /** Stops watching the mic for speech (Codex and OpenAI calls). */
@@ -944,6 +959,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         setEndSilenceMs: () => undefined,
         pauseSent: Promise.resolve(),
         labelSending: 0,
+        switching: 0,
         stopWatch: () => undefined,
         retried: false,
         ringId: options?.ringId,
@@ -1018,6 +1034,34 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     current.labelSending--;
   };
 
+  const setFollowLocked = (locked: boolean) => {
+    store.setState({ followLocked: locked });
+  };
+
+  const switchThread = async (threadRef: Ref): Promise<boolean> => {
+    const current = connection;
+    const { callId, phase, threadRef: activeRef } = store.getState();
+    if (current === null || callId === null || phase !== "live") return false;
+    if (threadRef.environmentId !== current.environmentId) return false;
+    if (activeRef?.threadId === threadRef.threadId) return true;
+    current.switching++;
+    try {
+      await current.platform.request(current.environmentId, VOICE_SWITCH_ROUTE, {
+        method: "POST",
+        body: JSON.stringify({ callId, threadId: threadRef.threadId }),
+        timeoutMs: 10_000,
+      });
+      if (connection !== current || store.getState().callId !== callId) return false;
+      store.setState({ threadRef });
+      return true;
+    } catch (error) {
+      input.warn?.("Could not move the voice call to that thread.", error);
+      return false;
+    } finally {
+      current.switching--;
+    }
+  };
+
   // A server without the voice lab answers 404; the call goes on, and the miss is logged once.
   let labTapMissing = false;
   const endTurn = async (source: TurnTap["source"] = "tap") => {
@@ -1074,6 +1118,8 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
 
   return {
     setLabelTurns,
+    switchThread,
+    setFollowLocked,
     endTurn,
     skipSpeech,
     startCall: (threadRef, options) =>
@@ -1108,16 +1154,29 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         .catch(() => null)) as ServerCall | null;
       if (call === null || store.getState().callId !== callId) return;
       current.serverProblem = call.voiceProblem ?? null;
+      const currentRef = store.getState().threadRef;
+      const serverMoved =
+        call.live &&
+        current.switching === 0 &&
+        typeof call.threadId === "string" &&
+        call.threadId !== "" &&
+        currentRef !== null &&
+        currentRef.threadId !== call.threadId;
+      const nextThreadRef = serverMoved
+        ? ({ ...currentRef, threadId: call.threadId! } as Ref)
+        : undefined;
       store.setState({
         working: call.working,
         pending: call.pending,
         held: call.held ?? 0,
         transcript: call.transcript,
         voiceProblem: current.serverProblem ?? current.playbackProblem,
+        ...(nextThreadRef === undefined ? {} : { threadRef: nextThreadRef }),
         ...(call.labelTurns === undefined || current.labelSending > 0
           ? {}
           : { labelTurns: call.labelTurns }),
       });
+      if (nextThreadRef !== undefined) input.onThreadSwitched?.(nextThreadRef);
       if (!call.live) {
         store.setState({ endReason: call.endReason });
         end(call.endReason ?? "ended");

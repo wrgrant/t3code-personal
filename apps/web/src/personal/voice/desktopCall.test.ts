@@ -154,7 +154,7 @@ describe("desktop call controls", () => {
     const loop = desktopLoop();
     goLive();
     loop.click("end");
-    expect(useVoiceCallStore.getState().phase).toBe("ended");
+    expect(useVoiceCallStore.getState().phase).toBe("idle");
     expect(loop.menuBar()).toEqual([]);
     loop.connection.dispose();
   });
