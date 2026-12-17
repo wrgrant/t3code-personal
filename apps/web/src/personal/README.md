@@ -1317,6 +1317,19 @@ option's number or label answers a question. Anything unclear is asked again, ne
   - **Spoken:** the relay takes the markers out and drops chatter sentences (handoffs, delegation,
     workers, tool calls, effort, "another agent", a model named as the means, a signature such as
     "Elios · Area owner"); a sent turn is no longer confirmed with "Sent to the agent."
+  - **Shown:** the thread never shows or reads aloud a marker. One shared module,
+    `packages/shared/src/personal/voiceMarkers.ts`, parses them for the relay, the desktop and the
+    phone. A reply that handed work on shows without its marker, with a muted one-line
+    "Continuing: <task, cut at about 80 characters>" under it (`VoiceContinueLine`, web and
+    phone); a reply that was only `[[quiet]]` is hidden; a marker still streaming in is hidden
+    until it closes. The message text the timeline, copy, share and Read aloud use is the reply
+    without markers. Hooks: web `session-logic.ts` builds an assistant message's text without
+    markers, and `TimelineAssistantRows.tsx` does the same for streaming text and mounts the line;
+    the phone's `ThreadFeed.tsx` does both through `apps/mobile/src/personal/threadFeed/`.
+  - **Core edit:** `turnItemPresentation.ts` counts a `[[quiet]]`-only reply as a withdrawn reply,
+    one line in `turnItemIsWithdrawnReply`: the one predicate both the desktop's and the phone's
+    feeds skip a reply through, so the hidden reply also leaves the answer before it as the turn's
+    last message, with its copy, Read aloud and time.
   - Receipt: `outputs/t3-personal-voice-fast/` in the vault.
 - **Turn cues** (local engine only, `packages/shared/src/personal/voiceCall/turnCues.ts`; Settings ›
   Personal › Voice calls › Turn cues, `turnCues` in the shared voice settings, on by default, one
@@ -1373,7 +1386,7 @@ server's end reason first, so the idle hangup never shows as a cut-off.
   built: the only place a single turn's effort can differ from the run's without a model switch,
   which would rewrite the thread's saved selection. Any other turn passes through untouched.
 
-Files: `apps/server/src/personal/voice/`, `apps/web/src/personal/voice/`, `apps/server/src/server.ts`, `apps/web/src/components/ChatView.tsx`, `apps/web/src/components/chat/ComposerControlsBar.tsx`, `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`
+Files: `apps/server/src/personal/voice/`, `apps/web/src/personal/voice/`, `apps/server/src/server.ts`, `apps/web/src/components/ChatView.tsx`, `apps/web/src/components/chat/ComposerControlsBar.tsx`, `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`, `packages/shared/src/personal/voiceMarkers.ts`, `packages/shared/package.json`, `apps/web/src/session-logic.ts`, `apps/web/src/components/chat/TimelineAssistantRows.tsx`, `packages/client-runtime/src/state/turnItemPresentation.ts`, `apps/mobile/src/personal/threadFeed/`, `apps/mobile/src/features/threads/ThreadFeed.tsx`
 
 ### `callAnywhere`
 
@@ -1544,8 +1557,17 @@ once when it opens, and an agent's thread, or one that has had notes, asks again
 turn starts. The route's shape and the grouping helpers are shared with the web in
 `packages/shared/src/personal/agentNotes.ts`. The phone doesn't fold background turns yet.
 
+**William's own CLI sends (desktop and phone).** Upstream marks every tool-created message as an
+agent's and folds it under an "Agent" label. A message sent with `t3 thread send --author william`
+is in the notes route's `williamMessageIds`, and both clients pass a user message's presentation
+through `withWilliamsOwn` (`packages/shared/src/personal/agentNotes.ts`), so it shows as his own
+bubble. Other authors (`--author sync-upstream`) and agents keep the fold. A CLI send without
+`--author` carries no author the server can trust, so it stays an agent's.
+
 - **Phone hook:** `features/threads/ThreadFeed.tsx` renders `<AgentNotesRow>` under a visible user
-  bubble (two lines). The feed draws its rows inline with no slot.
+  bubble (two lines), and reads William's message ids once per thread
+  (`apps/mobile/src/personal/threadFeed/personalFeed.tsx`: the hook, the row props, the list's
+  appearance data and the two presentation calls). The feed draws its rows inline with no slot.
 - **Web hooks:** `TimelineUserMessageRow.tsx` mounts `PersonalMessageLines` (the memory recall
   line and the notes line); `TimelineWorkEntryRow.tsx` passes a plain work row through
   `withPersonalWorkLines`, which adds the notes line under a wake's notification row; `MessagesTimeline.tsx` passes `useBackgroundRunIds` as the rows input
@@ -1555,7 +1577,7 @@ turn starts. The route's shape and the grouping helpers are shared with the web 
   answer is the one entry it always keeps, so the fold has to learn which runs may lose it there;
   the label is built in the same loop.
 
-Files: `apps/web/src/personal/agentNotes/`, `apps/mobile/src/personal/agentNotes/`, `apps/mobile/src/features/threads/ThreadFeed.tsx`, `packages/shared/src/personal/agentNotes.ts`, `packages/shared/package.json`, `apps/web/src/personal/PersonalMessageLines.tsx`, `apps/web/src/components/chat/TimelineUserMessageRow.tsx`, `apps/web/src/components/chat/TimelineWorkEntryRow.tsx`, `apps/web/src/components/chat/MessagesTimeline.logic.ts`, `apps/web/src/components/chat/MessagesTimeline.tsx`, `apps/server/src/personal/workItems/http.ts`, `apps/server/src/personal/workItems/orchestratorHooks.ts`, `apps/server/src/personal/agentDelivery/`, `apps/server/src/personal/workItems/WorkItems.ts`, `apps/server/src/personal/workItems/WorkItemStore.ts`, `apps/server/src/personal/workItems/format.ts`, `apps/server/src/personal/agentRoles.ts`, `apps/server/src/mcp/OrchestratorMcpService.ts`, `packages/contracts/src/orchestratorMcp.ts`, `apps/server/src/cli/thread.ts`, `apps/server/src/workflows/WorkflowAgentLinks.ts`, `apps/server/src/peer/RemoteDelegation.ts`
+Files: `apps/web/src/personal/agentNotes/`, `apps/mobile/src/personal/agentNotes/`, `apps/mobile/src/personal/threadFeed/`, `apps/mobile/src/features/threads/ThreadFeed.tsx`, `packages/shared/src/personal/agentNotes.ts`, `packages/shared/package.json`, `apps/web/src/personal/PersonalMessageLines.tsx`, `apps/web/src/components/chat/TimelineUserMessageRow.tsx`, `apps/web/src/components/chat/TimelineWorkEntryRow.tsx`, `apps/web/src/components/chat/MessagesTimeline.logic.ts`, `apps/web/src/components/chat/MessagesTimeline.tsx`, `apps/server/src/personal/workItems/http.ts`, `apps/server/src/personal/workItems/orchestratorHooks.ts`, `apps/server/src/personal/agentDelivery/`, `apps/server/src/personal/workItems/WorkItems.ts`, `apps/server/src/personal/workItems/WorkItemStore.ts`, `apps/server/src/personal/workItems/format.ts`, `apps/server/src/personal/agentRoles.ts`, `apps/server/src/mcp/OrchestratorMcpService.ts`, `packages/contracts/src/orchestratorMcp.ts`, `apps/server/src/cli/thread.ts`, `apps/server/src/workflows/WorkflowAgentLinks.ts`, `apps/server/src/peer/RemoteDelegation.ts`
 
 ### `personalSettings`
 

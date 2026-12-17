@@ -74,3 +74,19 @@ export function shouldRefetchNotes(input: {
   if (!Number.isFinite(input.anchor) || input.now - input.anchor > 2 * 60_000) return false;
   return input.fetchedAt < input.anchor + 5_000;
 }
+
+/**
+ * A user message's attribution with William's own CLI sends (`t3 thread send --author william`)
+ * restored to his: the notes route's `williamMessageIds` names them, from the session the server
+ * issued, never from the text. Upstream marks every tool-created message as an agent's, so the
+ * desktop and the phone both pass their presentation through here before folding it as "Agent".
+ */
+export function withWilliamsOwn<P extends { readonly attribution: string | null }>(
+  presentation: P,
+  messageId: string,
+  williamMessageIds: ReadonlySet<string> | undefined,
+): P {
+  if (presentation.attribution !== "agent" || williamMessageIds?.has(messageId) !== true)
+    return presentation;
+  return { ...presentation, attribution: null };
+}

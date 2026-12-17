@@ -1,5 +1,5 @@
 import type { AgentNote } from "@t3tools/shared/personal/agentNotes";
-import { agentNotesRoute } from "@t3tools/shared/personal/agentNotes";
+import { agentNotesRoute, withWilliamsOwn } from "@t3tools/shared/personal/agentNotes";
 import { describe, expect, it } from "vite-plus/test";
 
 import { notesAskDelay, threadNotesFrom } from "./agentNotes.logic";
@@ -54,5 +54,23 @@ describe("the phone's agent notes", () => {
     expect(notesAskDelay({ ...base, entry: some })).toBe(1_500);
     const got = threadNotesFrom([note("z", "m1")], undefined, NOW - 20_000);
     expect(notesAskDelay({ ...base, entry: got })).toBeNull();
+  });
+
+  it("shows William's own CLI sends as his, from the ids the notes route names", () => {
+    const entry = threadNotesFrom([], undefined, NOW, ["m-william"]);
+    expect([...entry.williamMessageIds]).toEqual(["m-william"]);
+    // An answer without the ids (a page by message) or no answer keeps the ones known.
+    expect([...threadNotesFrom([], entry, NOW + 1).williamMessageIds]).toEqual(["m-william"]);
+    expect([...threadNotesFrom(null, entry, NOW + 2).williamMessageIds]).toEqual(["m-william"]);
+    expect(threadNotesFrom(null, undefined, NOW).williamMessageIds.size).toBe(0);
+
+    const agent = { text: "Morning, anything I need to know?", attribution: "agent" as const };
+    // His --author william send unfolds; any other agent or author keeps the "Agent" fold.
+    expect(withWilliamsOwn(agent, "m-william", entry.williamMessageIds).attribution).toBeNull();
+    expect(withWilliamsOwn(agent, "m-sync", entry.williamMessageIds).attribution).toBe("agent");
+    expect(withWilliamsOwn(agent, "m-william", undefined).attribution).toBe("agent");
+    // Automations and the T3 Code label stay as they are.
+    const automation = { text: "Daily run", attribution: "automation" as const };
+    expect(withWilliamsOwn(automation, "m-william", entry.williamMessageIds)).toBe(automation);
   });
 });

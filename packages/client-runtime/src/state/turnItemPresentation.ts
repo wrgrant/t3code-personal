@@ -5,6 +5,7 @@ import {
 } from "@t3tools/contracts";
 
 import type { ThreadStructureTurnItem } from "./models.ts";
+import { isQuietVoiceReply } from "@t3tools/shared/personal/voiceMarkers";
 
 const WORKSPACE_PREPARATION_INPUT = "Preparing workspace";
 
@@ -21,6 +22,7 @@ export function turnItemIsWorkspacePreparation(item: OrchestrationV2TurnItem): b
 
 /** A reply the provider withdrew after a retry replaced it; it has nothing to show. */
 export function turnItemIsWithdrawnReply(item: OrchestrationV2TurnItem): boolean {
+  if (item.type === "assistant_message" && isQuietVoiceReply(item.text)) return true; // Personal: `[[quiet]]`
   return (
     item.type === "assistant_message" &&
     item.status === "cancelled" &&

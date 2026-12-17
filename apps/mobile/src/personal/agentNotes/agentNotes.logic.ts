@@ -10,7 +10,11 @@ export interface ThreadNotes {
   readonly count: number;
   /** Epoch ms of the last answer; null until the first one. */
   readonly fetchedAt: number | null;
+  /** William's own CLI sends (`t3 thread send --author william`), shown as his, not "Agent". */
+  readonly williamMessageIds: ReadonlySet<string>;
 }
+
+const NONE: ReadonlySet<string> = new Set();
 
 /**
  * A thread's notes after one answer from the route: `null` (a stock server, or offline) keeps
@@ -20,15 +24,26 @@ export function threadNotesFrom(
   notes: ReadonlyArray<AgentNote> | null,
   previous: ThreadNotes | undefined,
   now: number,
+  williamMessageIds?: ReadonlyArray<string>,
 ): ThreadNotes {
+  const william =
+    williamMessageIds === undefined
+      ? (previous?.williamMessageIds ?? NONE)
+      : new Set(williamMessageIds);
   if (notes === null) {
     return {
       byMessage: previous?.byMessage ?? new Map(),
       count: previous?.count ?? 0,
       fetchedAt: now,
+      williamMessageIds: william,
     };
   }
-  return { byMessage: notesByMessage(notes), count: notes.length, fetchedAt: now };
+  return {
+    byMessage: notesByMessage(notes),
+    count: notes.length,
+    fetchedAt: now,
+    williamMessageIds: william,
+  };
 }
 
 /**

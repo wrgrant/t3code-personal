@@ -4,6 +4,7 @@ import type {
   ProviderApprovalDecision,
 } from "@t3tools/contracts";
 import { readAloudText, splitReadAloudSpans } from "@t3tools/shared/read-aloud";
+import { voiceContinueTasks, withoutVoiceMarkers } from "@t3tools/shared/personal/voiceMarkers";
 
 /**
  * The call's relay between speech and the thread, as pure functions: what the agent's thread
@@ -85,10 +86,6 @@ export function spokenSummary(markdown: string, limit = MAX_SPOKEN_CHARS): strin
   return splitReadAloudSpans(prose, limit)[0]?.text ?? prose.slice(0, limit);
 }
 
-/** `[[continue: the task]]`: the agent hands consequential work to a full-effort follow-up. */
-const CONTINUE_MARK = /\[\[\s*continue\s*:\s*([\s\S]*?)\]\]/gi;
-/** `[[quiet]]`: the agent's quiet work after its answer left nothing new to say. */
-const QUIET_MARK = /\[\[\s*quiet\s*\]\]/gi;
 /**
  * A sentence that narrates the machinery rather than answering: handoffs, delegation, workers,
  * tools, effort, another agent or thread, a model named as the means, an agent's signature
@@ -107,10 +104,10 @@ export function voiceSpeech(
   fast: boolean,
 ): { readonly speak: string; readonly tasks: ReadonlyArray<string> } {
   if (!fast) return { speak: spokenSummary(markdown), tasks: [] };
-  const tasks = [...markdown.matchAll(CONTINUE_MARK)]
-    .map((match) => (match[1] ?? "").replace(/\s+/g, " ").trim())
-    .filter((task) => task !== "");
-  const unmarked = markdown.replace(CONTINUE_MARK, " ").replace(QUIET_MARK, " ");
+  // `[[continue: the task]]` hands consequential work to a full-effort follow-up; `[[quiet]]`
+  // says the after-answer record updates left nothing new (`@t3tools/shared/personal/voiceMarkers`).
+  const tasks = voiceContinueTasks(markdown);
+  const unmarked = withoutVoiceMarkers(markdown);
   const sentences = spokenSummary(unmarked, Number.MAX_SAFE_INTEGER)
     .split(/(?<=[.!?])\s+/)
     .filter((sentence) => sentence.trim() !== "" && !CHATTER.test(sentence));
