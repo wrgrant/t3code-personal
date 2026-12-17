@@ -16,7 +16,7 @@ import type {
  */
 
 export interface VoicePlayer {
-  /** Plays base64 MP3; resolves when it ends, fails, or is stopped. */
+  /** Plays base64 MP3; resolves when it ends or is stopped, rejects when it can't play. */
   readonly play: (mp3: string) => Promise<void>;
   readonly stop: () => void;
 }
@@ -44,6 +44,11 @@ export function createLocalVoiceLoop(input: {
   readonly onHeard: () => void;
   readonly onSpeaking: () => void;
   readonly onError?: (message: string) => void;
+  /**
+   * A reply or cue the player couldn't play, with the reason; null once a reply plays through
+   * after one. Without it a refused clip passes in silence while the call shows "speaking".
+   */
+  readonly onPlaybackProblem?: ((problem: string | null) => void) | undefined;
   /** Silence that ends an utterance; omitted, the detector's default. */
   readonly endSilenceMs?: number | undefined;
   /**
@@ -80,6 +85,13 @@ export function createLocalVoiceLoop(input: {
   // Real reply audio is in the player (not a cue).
   let realPlaying = false;
   let detectorRef: { setPlaying: (playing: boolean) => void } | null = null;
+  let playbackProblem = false;
+  const playbackFailed = (what: string, error: unknown) => {
+    playbackProblem = true;
+    const reason =
+      error instanceof Error ? `${error.name}: ${error.message}` : String(error ?? "unknown");
+    input.onPlaybackProblem?.(`Couldn't play ${what}: ${reason}`);
+  };
   const cueOptions = input.cues;
   const cues: TurnCues | null =
     cueOptions === undefined
@@ -91,6 +103,7 @@ export function createLocalVoiceLoop(input: {
           enabled: cueOptions.enabled,
           replyPending: cueOptions.replyPending,
           realAudioPlaying: () => realPlaying,
+          onPlayError: (error) => playbackFailed("a turn cue", error),
           onCueAudio: (playing) => {
             if (!realPlaying) detectorRef?.setPlaying(playing);
           },
@@ -198,8 +211,18 @@ export function createLocalVoiceLoop(input: {
       cues?.realAudioEnded();
       void playNext();
     }, PLAYBACK_GUARD_MS);
-    await player.play(mp3).catch(() => undefined);
+    const played = await player.play(mp3).then(
+      () => true,
+      (error: unknown) => {
+        playbackFailed("the reply", error);
+        return false;
+      },
+    );
     timers.clearTimeout(guard as never);
+    if (played && playbackProblem && playingItem === item.id) {
+      playbackProblem = false;
+      input.onPlaybackProblem?.(null);
+    }
     if (playingItem !== item.id) return;
     playingItem = null;
     realPlaying = false;

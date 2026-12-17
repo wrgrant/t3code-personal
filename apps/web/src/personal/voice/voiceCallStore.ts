@@ -137,6 +137,7 @@ function browserPlatform(): CallPlatform<MediaStream, ScopedThreadRef["environme
       };
     },
     openLocal: (microphone, routes, handlers) =>
+      // A failed hear is logged there; the call goes on and William can say it again.
       startLocalVoice({ microphone, routes, ...handlers, onError: () => undefined }),
     watchSpeech: current.watchSpeech,
   };

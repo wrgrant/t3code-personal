@@ -112,6 +112,8 @@ export function createTurnCues(input: {
   /** A cue's audio started or stopped (the mic raises its bar while it plays). */
   readonly onCueAudio?: (playing: boolean) => void;
   readonly onEvent?: (event: TurnCueEvent) => void;
+  /** The player refused a cue's clip. */
+  readonly onPlayError?: (error: unknown) => void;
   readonly random?: () => number;
   readonly graceMs?: number;
   readonly waitingMs?: number;
@@ -191,7 +193,7 @@ export function createTurnCues(input: {
     emit({ type: "played", kind, text, at });
     void player
       .play(mp3)
-      .catch(() => undefined)
+      .catch((error: unknown) => input.onPlayError?.(error))
       .then(() => {
         if (cue?.token !== token) return;
         cue = null;
