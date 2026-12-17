@@ -168,7 +168,7 @@ describe("call session: other agents' updates", () => {
 
   it("never speaks over William: his reply waits until he stops talking", () => {
     let state = askedAndRunning();
-    state = heard(state, "and also", 3_000);
+    state = heard(state, "and also the linter", 3_000);
     let step = onThreadEvent(
       state,
       thread("message.updated", {
@@ -181,7 +181,7 @@ describe("call session: other agents' updates", () => {
       3_100,
     );
     assert.deepStrictEqual(step.outputs, []);
-    state = finished(step.state, "and also", 3_300).state;
+    state = finished(step.state, "and also the linter", 3_300).state;
     // His new words go first, then the held reply.
     step = onTick(state, 4_500);
     assert.strictEqual(step.outputs[0]?.type, "act");

@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { withoutNoises } from "./callSession.ts";
+import { isStrayWords, withoutNoises } from "./callSession.ts";
 
 describe("withoutNoises", () => {
   it("drops the sound tags the transcriber writes into his words", () => {
@@ -29,5 +29,18 @@ describe("withoutNoises", () => {
       withoutNoises("I have a cough, so let's laugh about it (later)."),
       "I have a cough, so let's laugh about it (later).",
     );
+  });
+});
+
+describe("isStrayWords", () => {
+  it("treats one or two words as a stray noise", () => {
+    assert.isTrue(isStrayWords("Yeah."));
+    assert.isTrue(isStrayWords("Uh, okay"));
+  });
+
+  it("keeps clear go-aheads and anything longer", () => {
+    assert.isFalse(isStrayWords("Ship it."));
+    assert.isFalse(isStrayWords("Go ahead"));
+    assert.isFalse(isStrayWords("Yes, I like that."));
   });
 });

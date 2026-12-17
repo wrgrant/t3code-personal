@@ -355,6 +355,29 @@ export function offerText(count: number): string {
 const withRun = (runs: ReadonlySet<string>, runId: string | null) =>
   runId === null || runs.has(runId) ? runs : new Set([...runs, runId]);
 
+/** Short replies that are real instructions, kept though they are two words or fewer. */
+const SHORT_GO_AHEADS = new Set([
+  "do it",
+  "ship it",
+  "send it",
+  "merge it",
+  "go ahead",
+  "go for it",
+  "yes please",
+  "sounds good",
+  "hang on",
+  "wait",
+  "stop",
+  "never mind",
+]);
+
+/** One or two words that aren't a known go-ahead. */
+export function isStrayWords(text: string): boolean {
+  const words = normalized(text);
+  if (words === "") return true;
+  return words.split(" ").length <= 2 && !SHORT_GO_AHEADS.has(words);
+}
+
 /** William's turn has ended: answer an offer, or hand his words to the relay. */
 function actOn(state: CallState, id: string, text: string, now: number): CallStep {
   if (state.offered && state.held.length > 0 && state.relay.pending === null) {
@@ -371,6 +394,11 @@ function actOn(state: CallState, id: string, text: string, now: number): CallSte
       };
   }
   const action = interpretUtterance(state.relay, text);
+  // A one- or two-word message is nearly always a cough or a stray word the transcriber made up;
+  // William answers in sentences. Clear go-aheads still count, and approvals and "stop" never
+  // reach here as messages.
+  if (action.type === "message" && isStrayWords(text))
+    return { state: line(state, now, "call", `Not sent: too short ("${text}")`), outputs: [] };
   let next = line(state, now, "call", describeAction(action));
   if (action.type === "message" || action.type === "respond" || action.type === "interrupt") {
     // A run already going takes his words (steer) or his answer; its reply is his.
