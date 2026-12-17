@@ -17,10 +17,10 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import { listAgentTools } from "../../mcp/resolveAgentTools.ts";
 import { dispatchFailure, newCommandId, readThread, unavailable } from "../../mcp/threadAccess.ts";
-import { threadHasUnfinishedWork } from "../../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../../serverSettings.ts";
-import { addPending, changedLabels, pendingReply } from "./selfService.ts";
+import { addPending } from "./pendingStore.ts";
+import { changedLabels, hasActiveWork, pendingReply } from "./selfService.ts";
 import {
   applySwitches,
   configureThreadToolsStore,
@@ -39,7 +39,7 @@ const Switch = Schema.NullOr(Schema.Boolean);
 
 /** The description every session sees; its listing adds what is off in that thread. */
 export const THREAD_TOOLS_DESCRIPTION =
-  'Read or set which MCP servers a thread\'s agent gets; omit `threadId` for this thread. No arguments: the catalogue (every server, its name, on/off and source). Turn on only what the task needs. `servers`: id or name ("gmail") to true, false, or null (default). `set`: turn on a named set; `defineSet` {name, servers} saves one (servers null deletes). `tools`: `server/tool` to false to hide one, null to restore (Claude, Codex only). `defaults`: name to "off" (opt-in everywhere) or "on". Your own thread mid-turn: applies when this turn ends, and a follow-up turn starts with it. Another thread must be idle. For a worker: `t3_thread_launch` without a message, set its tools here, then send the task.';
+  'Read or set which MCP servers a thread\'s agent gets; omit `threadId` for this thread. No arguments: the catalogue (every server, its name, on/off and source). Turn on only what the task needs. `servers`: id or name ("gmail") to true, false, or null (default). `set`: turn on a named set; `defineSet` {name, servers} saves one (servers null deletes). `tools`: `server/tool` to false to hide one, null to restore (Claude, Codex only). `defaults`: name to "off" (opt-in everywhere) or "on". A thread mid-turn: the change applies when its turn ends; your own thread then gets a follow-up turn with it, and a message queued meanwhile starts with it. For a worker: `t3_thread_launch` without a message, set its tools here, then send the task.';
 
 const isInvalidParams = Schema.is(McpSchema.InvalidParams);
 const isInternalError = Schema.is(McpSchema.InternalError);
@@ -135,16 +135,16 @@ const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 
 /**
- * How a change to a thread's switches lands: now, pending until the caller's own turn ends, or
- * refused because another thread is working.
+ * How a change to a thread's switches lands: now on an idle thread; on a working one, pending
+ * until its turn ends, with a follow-up turn when the caller changed its own thread.
  */
 export function writePlan(input: {
   readonly callerThreadId: string | undefined;
   readonly targetThreadId: string;
   readonly targetBusy: boolean;
-}): "now" | "pending" | "refused" {
+}): "now" | "pending" | "pending-follow-up" {
   if (!input.targetBusy) return "now";
-  return input.callerThreadId === input.targetThreadId ? "pending" : "refused";
+  return input.callerThreadId === input.targetThreadId ? "pending-follow-up" : "pending";
 }
 
 const isRead = (input: Params) =>
@@ -196,20 +196,15 @@ export const handlers = McpToolAccess.toLayer(ThreadToolsToolkit, {
           const plan = writePlan({
             callerThreadId: context.caller?.id,
             targetThreadId: thread.id,
-            targetBusy: threadHasUnfinishedWork(context.projection),
+            targetBusy: hasActiveWork(context.projection),
           });
-          if (changed && plan === "refused") {
-            return yield* new OrchestratorMcpFailure({
-              code: "orchestration_error",
-              message: `Thread ${thread.id} is working; its tools can change once its turn ends.`,
-            });
-          }
-          if (changed && plan === "pending") {
-            addPending(thread.id, { servers, tools: input.tools ?? {} });
+          if (changed && plan !== "now") {
+            const followUp = plan === "pending-follow-up";
+            addPending(thread.id, { servers, tools: input.tools ?? {}, followUp });
             const { on, off } = changedLabels(rows, list(next).mcpServers);
             return {
               ...report(thread.id, list(next).mcpServers, next),
-              pending: pendingReply(on, off),
+              pending: pendingReply(on, off, followUp),
             };
           }
           const sequence = changed

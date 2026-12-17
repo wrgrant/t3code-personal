@@ -1,7 +1,7 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
-import { LockIcon, PlugIcon } from "lucide-react";
+import { ClockIcon, PlugIcon } from "lucide-react";
 import { toastManager } from "~/components/ui/toast";
 import {
   Menu,
@@ -94,13 +94,13 @@ export function ThreadToolsMenu(props: {
           {switches.listed ? (
             <CostSummary parts={parts} unknown={onServers.length - parts.length} />
           ) : null}
-          {switches.locked ? (
+          {switches.hasPending ? (
             <p
               className="flex items-center gap-1.5 text-muted-foreground text-xs"
-              data-thread-tools-locked
+              data-thread-tools-pending
             >
-              <LockIcon className="size-3" aria-hidden />
-              {gt`Locked while this thread works`}
+              <ClockIcon className="size-3" aria-hidden />
+              {gt`Applies on the next turn`}
             </p>
           ) : null}
         </div>
@@ -134,6 +134,7 @@ export function ThreadToolsMenu(props: {
                       row.label,
                       row.locked.length > 0 ? lockedText(row.locked) : row.source,
                       row.overridden ? gt`this thread only` : "",
+                      row.pending ? gt`next turn` : "",
                     ]
                       .filter((part) => part.length > 0)
                       .join(" · ")}
@@ -148,6 +149,11 @@ export function ThreadToolsMenu(props: {
                         {row.overridden ? (
                           <span className="text-foreground/80" data-tool-source="override">
                             {` · ${gt`this thread only`}`}
+                          </span>
+                        ) : null}
+                        {row.pending ? (
+                          <span className="text-foreground/80" data-tool-pending>
+                            {` · ${gt`next turn`}`}
                           </span>
                         ) : null}
                       </span>

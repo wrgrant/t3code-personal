@@ -45,9 +45,13 @@ import * as Rules from "./rules.ts";
 import * as WorkItems from "./WorkItems.ts";
 import * as MemoryRecall from "../memoryRecall/MemoryRecall.ts";
 import * as FastTurn from "../voice/fastTurn.ts";
+import * as ThreadToolsPending from "../threadTools/pendingStore.ts";
 import { WITHDRAWN_STATES } from "./WorkItemStore.ts";
 
 export { decisionAnswerText, isDecisionRequestId, isWakeMessageId } from "./schemas.ts";
+
+/** A thread's queued messages wait while a tools change waits for its turn end (thread tools). */
+export const holdsQueue = ThreadToolsPending.holdsQueue;
 
 /** The message as the provider reads it: a work-item decision answer leads with its item. */
 export const withDecisionAnswerText = <M extends { readonly id: string; readonly text: string }>(
@@ -71,6 +75,8 @@ export const withTurnContext = (
       const brief = skip ? undefined : FastTurn.voiceBrief(threadId, message?.id);
       return brief === undefined ? withContext : `${withContext}\n\n${brief}`;
     }),
+    // A tools change applied since the last turn opens this one with a note naming it.
+    Effect.map((text) => ThreadToolsPending.withToolsNote(threadId, skip, text)),
   );
 
 /**

@@ -1,7 +1,3 @@
-// oxlint-disable effecttsgo/node-builtin-import -- a small synchronous JSON file beside the profile.
-import * as NodeFS from "node:fs";
-import * as NodePath from "node:path";
-
 import {
   CommandId,
   MessageId,
@@ -23,24 +19,18 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import { forkParked } from "../../serverActivation.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import {
-  applySwitches,
-  personalStateFile,
-  readThreadToolsProfile,
-  serverLabel,
-} from "./threadTools.ts";
+  addToolsNote,
+  clearPending,
+  getPending,
+  markStalled,
+  pendingThreadIds,
+} from "./pendingStore.ts";
+import { applySwitches, readThreadToolsProfile, serverLabel } from "./threadTools.ts";
 
 /**
- * Self-service tools: an agent turning its own thread's servers on mid-turn. A session's tools are
- * fixed when it opens, and changing them ends the session, so the change waits as pending until
- * the turn ends, then applies, and a queued follow-up starts the next turn with the servers loaded.
+ * Mid-turn tool changes wait until the turn ends, hold the queue meanwhile, and open the next turn
+ * with a short note (or an agent follow-up turn when nothing is queued).
  */
-
-export type Switches = Readonly<Record<string, boolean | null>>;
-
-export interface PendingChange {
-  readonly servers: Switches;
-  readonly tools: Switches;
-}
 
 type Row = { readonly name: string; readonly settingsEnabled: boolean; readonly enabled: boolean };
 
@@ -48,12 +38,18 @@ type Row = { readonly name: string; readonly settingsEnabled: boolean; readonly 
 
 const list = (labels: ReadonlyArray<string>) => labels.join(", ");
 
-/** What a self-enabling call returns while its turn runs. */
-export function pendingReply(on: ReadonlyArray<string>, off: ReadonlyArray<string>): string {
+/** What a call changing a working thread's tools returns: its own, or another's. */
+export function pendingReply(
+  on: ReadonlyArray<string>,
+  off: ReadonlyArray<string>,
+  ownThread = true,
+): string {
+  const turn = ownThread ? "your next turn" : "its next turn";
   const parts = [
-    ...(on.length > 0 ? [`Turned on for this thread from your next turn: ${list(on)}.`] : []),
-    ...(off.length > 0 ? [`Turned off for this thread from your next turn: ${list(off)}.`] : []),
+    ...(on.length > 0 ? [`Turned on for this thread from ${turn}: ${list(on)}.`] : []),
+    ...(off.length > 0 ? [`Turned off for this thread from ${turn}: ${list(off)}.`] : []),
   ];
+  if (!ownThread) return `${parts.join(" ")} The thread is working; it applies when its turn ends.`;
   const loaded = on.length === 0 ? "the change" : on.length === 1 ? "it loaded" : "them loaded";
   return `${parts.join(" ")} Finish this turn; a follow-up turn starts automatically with ${loaded}.`;
 }
@@ -92,60 +88,6 @@ export function changedLabels(
   return { on, off };
 }
 
-// ── Pending changes, kept in a file so a restart keeps them ─────────
-
-const PENDING_FILE = "thread-tools-pending.json";
-let memory: Record<string, PendingChange> = {};
-
-function readPending(): Record<string, PendingChange> {
-  const path = personalStateFile(PENDING_FILE);
-  if (path === undefined) return memory;
-  try {
-    return JSON.parse(NodeFS.readFileSync(path, "utf8")) as Record<string, PendingChange>;
-  } catch {
-    return {};
-  }
-}
-
-function writePending(all: Record<string, PendingChange>): void {
-  const path = personalStateFile(PENDING_FILE);
-  if (path === undefined) {
-    memory = all;
-    return;
-  }
-  NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
-  const temp = `${path}.${process.pid}.tmp`;
-  NodeFS.writeFileSync(temp, `${JSON.stringify(all, null, 2)}\n`);
-  NodeFS.renameSync(temp, path);
-}
-
-/** Adds a change to the thread's pending one; later switches win. Returns the merged change. */
-export function addPending(threadId: string, change: PendingChange): PendingChange {
-  const all = readPending();
-  const before = all[threadId];
-  const merged = {
-    servers: { ...before?.servers, ...change.servers },
-    tools: { ...before?.tools, ...change.tools },
-  };
-  writePending({ ...all, [threadId]: merged });
-  return merged;
-}
-
-export function getPending(threadId: string): PendingChange | undefined {
-  return readPending()[threadId];
-}
-
-export function pendingThreadIds(): ReadonlyArray<string> {
-  return Object.keys(readPending());
-}
-
-export function clearPending(threadId: string): void {
-  const all = readPending();
-  if (all[threadId] === undefined) return;
-  const { [threadId]: _dropped, ...rest } = all;
-  writePending(rest);
-}
-
 // ── Applying at turn end ────────────────────────────────────────────
 
 /** What applying a pending change needs; the layer wires the real services, tests fake them. */
@@ -154,7 +96,10 @@ export interface ApplyDeps<E> {
   readonly read: (threadId: string) => Effect.Effect<
     | {
         readonly overrides: ThreadToolOverrides | undefined;
+        /** A turn is running or waiting; queued messages don't count. */
         readonly busy: boolean;
+        /** A message waits in the thread's queue, not held for anything else. */
+        readonly queued: boolean;
         readonly rows: (overrides: ThreadToolOverrides | undefined) => ReadonlyArray<Row>;
       }
     | undefined,
@@ -169,11 +114,15 @@ export interface ApplyDeps<E> {
     text: string,
     notification: OrchestrationV2Notification,
   ) => Effect.Effect<void, E>;
+  /** Starts the thread's next queued message, which the pending change held. */
+  readonly resumeQueue: (threadId: string) => Effect.Effect<void, E>;
 }
 
 /**
- * Applies the thread's pending change once its work has finished, then queues the follow-up that
- * starts its next turn. A thread still busy keeps the change for its next turn end.
+ * Applies the thread's pending change once its turn has finished. A queued message then starts
+ * the next turn, opened by a note naming the change; with nothing queued, an agent's own change
+ * starts a follow-up turn, and anyone else's waits as the note for the next turn. A thread still
+ * busy keeps the change for its next turn end. A refused change stops holding the queue.
  */
 export const applyPending = Effect.fnUntraced(function* <E>(threadId: string, deps: ApplyDeps<E>) {
   const pending = getPending(threadId);
@@ -184,24 +133,54 @@ export const applyPending = Effect.fnUntraced(function* <E>(threadId: string, de
     return "gone" as const;
   }
   if (thread.busy) return "busy" as const;
+  const release = thread.queued ? deps.resumeQueue(threadId) : Effect.void;
   const before = thread.rows(thread.overrides);
   const next = applySwitches(thread.overrides, before, pending.servers, pending.tools);
   if (threadToolOverridesEqual(next, thread.overrides)) {
     clearPending(threadId);
+    yield* release;
     return "unchanged" as const;
   }
-  // A refused change (the session still has background work) stays pending for the next end.
-  yield* deps.setOverrides(threadId, next);
+  // A refused change (the session still has background work) stays pending for the next end,
+  // without holding the queue.
+  const set = yield* Effect.exit(deps.setOverrides(threadId, next));
+  if (set._tag === "Failure") {
+    markStalled(threadId);
+    yield* release;
+    yield* Effect.logWarning("Thread tools: change refused; it waits for the next turn end", {
+      threadId,
+      cause: set.cause,
+    });
+    return "refused" as const;
+  }
   clearPending(threadId);
   const { on, off } = changedLabels(before, thread.rows(next));
-  if (on.length === 0 && off.length === 0) return "applied" as const;
-  yield* deps.queueFollowUp(threadId, followUpText(on, off), {
-    source: { kind: "system" },
-    outcome: "updated",
-    summary: changeRowSummary(on, off),
-  });
+  if (on.length === 0 && off.length === 0) {
+    yield* release;
+    return "applied" as const;
+  }
+  if (pending.followUp === true && !thread.queued) {
+    yield* deps.queueFollowUp(threadId, followUpText(on, off), {
+      source: { kind: "system" },
+      outcome: "updated",
+      summary: changeRowSummary(on, off),
+    });
+    return "applied" as const;
+  }
+  addToolsNote(threadId, { on, off });
+  yield* release;
   return "applied" as const;
 });
+
+/** A thread has a turn running or waiting; queued messages hold no session and don't count. */
+export const hasActiveWork = (records: {
+  readonly runs: ReadonlyArray<{ readonly status: string }>;
+  readonly runtimeRequests: ReadonlyArray<{ readonly status: string }>;
+}) =>
+  Orchestrator.threadHasUnfinishedWork({
+    ...records,
+    runs: records.runs.filter((run) => run.status !== "queued"),
+  });
 
 /** Why applying a pending change failed; the follower logs it and moves on. */
 export class ThreadToolsApplyError extends Schema.TaggedError<ThreadToolsApplyError>()(
@@ -213,70 +192,110 @@ const failed = (cause: unknown) => new ThreadToolsApplyError({ cause });
 
 const TERMINAL = new Set(["completed", "failed", "cancelled", "interrupted"]);
 
+/**
+ * The servers whose state the thread's pending change would flip, by id, to their new state.
+ * Empty when nothing waits or the change would leave everything as it is.
+ */
+export function pendingServerStates(
+  threadId: string,
+  overrides: ThreadToolOverrides | undefined,
+  rows: (overrides: ThreadToolOverrides | undefined) => ReadonlyArray<Row>,
+): Readonly<Record<string, boolean>> {
+  const pending = getPending(threadId);
+  if (pending === undefined) return {};
+  const before = rows(overrides);
+  const after = rows(applySwitches(overrides, before, pending.servers, pending.tools));
+  const was = new Map(before.map((row) => [row.name, row.enabled]));
+  return Object.fromEntries(
+    after.flatMap((row) => (was.get(row.name) === row.enabled ? [] : [[row.name, row.enabled]])),
+  );
+}
+
+/** The real services `applyPending` needs, shared by the run-end follower and the HTTP route. */
+export const makeApplyDeps = Effect.gen(function* () {
+  const engine = yield* Orchestrator.OrchestratorV2;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const settingsService = yield* ServerSettings.ServerSettingsService;
+
+  const deps: ApplyDeps<ThreadToolsApplyError> = {
+    read: Effect.fnUntraced(function* (threadId: string) {
+      const shell = yield* projections.getThreadShell(ThreadId.make(threadId));
+      if (shell === null || shell.deletedAt !== null) return undefined;
+      const records = yield* projections.getThreadRecords(ThreadId.make(threadId), [
+        "runs",
+        "runtimeRequests",
+      ]);
+      const settings = yield* settingsService.getSettings;
+      return {
+        overrides: shell.toolOverrides,
+        busy: hasActiveWork(records),
+        // A held run (a usage limit, a wake) waits for its own release, not for this change.
+        queued: records.runs.some((run) => run.status === "queued" && run.queueHeld !== true),
+        rows: (overrides: ThreadToolOverrides | undefined) =>
+          listAgentTools({ settings, projectId: shell.projectId, overrides, providers: [] })
+            .mcpServers,
+      };
+    }, Effect.mapError(failed)),
+    setOverrides: Effect.fnUntraced(function* (
+      threadId: string,
+      toolOverrides: ThreadToolOverrides,
+    ) {
+      const now = yield* Clock.currentTimeMillis;
+      yield* engine.dispatch({
+        type: "thread.tool-overrides.set",
+        commandId: CommandId.make(`server:thread-tools-self:${threadId}:${now}`),
+        threadId: ThreadId.make(threadId),
+        toolOverrides,
+      });
+    }, Effect.mapError(failed)),
+    queueFollowUp: Effect.fnUntraced(function* (
+      threadId: string,
+      text: string,
+      notification: OrchestrationV2Notification,
+    ) {
+      const shell = yield* projections.getThreadShell(ThreadId.make(threadId));
+      if (shell === null) return;
+      const id = `personal-thread-tools:${threadId}:${yield* Clock.currentTimeMillis}`;
+      yield* threads.sendToThread({
+        projectId: shell.projectId,
+        threadId: shell.id,
+        commandId: CommandId.make(id),
+        messageId: MessageId.make(id),
+        text,
+        notification,
+        attachments: [],
+        mode: "queue",
+        createdBy: "agent",
+        creationSource: "server",
+      });
+    }, Effect.mapError(failed)),
+    resumeQueue: Effect.fnUntraced(function* (threadId: string) {
+      const now = yield* Clock.currentTimeMillis;
+      yield* engine.dispatch({
+        type: "queue.resume",
+        commandId: CommandId.make(`server:thread-tools-resume:${threadId}:${now}`),
+        threadId: ThreadId.make(threadId),
+      });
+    }, Effect.mapError(failed)),
+  };
+  return deps;
+});
+
 /** Follows run ends and applies the pending changes of threads that just went idle. */
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const engine = yield* Orchestrator.OrchestratorV2;
-    const projections = yield* ProjectionStore.ProjectionStoreV2;
-    const threads = yield* ThreadManagementService.ThreadManagementService;
-    const settingsService = yield* ServerSettings.ServerSettingsService;
+    const deps = yield* makeApplyDeps;
 
-    const deps: ApplyDeps<ThreadToolsApplyError> = {
-      read: Effect.fnUntraced(function* (threadId: string) {
-        const shell = yield* projections.getThreadShell(ThreadId.make(threadId));
-        if (shell === null || shell.deletedAt !== null) return undefined;
-        const records = yield* projections.getThreadRecords(ThreadId.make(threadId), [
-          "runs",
-          "runtimeRequests",
-        ]);
-        const settings = yield* settingsService.getSettings;
-        return {
-          overrides: shell.toolOverrides,
-          busy: Orchestrator.threadHasUnfinishedWork(records),
-          rows: (overrides: ThreadToolOverrides | undefined) =>
-            listAgentTools({ settings, projectId: shell.projectId, overrides, providers: [] })
-              .mcpServers,
-        };
-      }, Effect.mapError(failed)),
-      setOverrides: Effect.fnUntraced(function* (
-        threadId: string,
-        toolOverrides: ThreadToolOverrides,
-      ) {
-        const now = yield* Clock.currentTimeMillis;
-        yield* engine.dispatch({
-          type: "thread.tool-overrides.set",
-          commandId: CommandId.make(`server:thread-tools-self:${threadId}:${now}`),
-          threadId: ThreadId.make(threadId),
-          toolOverrides,
-        });
-      }, Effect.mapError(failed)),
-      queueFollowUp: Effect.fnUntraced(function* (
-        threadId: string,
-        text: string,
-        notification: OrchestrationV2Notification,
-      ) {
-        const shell = yield* projections.getThreadShell(ThreadId.make(threadId));
-        if (shell === null) return;
-        const id = `personal-thread-tools:${threadId}:${yield* Clock.currentTimeMillis}`;
-        yield* threads.sendToThread({
-          projectId: shell.projectId,
-          threadId: shell.id,
-          commandId: CommandId.make(id),
-          messageId: MessageId.make(id),
-          text,
-          notification,
-          attachments: [],
-          mode: "queue",
-          createdBy: "agent",
-          creationSource: "server",
-        });
-      }, Effect.mapError(failed)),
-    };
-
+    // A failed apply never leaves the queue held: the change waits for the next turn end.
     const apply = (threadId: string) =>
       applyPending(threadId, deps).pipe(
         Effect.catchCause((cause) =>
-          Effect.logWarning("Thread tools: pending change failed", { threadId, cause }),
+          Effect.logWarning("Thread tools: pending change failed", { threadId, cause }).pipe(
+            Effect.andThen(Effect.sync(() => markStalled(threadId))),
+            Effect.andThen(deps.resumeQueue(threadId).pipe(Effect.ignore)),
+          ),
         ),
       );
 

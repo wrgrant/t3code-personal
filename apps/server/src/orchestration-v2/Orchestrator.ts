@@ -2828,7 +2828,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         readonly userStarted?: boolean;
       },
     ) {
-      if (!(yield* projectionStore.canStartQueuedRun(threadId))) return;
+      if (Personal.holdsQueue(threadId) || !(yield* projectionStore.canStartQueuedRun(threadId)))
+        return;
       const recentRuns: ProjectionRecordFilter["recentCommandRuns"] = {
         omitOlderCompletedRuns: true,
         keepRunIds: [options?.failedRunId, options?.endedRunId, options?.queuedRunId].flatMap(
@@ -5594,8 +5595,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const projection = yield* loadProjectionForCommand(command, ["runs", "runtimeRequests"], {
         turnItemTypes: [],
       });
-      // A session's tools are fixed when it opens, and replacing it would end the run.
-      if (threadHasUnfinishedWork(projection)) {
+      // A session's tools are fixed when it opens, and replacing it would end the run. A queued
+      // message has no session yet, so it starts with the new tools.
+      if (threadHasUnfinishedWork({ ...projection, runs: projection.runs.filter(isActiveRun) })) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,

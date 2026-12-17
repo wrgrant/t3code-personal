@@ -226,9 +226,9 @@
       "why": "The worker runs outbox effects; the decision.close case is one line that delegates to the fork's decisionEffect."
     },
     "apps/server/src/orchestration-v2/Orchestrator.ts": {
-      "lines": 24,
-      "feature": ["workItems", "crossProjectDelegate"],
-      "why": "Runtime requests, queued runs and their commit under the thread lock belong to the orchestrator and have no seam, so one-line hooks plan the fork's extension.dispatch command, refuse a late answer to a withdrawn decision card with its reason before upstream's not-pending check, shape a decision answer, revalidate a queued work-item wake, allow those commands to commit no events, and keep work-item cards open when the thread is settled; the logic is in personal/workItems/orchestratorHooks.ts. A delegated_task.request that names another project builds its child thread in that project's root, never the parent's checkout (4 lines where the child is built)."
+      "lines": 32,
+      "feature": ["workItems", "crossProjectDelegate", "threadTools"],
+      "why": "Runtime requests, queued runs and their commit under the thread lock belong to the orchestrator and have no seam, so one-line hooks plan the fork's extension.dispatch command, refuse a late answer to a withdrawn decision card with its reason before upstream's not-pending check, shape a decision answer, revalidate a queued work-item wake, allow those commands to commit no events, and keep work-item cards open when the thread is settled; the logic is in personal/workItems/orchestratorHooks.ts. A delegated_task.request that names another project builds its child thread in that project's root, never the parent's checkout (4 lines where the child is built). Thread tools: the queue start returns while a tools change waits for its turn end (Personal.holdsQueue), and the tools guard counts active runs only, so a queued message starts with the new tools; both live only under this file's thread lock."
     },
     "apps/server/src/orchestration-v2/ProviderTurnStartService.ts": {
       "lines": 16,
@@ -388,9 +388,9 @@
       "why": "Status dots render here; the fork's working and done dots sit beside upstream's. The palette's status glyph reads usePersonalRowStatus for the workers' ring and card input."
     },
     "apps/web/src/components/chat/ChatComposer.tsx": {
-      "lines": 5,
-      "feature": "composerRow",
-      "why": "Only ChatComposer owns the controls beside Send and the dictation gate its mic and shortcut share, so it swaps its mic for ComposerSendSideControls and adds the setting to dictationDisabled."
+      "lines": 12,
+      "feature": ["composerRow", "threadTools"],
+      "why": "Only ChatComposer owns the controls beside Send, the dictation gate its mic and shortcut share, and the send-while-working default, so it swaps its mic for ComposerSendSideControls (which also takes the thread for the pending-tools chip), adds the setting to dictationDisabled, and passes the follow-up default through useFollowUpBehavior so a send queues behind a waiting tools change."
     },
     "apps/web/src/components/chat/ComposerControlsBar.tsx": {
       "lines": 10,

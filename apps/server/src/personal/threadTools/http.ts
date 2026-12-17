@@ -17,14 +17,13 @@ import * as ServerConfig from "../../config.ts";
 import { authenticateRawRouteWithScope } from "../../http.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
-import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
 
 import { listAgentTools } from "../../mcp/resolveAgentTools.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { shellIsRunning } from "../settleWhenDone.ts";
+import * as PendingStore from "./pendingStore.ts";
 import * as SelfService from "./selfService.ts";
 import {
-  applySwitches,
   configureThreadToolsStore,
   defaultToolRows,
   followsDefault,
@@ -49,7 +48,10 @@ const NO_STORE = { "cache-control": "no-store" };
 const json = (body: unknown, status = 200) =>
   HttpServerResponse.jsonUnsafe(body, { status, headers: NO_STORE });
 
-/** Sets one idle thread's servers: `bin/t3-tools set-tools` and outside jobs call it. */
+/**
+ * Sets one thread's servers: the composer's tools picker, `bin/t3-tools set-tools` and outside
+ * jobs call it. A working thread's change waits for its turn end; GET reads what waits.
+ */
 const THREAD_ROUTE = "/api/personal/thread-tools/thread";
 
 const ThreadBody = Schema.Struct({
@@ -57,6 +59,8 @@ const ThreadBody = Schema.Struct({
   on: Schema.optional(Schema.Array(Schema.String)),
   off: Schema.optional(Schema.Array(Schema.String)),
   set: Schema.optional(Schema.String),
+  /** Server ids to on, off, or null for the default: the picker's switches. */
+  servers: Schema.optional(Schema.Record(Schema.String, Schema.NullOr(Schema.Boolean))),
 });
 
 const SaveBody = Schema.Struct({
@@ -211,49 +215,80 @@ const routes = Layer.unwrap(
       }),
     );
 
-    /** Turns servers on or off for an idle thread, by id, name or set; refuses a working one. */
-    const setThreadTools = Effect.fnUntraced(function* (body: typeof ThreadBody.Type) {
-      const shell = yield* readShell(body.threadId);
-      if (shell === null || shell.deletedAt !== null)
-        return json({ error: "thread_not_found" }, 404);
-      if (shellIsRunning(shell)) {
-        return json({ error: "Thread is working; its tools can change once its turn ends." }, 409);
-      }
+    const applyDeps = yield* SelfService.makeApplyDeps;
+
+    /** The thread's switches now and what waits for its turn end, for the picker. */
+    const threadState = Effect.fnUntraced(function* (threadId: string) {
+      const shell = yield* readShell(threadId);
+      if (shell === null || shell.deletedAt !== null) return undefined;
       const settings = yield* settingsService.getSettings;
       const list = (overrides: typeof shell.toolOverrides) =>
         listAgentTools({ settings, projectId: shell.projectId, overrides, providers: [] })
           .mcpServers;
-      const rows = list(shell.toolOverrides);
+      const profile = readThreadToolsProfile();
+      return {
+        threadId,
+        on: list(shell.toolOverrides)
+          .filter((row) => row.enabled)
+          .map((row) => serverLabel(profile, row.name)),
+        toolOverrides: shell.toolOverrides,
+        pending: SelfService.pendingServerStates(threadId, shell.toolOverrides, list),
+      };
+    });
+
+    /**
+     * Turns servers on or off by id, name or set: now on an idle thread, at its turn end on a
+     * working one, where a message sent meanwhile waits for it.
+     */
+    const setThreadTools = Effect.fnUntraced(function* (body: typeof ThreadBody.Type) {
+      const shell = yield* readShell(body.threadId);
+      if (shell === null || shell.deletedAt !== null)
+        return json({ error: "thread_not_found" }, 404);
+      const settings = yield* settingsService.getSettings;
+      const rows = listAgentTools({
+        settings,
+        projectId: shell.projectId,
+        overrides: shell.toolOverrides,
+        providers: [],
+      }).mcpServers;
       const servers = requestedSwitches(readThreadToolsProfile(), rows, {
         set: body.set,
         servers: Object.fromEntries([
           ...(body.on ?? []).map((name) => [name, true] as const),
           ...(body.off ?? []).map((name) => [name, false] as const),
+          ...Object.entries(body.servers ?? {}),
         ]),
       });
       if (typeof servers === "string") return json({ error: servers }, 400);
-      const toolOverrides = applySwitches(shell.toolOverrides, rows, servers, {});
-      if (!threadToolOverridesEqual(toolOverrides, shell.toolOverrides)) {
-        const now = yield* Clock.currentTimeMillis;
-        const result = yield* engine
-          .dispatch({
-            type: "thread.tool-overrides.set",
-            commandId: CommandId.make(`server:thread-tools-set:${body.threadId}:${now}`),
-            threadId: ThreadId.make(body.threadId),
-            toolOverrides,
-          })
-          .pipe(Effect.result);
-        if (result._tag === "Failure") return json({ error: "refused" }, 409);
+      PendingStore.addPending(body.threadId, { servers, tools: {} });
+      const outcome = yield* SelfService.applyPending(body.threadId, applyDeps);
+      // A switch flipped back before the turn ended leaves nothing to wait for.
+      const state = yield* threadState(body.threadId);
+      const left = PendingStore.getPending(body.threadId);
+      if (
+        state !== undefined &&
+        left !== undefined &&
+        Object.keys(left.tools).length === 0 &&
+        Object.keys(state.pending).length === 0
+      ) {
+        PendingStore.clearPending(body.threadId);
       }
-      const profile = readThreadToolsProfile();
-      return json({
-        threadId: body.threadId,
-        on: list(toolOverrides)
-          .filter((row) => row.enabled)
-          .map((row) => serverLabel(profile, row.name)),
-        toolOverrides,
-      });
+      if (outcome === "refused") return json({ error: "refused", ...state }, 409);
+      return json(state ?? { error: "thread_not_found" }, state === undefined ? 404 : 200);
     });
+
+    const threadReadRoute = HttpRouter.add(
+      "GET",
+      THREAD_ROUTE,
+      Effect.gen(function* () {
+        yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const threadId = new URL(request.url, "http://local").searchParams.get("threadId");
+        if (threadId === null) return json({ error: "bad_request" }, 400);
+        const state = yield* threadState(threadId).pipe(Effect.orElseSucceed(() => undefined));
+        return state === undefined ? json({ error: "thread_not_found" }, 404) : json(state);
+      }),
+    );
 
     const threadRoute = HttpRouter.add(
       "POST",
@@ -275,7 +310,7 @@ const routes = Layer.unwrap(
       }),
     );
 
-    return Layer.mergeAll(getRoute, saveRoute, threadRoute);
+    return Layer.mergeAll(getRoute, saveRoute, threadRoute, threadReadRoute);
   }),
 );
 
