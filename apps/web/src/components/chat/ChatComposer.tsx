@@ -337,6 +337,7 @@ import {
 } from "../../hooks/useSoftwareKeyboardOpen";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { ComposerSendSideControls, useShowDictationButton } from "~/personal/composerRow";
+import { useFollowUpBehavior } from "~/personal/threadTools/pendingTools";
 import type { TimelineScrollKey } from "./pageScrollController";
 import { usePanelAnimationSettings } from "../../panelAnimations";
 import { readHostEnvironmentId } from "../../state/primaryEnvironment";
@@ -1515,11 +1516,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const isComposerApprovalState = activePendingApproval !== null;
   // A send declines the approvals shown here to redirect the agent, so it steers the waiting
   // turn instead of queueing behind it. Approvals the typing guard holds stay unseen and pending.
+  const personalFollowUp = useFollowUpBehavior(routeThreadRef, settings.followUpBehavior);
   const followUpBehavior = pendingApprovals.some(
     (approval) => !heldRequestIds.has(approval.requestId),
   )
     ? "steer"
-    : settings.followUpBehavior;
+    : personalFollowUp;
   const activePendingUserInput = pendingUserInputs[0] ?? null;
   const isChoiceOnlyPendingQuestion =
     activePendingProgress?.activeQuestion?.allowCustomAnswer === false;
@@ -5093,7 +5095,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     keepFullHistory={props.keepFullHistory}
                     onToggleKeepFullHistory={props.onToggleKeepFullHistory}
                   >
-                    <ComposerSendSideControls dictation={speechControls} />
+                    <ComposerSendSideControls
+                      dictation={speechControls}
+                      threadRef={routeThreadRef}
+                    />
                     <VoiceInputSetup
                       environmentId={speechInput.transcriptionEnvironmentId}
                       open={speechInput.setup.open}

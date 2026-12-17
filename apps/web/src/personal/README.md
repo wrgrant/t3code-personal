@@ -1070,8 +1070,9 @@ tool and pays the full size; Antigravity reaches T3's own tools through `tool_se
 isn't Claude's own count for a Claude thread reads "≈ … est.". Its header totals both for the
 servers on for the thread, T3's own included, over one thin bar of full sizes split by server, and
 counts the ones whose size is unknown. Settings › Personal shows the full size alone, with one line
-per provider on what it pays up front. While the thread works the switches grey out under "Locked
-while this thread works", since changing them would end its turn.
+per provider on what it pays up front. While the thread works the switches stay live: a switch
+flipped then waits for the turn to end, reads "· next turn" under its name and shows the state it
+will take, and the header reads "Applies on the next turn".
 
 A server's full size is a property of its definitions, so one count serves every provider. Claude
 counts it: when a Claude session's init frame shows a server with no size, an estimated one, or
@@ -1104,13 +1105,14 @@ isn't read.
 | Up front in the menu                               | Claude's count (tool search)           | ≈ one namespace line per server                                                    | full size                                    | full for other servers; T3's own deferred        |
 | "Off in this thread" line                          | `thread_tools` loads up front          | `thread_tools` on the direct registration                                          | every T3 tool is listed                      | `thread_tools` in the proxy's core list          |
 | Self-enable and the follow-up turn                 | yes                                    | yes                                                                                | yes                                          | yes                                              |
+| Change mid-turn, applied at the turn boundary      | yes: query reopens, resumes            | yes: thread resumes                                                                | yes: ACP session reloads                     | yes: ACP session reloads                         |
 
 William sets the defaults on Settings › Personal (see `personalSettings`), which reads and writes
 them through `/api/personal/thread-tools/defaults` (`threadTools/http.ts`) on the first connected
 fork server. Before saving an "off", the page lists the open, unsettled threads following the
 default whose newest 400 turn items called that server (`dynamic_tool` items named
 `mcp__<server>__…` or `<codexName>.…`); "Keep it on for these" gives each idle one its own "on"
-switch first. A working thread is skipped, since changing its switches would end its turn.
+switch first. A working thread is skipped, since its switch would wait for its turn end.
 
 The agent tool `thread_tools` reads and sets all of it. With no arguments it is the catalogue:
 every server the defaults page lists, T3-managed ones such as fusion included, with the
@@ -1129,26 +1131,47 @@ T3's tools (Antigravity's proxy mode) get it in `McpToolExposure`'s core list be
 `tool_search`. Switches change only with a session restart, which lists tools again, so the line
 is always current and costs nothing per turn.
 
-An agent turning on its own thread's tools while its turn runs gets a pending change
-(`selfService.ts`, kept in `<state>/personal/thread-tools-pending.json` across restarts) and the
-reply "Turned on for this thread from your next turn: Gmail. Finish this turn; a follow-up turn
-starts automatically with it loaded." When the turn ends (`run.updated` to a terminal status), the
-switches apply, the session restarts as upstream does on a `toolOverrides` change, and a queued
-follow-up "Tools now on: Gmail. Continue where you left off." starts the next turn. It carries a
-system notification, so the thread shows it as the quiet row "🔧 Gmail turned on by the agent". A
-thread still busy at turn end (a queued message started first) keeps the change for its next turn
-end. Changing another thread while it works is refused. A worker gets its caller's switches at
-`t3_thread_launch`; to give it others, launch it without a message, set its tools, then send the
-task.
+A change to a working thread's switches waits for its turn to end: William's picker, `bin/t3-tools`
+and an agent's `thread_tools` all write it to the pending store (`pendingStore.ts`, kept in
+`<state>/personal/thread-tools-pending.json` across restarts). A session's tools are fixed when it
+opens, so the change can't reach the running turn. When the turn ends (`run.updated` to a terminal
+status), `applyPending` (`selfService.ts`) sets the switches and the session restarts as upstream
+does on any `toolOverrides` change: every provider's next turn reopens its session with the new
+tools and resumes the same conversation (Claude's query resumes its session, Codex resumes its
+thread, ACP providers reload their session, Pi its session file). A queued message has no session
+yet, so the orchestrator's tools guard lets the change through past it.
+
+While a change waits it holds the thread's queue (`holdsQueue`, one line in the orchestrator's
+queue start), so a message sent meanwhile can't start before the change applies. The composer
+sends such a message as the next turn instead of steering it into the running one
+(`useFollowUpBehavior`), and a chip beside Send reads "Sends when tools are ready" with "Steer now"
+to steer it in anyway. Once the change applies, the queue resumes and the queued message starts
+the next turn with the new tools. A change that applying refuses (the session still has
+background work) stops holding the queue and waits for the next turn end.
+
+The first turn after a change opens with a one-line note naming it ("[T3: this thread's tools
+changed before this turn. Now on: Gmail.]", `withToolsNote`, kept in
+`<state>/personal/thread-tools-notes.json` until a turn takes it), so the agent knows the tools are
+there. An agent changing its own thread mid-turn gets the reply "Turned on for this thread from
+your next turn: Gmail. Finish this turn; a follow-up turn starts automatically with it loaded."; if
+nothing is queued when its turn ends, a follow-up "Tools now on: Gmail. Continue where you left
+off." starts the next turn instead of the note, shown as the quiet row "🔧 Gmail turned on by the
+agent". An agent changing another working thread gets "… The thread is working; it applies when its
+turn ends." A worker gets its caller's switches at `t3_thread_launch`; to give it others, launch it
+without a message, set its tools, then send the task.
 
 Fresh threads outside an agent: a scheduled task's launch takes the switches `scheduled` maps to
 its id. Code outside T3 uses `bin/t3-tools`: `overrides --set email --on slack` prints the
 `toolOverrides` for its own `thread.create`; `set-tools --thread <id> --on gmail --set email
---token-file <path>` sets an idle thread's switches through `POST /api/personal/thread-tools/thread`
-(operate scope); `sets`, `define-set` and `servers` read and edit the file.
+--token-file <path>` sets a thread's switches through `POST /api/personal/thread-tools/thread`
+(operate scope; a working thread's wait for its turn end), the route the picker uses too, and
+whose GET reads the thread's waiting change; `sets`, `define-set` and `servers` read and edit the
+file.
 
 - **Hooks:** web: `chat/ComposerControlsBar.tsx` mounts `PersonalComposerControls`, which renders
-  `ThreadToolsMenu` beside the model picker; the palette's "Thread tools…" submenu and "Default tools…" item (which opens Settings ›
+  `ThreadToolsMenu` beside the model picker; `composerRow`'s `ComposerSendSideControls` renders
+  `PendingToolsChip` beside Send, and `ChatComposer.tsx` passes its send-while-working default
+  through `useFollowUpBehavior` (one line); the palette's "Thread tools…" submenu and "Default tools…" item (which opens Settings ›
   Personal) come through `CommandPalette.tsx`. Server: `server.ts` adds `ThreadToolsHttp.layer` (routes and the
   self-service follower);
   `mcp/resolveAgentTools.ts` calls `withThreadNativeBlocks` (blocks, and T3-managed servers
@@ -1171,15 +1194,21 @@ its id. Code outside T3 uses `bin/t3-tools`: `overrides --set email --on slack` 
   `packages/provider-core/src/server/mcpSession.ts` adds the optional `nativeBlocks` field to
   `McpProviderSessionTools`, the one value the server hands each adapter, and `thread_tools` to
   `CODEX_DIRECT_ONLY_T3_TOOLS`, the one list that puts a T3 tool on Codex's direct registration
-  (`CodexAdapter.test.ts` spells that list out).
+  (`CodexAdapter.test.ts` spells that list out). `Orchestrator.ts`: `startNextQueuedRun` returns
+  while `Personal.holdsQueue` (the waiting change), and the `thread.tool-overrides.set` guard
+  counts active runs only, not queued ones. Queued runs and the tools guard live only in the
+  orchestrator, under its thread lock.
 - **Tests:** `threadTools.test.ts` (blocks, listing, defaults, sizes), `selfService.test.ts` (the
   off clause and its cap, names and sets, scheduled launch switches, pending-then-apply with the
-  follow-up and its row, another working thread refused, a T3-managed server),
+  follow-up and its row, a change pending through the turn and flipped back, applied at the turn
+  boundary with the queued message started and the note taken once, the note waiting for the
+  next turn, a refused change releasing the queue, a T3-managed server),
   `allProviders.test.ts` (the estimator and its calibration, estimate against count, Codex's
   server list and HTTP config keys, the can't-switch rows and refusals, the providers' MCP files,
-  `thread_tools` listed where T3 defers), web `defaultTools.test.ts` (up front per provider).
+  `thread_tools` listed where T3 defers), web `defaultTools.test.ts` (up front per provider) and
+  `pendingTools.test.ts` (a send while a change waits queues, Steer now, its reset).
 
-Files: `apps/server/src/personal/threadTools/`, `apps/web/src/personal/threadTools/`, `bin/t3-tools`, `apps/web/src/components/chat/ComposerControlsBar.tsx`, `apps/web/src/components/CommandPalette.tsx`, `apps/server/src/server.ts`, `apps/server/src/mcp/resolveAgentTools.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/mcp/McpToolExposure.ts`, `apps/server/src/scheduledTasks/ScheduledTaskService.ts`, `apps/server/src/provider/agentContextBudget.json`, `apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts`, `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterSupport.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts`, `packages/provider-core/src/server/mcpSession.ts`
+Files: `apps/server/src/personal/threadTools/`, `apps/web/src/personal/threadTools/`, `bin/t3-tools`, `apps/web/src/components/chat/ComposerControlsBar.tsx`, `apps/web/src/components/CommandPalette.tsx`, `apps/server/src/server.ts`, `apps/server/src/mcp/resolveAgentTools.ts`, `apps/server/src/mcp/McpHttpServer.ts`, `apps/server/src/mcp/McpToolExposure.ts`, `apps/server/src/scheduledTasks/ScheduledTaskService.ts`, `apps/server/src/provider/agentContextBudget.json`, `apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts`, `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterSupport.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts`, `apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts`, `packages/provider-core/src/server/mcpSession.ts`, `apps/server/src/orchestration-v2/Orchestrator.ts`, `apps/web/src/components/chat/ChatComposer.tsx`
 
 ### `memoryRecall`
 
