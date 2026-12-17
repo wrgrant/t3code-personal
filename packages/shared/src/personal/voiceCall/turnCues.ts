@@ -85,8 +85,11 @@ export interface TurnCues {
   readonly userSpeechStarted: () => void;
   /** William stopped talking (an utterance ended, or a noise too short to be one). */
   readonly userSpeechEnded: () => void;
-  /** The server accepted a final turn and sent it on. */
-  readonly turnAccepted: () => void;
+  /**
+   * The server accepted a final turn and sent it on. `reacted`: the voice track already
+   * acknowledged it, so no "received" cue plays.
+   */
+  readonly turnAccepted: (reacted?: boolean) => void;
   /** The utterance wasn't a turn (echo, nothing heard, muted). */
   readonly turnRejected: () => void;
   /** Real reply audio is about to play: any cue stops first. */
@@ -248,11 +251,11 @@ export function createTurnCues(input: {
       // A noise or a piece that isn't a turn: the silence clock restarts if a reply is pending.
       armSilence();
     },
-    turnAccepted: () => {
+    turnAccepted: (reacted = false) => {
       stopCue("superseded");
       clearGrace();
       turnOpen = true;
-      awaitingFirstAudio = true;
+      awaitingFirstAudio = !reacted;
       waitingUsed = false;
       if (userTalking) return;
       grace = timers.setTimeout(() => {

@@ -16,6 +16,7 @@ import {
   DEFAULT_FAST_ANSWERS,
   DEFAULT_KEEP_CALL_AUDIO,
   DEFAULT_TURN_CUES,
+  DEFAULT_VOICE_REACTIONS,
   END_OF_TURN_CHOICES_MS,
   type VoiceCallEngine,
   VOICE_CALL_ENGINES,
@@ -39,6 +40,9 @@ export function VoiceCallSection() {
   );
   const keepCallAudio = useVoiceCallSettings(
     (settings) => settings.keepCallAudio ?? DEFAULT_KEEP_CALL_AUDIO,
+  );
+  const voiceReactions = useVoiceCallSettings(
+    (settings) => settings.voiceReactions ?? DEFAULT_VOICE_REACTIONS,
   );
   const labels: Record<VoiceCallEngine, string> = {
     codex: gt`Codex subscription`,
@@ -122,6 +126,20 @@ export function VoiceCallSection() {
             checked={fastAnswers}
             aria-label={gt`Fast answers`}
             onCheckedChange={(enabled) => useVoiceCallSettings.setState({ fastAnswers: enabled })}
+          />
+        }
+      />
+      <SettingsRow
+        id="personal-voice-call-reactions"
+        title={gt`Voice reactions`}
+        description={gt`Local voice only. Claude Haiku, on your Claude sign-in, says one short line showing it heard each turn ("Got it, asking about the build") while the agent works. It never answers or promises results, and your words still go to the agent exactly as said. When it is slow, the usual "Got it" cue plays instead. Applies from your next call. Shared with the phone.`}
+        control={
+          <Switch
+            checked={voiceReactions}
+            aria-label={gt`Voice reactions`}
+            onCheckedChange={(enabled) =>
+              useVoiceCallSettings.setState({ voiceReactions: enabled })
+            }
           />
         }
       />

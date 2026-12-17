@@ -32,6 +32,12 @@ export interface VoiceSettings {
    */
   readonly fastAnswers: boolean;
   /**
+   * Voice reactions on a local call: a fast cloud model (Haiku, on the signed-in Claude CLI) says
+   * one short acknowledgement of each turn while the agent works (`voiceBrain.ts` on the server).
+   * The turn still goes to the thread verbatim. On by default; off, the call is as before.
+   */
+  readonly voiceReactions: boolean;
+  /**
    * The local call's voice: the model and voice chosen under Settings › Voice › Read aloud when it
    * reads with a local model, sent here by the desktop. "" speaks with Kokoro.
    */
@@ -53,6 +59,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   turnCues: true,
   dynamicTurn: true,
   fastAnswers: false,
+  voiceReactions: true,
   localVoiceModel: "",
   localVoice: "",
   keepCallAudio: true,
@@ -74,6 +81,8 @@ export function readVoiceSettings(raw: unknown, base: VoiceSettings = DEFAULT_VO
     turnCues: typeof value.turnCues === "boolean" ? value.turnCues : base.turnCues,
     dynamicTurn: typeof value.dynamicTurn === "boolean" ? value.dynamicTurn : base.dynamicTurn,
     fastAnswers: typeof value.fastAnswers === "boolean" ? value.fastAnswers : base.fastAnswers,
+    voiceReactions:
+      typeof value.voiceReactions === "boolean" ? value.voiceReactions : base.voiceReactions,
     localVoiceModel: voiceName(value.localVoiceModel) ?? base.localVoiceModel,
     localVoice: voiceName(value.localVoice) ?? base.localVoice,
     keepCallAudio:

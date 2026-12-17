@@ -26,6 +26,8 @@ export const DEFAULT_DYNAMIC_TURN = true;
 export const DEFAULT_FAST_ANSWERS = false;
 /** Keep call audio for tuning the turn judge (the voice turn lab). On by default. */
 export const DEFAULT_KEEP_CALL_AUDIO = true;
+/** Voice reactions: on a local call, a fast model acknowledges each turn. On by default. */
+export const DEFAULT_VOICE_REACTIONS = true;
 
 export interface VoiceCallSettings {
   readonly engine: VoiceCallEngine;
@@ -39,6 +41,8 @@ export interface VoiceCallSettings {
   readonly fastAnswers?: boolean;
   /** His mic audio is kept on the server for the voice turn lab; older saved settings lack it. */
   readonly keepCallAudio?: boolean;
+  /** A fast model acknowledges each turn on a local call; older saved settings lack it. */
+  readonly voiceReactions?: boolean;
 }
 
 export const useVoiceCallSettings = create<VoiceCallSettings>()(
@@ -50,6 +54,7 @@ export const useVoiceCallSettings = create<VoiceCallSettings>()(
       dynamicTurn: DEFAULT_DYNAMIC_TURN,
       fastAnswers: DEFAULT_FAST_ANSWERS,
       keepCallAudio: DEFAULT_KEEP_CALL_AUDIO,
+      voiceReactions: DEFAULT_VOICE_REACTIONS,
     }),
     {
       name: "t3-personal:voice-call-settings",
