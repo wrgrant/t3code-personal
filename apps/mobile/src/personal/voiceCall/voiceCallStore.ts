@@ -37,7 +37,7 @@ export type PhoneCallState = VoiceCallState<ScopedThreadRef> & {
   readonly engine: VoiceCallEngine;
   /** The pause before sending, in ms (0.5–3 s). */
   readonly pauseMs: number;
-  /** Finished sentences go sooner than the pause, which stays the ceiling (the shared setting). */
+  /** The words judge the wait: short answers sooner than the pause, trailing thoughts longer (the shared setting). */
   readonly dynamicTurn: boolean;
   /** Spoken turns run at low effort and answer first (the shared setting); off by default. */
   readonly fastAnswers: boolean;

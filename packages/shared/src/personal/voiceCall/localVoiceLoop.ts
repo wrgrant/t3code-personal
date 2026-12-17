@@ -56,8 +56,8 @@ export function createLocalVoiceLoop(input: {
   /** Silence that ends an utterance; omitted, the detector's default. */
   readonly endSilenceMs?: number | undefined;
   /**
-   * Dynamic end of turn (`turnEnd.ts`): at a short pause the words so far are heard and judged,
-   * and a finished thought ends the turn sooner than `endSilenceMs`, which stays the ceiling.
+   * Dynamic end of turn (`turnEnd.ts`): at a short pause the words so far are heard and judged; a
+   * short finished answer ends the turn sooner than `endSilenceMs`, a long or trailing one later.
    */
   readonly dynamicTurn?: boolean | undefined;
   readonly pollMs?: number;
@@ -137,7 +137,7 @@ export function createLocalVoiceLoop(input: {
       });
   };
 
-  let ceilingMs = input.endSilenceMs ?? DEFAULT_END_SILENCE_MS;
+  let endSilenceMs = input.endSilenceMs ?? DEFAULT_END_SILENCE_MS;
   /** Posts one piece of what he said; pieces go one at a time, in order, as the server joins them. */
   const post = (
     pcm: Float32Array,
@@ -175,7 +175,7 @@ export function createLocalVoiceLoop(input: {
         const soFar = result?.soFar;
         detector.judgePause(
           pauseId,
-          soFar === undefined ? ceilingMs : turnWaitMs(soFar, ceilingMs),
+          soFar === undefined ? endSilenceMs : turnWaitMs(soFar, endSilenceMs),
         );
       }),
     // Ducked at once, so even the 100 ms before barge-in confirms him isn't talked over.
@@ -274,7 +274,7 @@ export function createLocalVoiceLoop(input: {
       if (!stopped) detector.push(chunk);
     },
     setEndSilenceMs: (ms) => {
-      ceilingMs = ms;
+      endSilenceMs = ms;
       detector.setEndSilenceMs(ms);
     },
     quietCues: () => cues?.cancel("muted"),

@@ -1281,16 +1281,19 @@ option's number or label answers a question. Anything unclear is asked again, ne
   from when the client's mic heard him stop; words landing within 1.5 s of that are the late
   transcript of what he already said. Nothing is spoken while he is talking.
 - **Dynamic end of turn** (Settings › Personal › Voice calls › Dynamic, `dynamicTurn` in the
-  shared voice settings, on by default, applies from the next call): the words decide the wait,
-  and the pause is the ceiling. `turnEnd.ts` (shared) judges the transcript's tail: a finished
-  sentence or question waits 0.5 s, no clear sign 1 s, trailing words (a filler, "and", "the",
-  "I want you to", "you know", an ellipsis or comma) the whole pause. The server's call judges each
-  finished utterance (Codex, OpenAI key). The local loop sends what it heard at 0.3 s of silence
-  as a piece of the turn; the server transcribes it with fillers kept and returns `soFar`, the
-  client judges it, and the detector ends the turn once the silence reaches the judged wait (an
-  empty last piece, nothing to transcribe). Fillers leave the message itself (`clean`). A thinking
-  pause after a finished sentence longer than 0.5 s sends that sentence on its own; what follows
-  goes as the next message. Receipt: `outputs/t3-personal-dynamic-turn/` in the vault. Only replies from his own runs (started by the call's `personal-voice:` messages, or
+  shared voice settings, on by default, applies from the next call): the words decide the wait.
+  `turnEnd.ts` (shared) judges the transcript's tail. A short turn (12 words or fewer) waits less
+  than the pause: 0.5 s when finished, 1 s with no clear sign. A longer turn is William thinking out
+  loud, and the transcriber puts a period at every pause, so a sentence end there waits at least
+  the pause and 2 s. Trailing words (a filler, "and", "so", "but", "like", "and then", "or are we",
+  "I want you to", an ellipsis or comma), or a long turn's unpunctuated fragment, wait at least the
+  pause and 3 s. The server's call judges each finished utterance (Codex, OpenAI key). The local
+  loop sends what it heard at 0.3 s of silence as a piece of the turn; the server transcribes it
+  with fillers kept and returns `soFar`, the client judges it, and the detector ends the turn once
+  the silence reaches the judged wait (an empty last piece, nothing to transcribe). A local turn
+  that still ends on trailing words (an older phone build caps the wait at the pause) is held by
+  the server for 3 s from the last words heard (`JOIN_TRAILING_MS`), and the next turn joins it
+  as one message. Fillers leave the message itself (`clean`). Receipt: `outputs/t3-personal-dynamic-turn/` in the vault. Only replies from his own runs (started by the call's `personal-voice:` messages, or
   spoken into by him) are read out during his exchange; other agents' and workers' updates are
   held and offered once his run finishes ("Two updates came in. Want them?"; yes reads, no drops).
 - **Fast answers** (Settings › Personal › Voice calls › Fast answers, `fastAnswers` in the shared

@@ -6,6 +6,8 @@ import {
   type CallState,
   DROPPED_HANGUP_MS,
   initialCallState,
+  isSpeaking,
+  JOIN_TRAILING_MS,
   MIC_SPEAKING_TTL_MS,
   onEngineEvent,
   onMicActivity,
@@ -20,6 +22,13 @@ import {
  * segment and late, so a gap between them is no proof William stopped talking. The client's mic
  * says when he is speaking; these tests replay event sequences with fake times, never audio.
  */
+
+/** Real turns from a local call that went to the thread split mid-thought. */
+const SPLIT_UTT6 =
+  "you know, because basically the the curvature that you've kind of started with is only getting refined over time. It's probably not like ridiculously changing, you know what I mean? Except for when it does, like when you turn the wheel and then.";
+const SPLIT_UTT7 =
+  "And the model decides that it's going to yeah. Change because you started to turn left, and so now instead of going straight into the into the fence, it's now going to take the left turn, like that kind of thing.";
+const SPLIT_OR_ARE_WE = "Of the clothoid task calculator in real time, or are we";
 
 const codexCall = () => initialCallState(0, undefined, true, { endOfTurnMs: 1_500 });
 
@@ -237,16 +246,107 @@ describe("dynamic end of turn: the words say how long to wait", () => {
     assert.deepStrictEqual(run(state, 1_250, 3_000).sent, [{ at: 2_000, text: "run the tests" }]);
   });
 
-  it("never waits longer than his pause, and off it always waits the pause", () => {
+  it("never makes a short answer wait longer than his pause, and off it always waits the pause", () => {
     let state = mic(dynamicCall(750), true, 900);
-    state = heard(state, "I want you to", 1_000);
-    state = finished(state, "I want you to", 1_100);
+    state = heard(state, "run the tests", 1_000);
+    state = finished(state, "run the tests", 1_100);
     state = mic(state, false, 1_300);
-    assert.deepStrictEqual(run(state, 1_250, 3_000).sent, [{ at: 1_750, text: "I want you to" }]);
+    assert.deepStrictEqual(run(state, 1_250, 3_000).sent, [{ at: 1_750, text: "run the tests" }]);
     let fixed = mic(codexCall(), true, 900);
     fixed = heard(fixed, "Run the tests.", 1_000);
     fixed = finished(fixed, "Run the tests.", 1_100);
     fixed = mic(fixed, false, 1_300);
     assert.deepStrictEqual(run(fixed, 1_250, 4_000).sent, [{ at: 2_500, text: "Run the tests." }]);
+  });
+});
+
+describe("long turns on a Codex call: thinking out loud isn't cut at a breath", () => {
+  const dynamicCall = () =>
+    initialCallState(0, undefined, true, { endOfTurnMs: 1_500, dynamicTurn: true });
+
+  it("waits 3 s after trailing words, so the rest of the sentence joins", () => {
+    // A real turn that went out as two messages, cut after "and then." at a 1.5 s pause.
+    let state = mic(dynamicCall(), true, 900);
+    state = heard(state, SPLIT_UTT6, 1_000);
+    state = finished(state, SPLIT_UTT6, 1_100);
+    state = mic(state, false, 1_300);
+    let ran = run(state, 1_250, 3_750);
+    assert.deepStrictEqual(ran.sent, [], "not cut at 1.5 s, nor at 2.5 s");
+    state = mic(ran.state, true, 3_800);
+    state = heard(state, " the model decides to change.", 4_500);
+    state = mic(state, false, 4_800);
+    state = finished(state, "the model decides to change.", 4_800);
+    ran = run(state, 4_000, 9_000);
+    assert.strictEqual(ran.sent.length, 1);
+    assert.match(ran.sent[0]!.text, /turn the wheel and then\. the model decides to change\.$/);
+  });
+
+  it("waits 2 s after a long turn's sentence end, not half a second", () => {
+    let state = mic(dynamicCall(), true, 900);
+    state = heard(state, SPLIT_UTT7, 1_000);
+    state = finished(state, SPLIT_UTT7, 1_100);
+    state = mic(state, false, 1_300);
+    // He stopped at 1 000: sent at the first tick 2 s later, not at 1 500.
+    assert.deepStrictEqual(run(state, 1_250, 4_000).sent, [{ at: 3_000, text: SPLIT_UTT7 }]);
+  });
+});
+
+describe("local calls: the server joins a turn the client closed on trailing words", () => {
+  // The local engine ends turns itself, so the call has no end-of-turn wait of its own.
+  const localCall = () =>
+    initialCallState(0, undefined, false, { endOfTurnMs: 0, joinTrailingMs: JOIN_TRAILING_MS });
+
+  it("sends a finished turn at once", () => {
+    const step = onEngineEvent(
+      heard(localCall(), " Run the tests.", 1_000),
+      { type: "delegation", id: "utt-1", offsetMs: 0, text: "Run the tests." },
+      undefined,
+      1_000,
+    );
+    assert.deepStrictEqual(acts(step.outputs), ["Run the tests."]);
+    assert.deepStrictEqual(
+      acts(
+        onEngineEvent(
+          localCall(),
+          { type: "delegation", id: "utt-2", offsetMs: 0, text: SPLIT_UTT7 },
+          undefined,
+          1_000,
+        ).outputs,
+      ),
+      [SPLIT_UTT7],
+    );
+  });
+
+  it("holds a turn that ends on trailing words, and joins the next turn into one message", () => {
+    // The client closed utt-6 at its pause; William went on 2.5 s later.
+    let state = heard(localCall(), ` ${SPLIT_UTT6}`, 1_000);
+    state = finished(state, SPLIT_UTT6, 2_500, "utt-6");
+    let ran = run(state, 2_500, 5_250);
+    assert.deepStrictEqual(ran.sent, [], "held for the rest of the thought");
+    assert.isTrue(isSpeaking(ran.state, 5_250), "nothing is said over the held turn");
+    // A piece of his next words arrives: the hold counts from them.
+    state = heard(ran.state, " And the model decides", 5_000);
+    ran = run(state, 5_250, 7_750);
+    assert.deepStrictEqual(ran.sent, []);
+    state = heard(ran.state, " to change.", 7_800);
+    // The rest of the thought ends finished: both go as one message, at once.
+    const step = onEngineEvent(
+      state,
+      { type: "delegation", id: "utt-7", offsetMs: 0, text: "And the model decides to change." },
+      undefined,
+      7_900,
+    );
+    assert.deepStrictEqual(acts(step.outputs), [`${SPLIT_UTT6} And the model decides to change.`]);
+  });
+
+  it("sends the held words when nothing follows within the hold", () => {
+    let state = heard(
+      localCall(),
+      " Of the clothoid task calculator in real time, or are we",
+      1_000,
+    );
+    state = finished(state, SPLIT_OR_ARE_WE, 2_500);
+    const ran = run(state, 2_500, 6_000);
+    assert.deepStrictEqual(ran.sent, [{ at: 5_500, text: SPLIT_OR_ARE_WE }]);
   });
 });

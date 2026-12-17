@@ -695,7 +695,7 @@ describe("the local voice loop", () => {
     vi.useRealTimers();
   });
 
-  it("with dynamic end of turn, waits the whole pause after trailing words", async () => {
+  it("with dynamic end of turn, waits 3 s after trailing words, past the 1.5 s pause", async () => {
     vi.useFakeTimers();
     const posts: Array<string> = [];
     const loop = createLocalVoiceLoop({
@@ -715,7 +715,7 @@ describe("the local voice loop", () => {
     });
     for (let index = 0; index < 10; index++) loop.push(quiet());
     for (let index = 0; index < 10; index++) loop.push(normal());
-    for (let index = 0; index < 14; index++) {
+    for (let index = 0; index < 29; index++) {
       loop.push(quiet());
       await vi.advanceTimersByTimeAsync(0);
     }

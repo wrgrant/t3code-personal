@@ -18,9 +18,11 @@ import {
   DEFAULT_END_OF_TURN_MS,
   DELEGATION_WAIT_MS,
   IDLE_HANGUP_MS,
+  JOIN_TRAILING_MS,
   PROGRESS_EVERY_MS,
 } from "./callSession.ts";
 import type { VoiceEngine, VoiceEngineEvent } from "./engine.ts";
+import { DYNAMIC_UNFINISHED_MS } from "@t3tools/shared/personal/voiceCall";
 import { isFastCall, resetFastTurns, turnModelSelection } from "./fastTurn.ts";
 import { initialRelayState, type RelayState } from "./relay.ts";
 
@@ -35,7 +37,7 @@ const EFFORT_DESCRIPTOR = {
 };
 
 /** A voice engine that records what the broker tells it and lets the test speak for OpenAI. */
-function fakeEngine(finalTranscripts = false) {
+function fakeEngine(finalTranscripts = false, endpointsItself = false) {
   /** What the voice was told to say; `exact` only on a fixed line said word for word. */
   const said: Array<{ text: string; delegationId: string | null; exact?: true }> = [];
   const instructions: string[] = [];
@@ -48,6 +50,8 @@ function fakeEngine(finalTranscripts = false) {
     needsApiKey: true,
     // Codex's way: every finished utterance is sent, so unsent words are a request in progress.
     finalTranscripts,
+    // The local engine's way: the client finds the end of each turn.
+    ...(endpointsItself ? { endpointsItself } : {}),
     start: ({ apiKey, sdpOffer }) =>
       Effect.sync(() => {
         starts.push({ apiKey: apiKey ?? "", sdpOffer });
@@ -88,10 +92,11 @@ const setup = (
     apiKey?: string | null;
     finalTranscripts?: boolean;
     fastAnswers?: boolean;
+    endpointsItself?: boolean;
   } = {},
 ) =>
   Effect.gen(function* () {
-    const fake = fakeEngine(options.finalTranscripts === true);
+    const fake = fakeEngine(options.finalTranscripts === true, options.endpointsItself === true);
     const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
     const dispatched: VoiceDispatch[] = [];
     const records: CallSnapshot[] = [];
@@ -538,10 +543,49 @@ describe("voice call broker", () => {
       assert.strictEqual(dispatched.length, 0);
       yield* broker.micActivity("live_1", false);
       yield* settle;
+      // "I want you to" trails off: it waits 3 s, past his 1.5 s pause.
       yield* TestClock.adjust(DEFAULT_END_OF_TURN_MS + 300);
+      yield* settle;
+      assert.strictEqual(dispatched.length, 0);
+      yield* TestClock.adjust(DYNAMIC_UNFINISHED_MS - DEFAULT_END_OF_TURN_MS);
       yield* settle;
       assert.strictEqual(dispatched.length, 1);
       assert.isFalse(yield* broker.micActivity("no-such-call", true));
+    }),
+  );
+
+  it.effect("joins a turn an engine closed itself on trailing words into the next one", () =>
+    Effect.gen(function* () {
+      const { broker, fake, dispatched, settle } = yield* setup({ endpointsItself: true });
+      yield* broker.start("thread-1", "offer", "openai");
+      fake.emit({ type: "delegation", id: "utt-1", offsetMs: 0, text: "Run the tests." });
+      yield* settle;
+      assert.strictEqual(dispatched.length, 1, "a finished turn goes at once");
+      fake.emit({
+        type: "delegation",
+        id: "utt-2",
+        offsetMs: 0,
+        text: "Except for when it does, like when you turn the wheel and then.",
+      });
+      yield* settle;
+      yield* TestClock.adjust(JOIN_TRAILING_MS - 500);
+      yield* settle;
+      assert.strictEqual(dispatched.length, 1, "trailing words are held");
+      fake.emit({
+        type: "delegation",
+        id: "utt-3",
+        offsetMs: 0,
+        text: "The model changes its mind.",
+      });
+      yield* settle;
+      assert.strictEqual(dispatched.length, 2);
+      const command = dispatched[1];
+      assert.strictEqual(command?.type, "message.dispatch");
+      if (command?.type !== "message.dispatch") return;
+      assert.match(
+        JSON.stringify(command),
+        /turn the wheel and then\. The model changes its mind\./,
+      );
     }),
   );
 

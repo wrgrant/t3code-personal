@@ -259,14 +259,21 @@ describe("dynamic end of turn in the detector", () => {
     expect(events).toEqual(["start", "pause 1", "end"]);
   });
 
-  it("never waits longer than the pause, whatever the judgment", () => {
+  it("keeps the turn open past the pause when the words trail off", () => {
     const { detect, events, feed } = dynamic();
-    detect.setEndSilenceMs(800);
+    // "…when you turn the wheel and then." was judged trailing: 3 s, not the 1.5 s pause.
     feed(0.002, 10);
     feed(0.2, 10);
     feed(0.002, 3);
     detect.judgePause(1, 3_000);
-    feed(0.002, 5);
-    expect(events).toEqual(["start", "pause 1", "end"]);
+    feed(0.002, 26);
+    expect(events).toEqual(["start", "pause 1"]);
+    // He goes on at 2.9 s: the same turn.
+    feed(0.2, 10);
+    feed(0.002, 3);
+    expect(events).toEqual(["start", "pause 1", "pause 2"]);
+    detect.judgePause(2, 500);
+    feed(0.002, 2);
+    expect(events).toEqual(["start", "pause 1", "pause 2", "end"]);
   });
 });

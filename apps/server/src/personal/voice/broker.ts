@@ -20,6 +20,7 @@ import {
   DEFAULT_END_OF_TURN_MS,
   heldWords,
   initialCallState,
+  JOIN_TRAILING_MS,
   MAX_CALL_MS,
   onEngineEvent,
   onMicActivity,
@@ -334,6 +335,8 @@ export function makeVoiceBroker(deps: BrokerDeps) {
       state: initialCallState(startedAt, relay, engine.finalTranscripts === true, {
         // The local engine already waited this long in the renderer before sending the words.
         endOfTurnMs: engine.endpointsItself === true ? 0 : endOfTurnMs,
+        // …but a turn it closed on trailing words waits for the rest of the thought.
+        joinTrailingMs: engine.endpointsItself === true ? JOIN_TRAILING_MS : 0,
         // Only a billed engine has a ceiling; the idle guard ends a forgotten call.
         maxCallMs: engine.needsApiKey ? MAX_CALL_MS : null,
         dynamicTurn,

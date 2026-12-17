@@ -30,7 +30,7 @@ export interface VoiceCallSettings {
   readonly endOfTurnMs?: number;
   /** Short spoken cues on a local call; older saved settings lack it. */
   readonly turnCues?: boolean;
-  /** Finished sentences go sooner than the pause, which stays the ceiling; older settings lack it. */
+  /** The words judge the wait: short answers sooner than the pause, trailing thoughts longer; older settings lack it. */
   readonly dynamicTurn?: boolean;
   /** Spoken turns run at low effort and answer first; older saved settings lack it. */
   readonly fastAnswers?: boolean;

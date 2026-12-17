@@ -1,5 +1,5 @@
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
-import { MIC_QUIET_HANG_MS, turnWaitMs } from "@t3tools/shared/personal/voiceCall";
+import { MIC_QUIET_HANG_MS, trailsOff, turnWaitMs } from "@t3tools/shared/personal/voiceCall";
 
 import type { VoiceEngineEvent } from "./engine.ts";
 import {
@@ -30,6 +30,12 @@ export const MAX_CALL_MS = 30 * 60_000;
  * words that follow join the same message. Each call can set its own (Settings › Personal).
  */
 export const DEFAULT_END_OF_TURN_MS = 1_500;
+/**
+ * An engine that ends turns itself (local) already waited out his pause. A turn it closed on
+ * trailing words ("…and then", "or are we") is held this much longer, counted from the last words
+ * heard, so the rest of the thought joins it as one message instead of arriving as the next.
+ */
+export const JOIN_TRAILING_MS = 3_000;
 /** A follow-up the agent asked for on a fast call (`[[continue: …]]`) reads this way in the thread. */
 export const FOLLOW_UP_PREFIX = "Follow-up from the voice call: ";
 /** Commands the call sends carry ids with this prefix, so the call knows its own runs. */
@@ -113,13 +119,15 @@ export interface CallState {
   readonly carry: string;
   /** End-of-turn wait; 0 when the engine already waited (local finds pauses itself). */
   readonly endOfTurnMs: number;
+  /** With no end-of-turn wait: how long a turn closed on trailing words waits to be joined. */
+  readonly joinTrailingMs: number;
   /**
    * Dynamic end of turn: finished words wait less than `endOfTurnMs`, trailing ones all of it
    * (`turnWaitMs`). Off, every turn waits the whole window.
    */
   readonly dynamicTurn: boolean;
-  /** Finished words waiting out the end-of-turn window; later words join them. */
-  readonly settling: { readonly id: string; readonly text: string } | null;
+  /** Finished words waiting out the end-of-turn window, since `at`; later words join them. */
+  readonly settling: { readonly id: string; readonly text: string; readonly at: number } | null;
   /** Runs William started or spoke into; their replies are his answers. */
   readonly ownRunIds: ReadonlySet<string>;
   readonly liveOwnRunIds: ReadonlySet<string>;
@@ -139,6 +147,7 @@ export interface CallState {
 
 export interface CallOptions {
   readonly endOfTurnMs?: number;
+  readonly joinTrailingMs?: number;
   readonly dynamicTurn?: boolean;
   readonly maxCallMs?: number | null;
   /** Words a cut-off call held, when this call continues it. */
@@ -153,6 +162,7 @@ export function initialCallState(
 ): CallState {
   return {
     endOfTurnMs: options.endOfTurnMs ?? 0,
+    joinTrailingMs: options.joinTrailingMs ?? 0,
     dynamicTurn: options.dynamicTurn ?? false,
     maxCallMs: options.maxCallMs === undefined ? MAX_CALL_MS : options.maxCallMs,
     settling: null,
@@ -269,6 +279,7 @@ function quietFor(state: CallState, now: number): number {
 
 /** How long the settling words wait: judged from the words when dynamic, else the whole window. */
 export function settleWaitMs(state: CallState): number {
+  if (state.endOfTurnMs <= 0) return state.joinTrailingMs;
   if (!state.dynamicTurn || state.settling === null) return state.endOfTurnMs;
   return turnWaitMs(state.settling.text, state.endOfTurnMs);
 }
@@ -327,8 +338,8 @@ export function onReconnected(state: CallState, now: number): CallStep {
 }
 
 /**
- * A finished utterance. With an end-of-turn window it waits for more words (they join it);
- * otherwise it goes to the thread now.
+ * A finished utterance. With an end-of-turn window it waits for more words (they join it). An
+ * engine that waited itself sends it now, unless it trails off: then it waits `joinTrailingMs`.
  */
 function heardUtterance(state: CallState, id: string, rawText: string, now: number): CallStep {
   // Words a dropped connection held open his next turn.
@@ -336,12 +347,14 @@ function heardUtterance(state: CallState, id: string, rawText: string, now: numb
   if (state.carry !== "") state = { ...state, carry: "" };
   // A cough or a throat clear alone isn't a turn.
   if (text === "") return { state, outputs: [] };
-  if (state.endOfTurnMs <= 0) return actOn(state, id, text, now);
-  const joined = state.settling === null ? text : `${state.settling.text} ${text}`;
-  return {
-    state: { ...state, settling: { id, text: joined.replace(/\s+/g, " ").trim() } },
-    outputs: [],
-  };
+  const joined = (state.settling === null ? text : `${state.settling.text} ${text}`)
+    .replace(/\s+/g, " ")
+    .trim();
+  const settling = { id, text: joined, at: now };
+  if (state.endOfTurnMs > 0) return { state: { ...state, settling }, outputs: [] };
+  if (state.joinTrailingMs > 0 && trailsOff(joined))
+    return { state: { ...state, settling }, outputs: [] };
+  return actOn({ ...state, settling: null }, id, joined, now);
 }
 
 const COUNT_WORDS = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"];
@@ -661,10 +674,13 @@ export function onTick(state: CallState, now: number): CallStep {
     return { ...step, state: { ...step.state, lastUnsentSent: normalized(text) } };
   }
   // William's turn ends once he has been quiet for the window, or for what his words call for.
+  // Held trailing words (an engine that waited itself) count from when they or later words came.
   if (
     state.settling !== null &&
     !(state.finalTranscripts && state.unsent.trim() !== "") &&
-    quietFor(state, now) >= settleWaitMs(state)
+    (state.endOfTurnMs > 0
+      ? quietFor(state, now)
+      : now - Math.max(state.settling.at, state.lastHeardAt)) >= settleWaitMs(state)
   ) {
     const { id, text } = state.settling;
     return actOn({ ...state, settling: null, lastActivityAt: now }, id, text, now);

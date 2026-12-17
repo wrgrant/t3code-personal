@@ -42,8 +42,9 @@ export interface UtteranceDetector {
   readonly setEndSilenceMs: (ms: number) => void;
   /**
    * Dynamic end of turn: the silence that ends the turn at pause `pauseId`, judged from the words
-   * `onPause` sent. Ends the turn at once if he has already been quiet that long; ignored once he
-   * has spoken again (a stale pause).
+   * `onPause` sent; it may be shorter or longer than `endSilenceMs` (a trailing thought waits
+   * longer). Ends the turn at once if he has already been quiet that long; ignored once he has
+   * spoken again (a stale pause).
    */
   readonly judgePause: (pauseId: number, ms: number) => void;
 }
@@ -146,7 +147,7 @@ export function createUtteranceDetector(handlers: {
   readonly onSpeechStart: () => void;
   /** `continues`: a 30 s piece of a turn still going; the turn ends with a piece without it. */
   readonly onUtterance: (pcm: Float32Array, continues: boolean) => void;
-  /** This much silence ends an utterance; a mid-thought pause shorter than it doesn't. */
+  /** This much silence ends an utterance until its words are judged (`judgePause`). */
   readonly endSilenceMs?: number | undefined;
   /** Speech ended, whether or not it was long enough to send. */
   readonly onSpeechEnd?: () => void;
@@ -246,7 +247,7 @@ export function createUtteranceDetector(handlers: {
     },
     judgePause: (id, ms) => {
       if (!inSpeech || !pausing || id !== pauseId) return;
-      judgedChunks = Math.min(endChunks, chunksFor(ms));
+      judgedChunks = chunksFor(ms);
       if (quiet >= judgedChunks) finish();
     },
     push: (chunk) => {

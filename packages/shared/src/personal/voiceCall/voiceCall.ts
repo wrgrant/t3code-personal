@@ -33,9 +33,12 @@ export const PHONE_RING_ROUTE = "/api/personal/phone/ring";
 export { createSpeechActivity, MIC_QUIET_HANG_MS } from "./utteranceDetector.ts";
 export {
   DYNAMIC_COMPLETE_MS,
+  DYNAMIC_LONG_TURN_MS,
   DYNAMIC_PAUSE_MS,
+  DYNAMIC_UNFINISHED_MS,
   DYNAMIC_UNSURE_MS,
   judgeTurnEnding,
+  trailsOff,
   turnWaitMs,
   type TurnEnding,
 } from "./turnEnd.ts";
@@ -311,7 +314,7 @@ export interface CallPlatform<Microphone, EnvironmentId extends string = string>
       readonly onSpeaking: () => void;
       /** The pause that ends an utterance; omitted, the detector's default. */
       readonly endSilenceMs?: number | undefined;
-      /** Finished words end the turn sooner than `endSilenceMs` (`turnEnd.ts`). */
+      /** The words judge the wait: shorter than `endSilenceMs` for a short answer, longer mid-thought (`turnEnd.ts`). */
       readonly dynamicTurn?: boolean | undefined;
       /** Turn cues; omitted, none play. */
       readonly cues?: LocalTurnCueOptions | undefined;

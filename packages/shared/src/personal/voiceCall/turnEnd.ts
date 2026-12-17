@@ -1,16 +1,25 @@
 /**
- * Dynamic end of turn: how long the call waits after William stops, judged from his words. A
- * finished sentence goes fast; trailing words ("um", "and", "I want you to") wait his whole pause.
+ * Dynamic end of turn: how long the call waits after William stops, judged from his words. A short
+ * finished answer goes fast; a long turn is him thinking out loud, and trailing words wait longest.
  * The server's call judges each finished utterance; the local loop judges what it hears at a pause.
  */
 
 /** How the words so far end: a finished thought, a trailing one, or no clear sign either way. */
 export type TurnEnding = "complete" | "unsure" | "unfinished";
 
-/** The wait after a finished thought. Shorter than any engine's own pause finding is pointless. */
+/** The wait after a short finished answer. Shorter than any engine's own pause finding is pointless. */
 export const DYNAMIC_COMPLETE_MS = 500;
-/** The wait when the words give no clear sign (no punctuation, an ordinary last word). */
+/** The wait after a short turn whose words give no clear sign (no punctuation, an ordinary last word). */
 export const DYNAMIC_UNSURE_MS = 1_000;
+/** A turn of more than this many words is him thinking out loud, not a quick answer. */
+export const SHORT_TURN_WORDS = 12;
+/** The least a long turn waits after a sentence end: mid-thought, he pauses longer than 0.5 s. */
+export const DYNAMIC_LONG_TURN_MS = 2_000;
+/**
+ * The least trailing words wait ("and then", "or are we", a fragment): he is mid-sentence and
+ * thinking. On a real call he paused past 1.5 s after "and then" and went on.
+ */
+export const DYNAMIC_UNFINISHED_MS = 3_000;
 /**
  * The local loop sends what it heard at this much silence, so the words are transcribed and judged
  * while he is still quiet; the turn ends when the silence reaches the judged wait.
@@ -66,6 +75,11 @@ const OPEN_WORDS = new Set([
   "between",
   "through",
   "without",
+  "versus",
+  "via",
+  "plus",
+  "which",
+  "whereas",
   "is",
   "are",
   "was",
@@ -125,7 +139,14 @@ const HOLDING_PHRASES = [
   "wait",
   "and then",
   "and also",
+  "and so",
+  "but then",
+  "so then",
   "or maybe",
+  "or is it",
+  "or are we",
+  "or do we",
+  "or should we",
   "what else",
   "the thing is",
   "the question is",
@@ -194,16 +215,22 @@ export function judgeTurnEnding(text: string): TurnEnding {
 }
 
 /**
- * How long William must stay quiet before his turn ends, given his words so far. The pause he set
- * is the ceiling: a trailing thought waits all of it, a finished one much less.
+ * How long William must stay quiet before his turn ends, given his words so far and the pause he
+ * set. A short answer waits less than his pause: 0.5 s when finished, 1 s when unsure. A long
+ * turn waits at least his pause and 2 s, and a trailing thought at least his pause and 3 s; in a
+ * long turn, words that end without punctuation are a trailing fragment ("…that we are. Factoring").
  */
-export function turnWaitMs(text: string, ceilingMs: number): number {
-  switch (judgeTurnEnding(text)) {
-    case "complete":
-      return Math.min(ceilingMs, DYNAMIC_COMPLETE_MS);
-    case "unsure":
-      return Math.min(ceilingMs, DYNAMIC_UNSURE_MS);
-    case "unfinished":
-      return ceilingMs;
-  }
+export function turnWaitMs(text: string, pauseMs: number): number {
+  if (trailsOff(text)) return Math.max(pauseMs, DYNAMIC_UNFINISHED_MS);
+  if (isLongTurn(text)) return Math.max(pauseMs, DYNAMIC_LONG_TURN_MS);
+  const ending = judgeTurnEnding(text);
+  return Math.min(pauseMs, ending === "complete" ? DYNAMIC_COMPLETE_MS : DYNAMIC_UNSURE_MS);
+}
+
+const isLongTurn = (text: string) => wordsOf(text).length > SHORT_TURN_WORDS;
+
+/** Whether the turn stops mid-thought: trailing words, or a long turn's unpunctuated fragment. */
+export function trailsOff(text: string): boolean {
+  const ending = judgeTurnEnding(text);
+  return ending === "unfinished" || (ending === "unsure" && isLongTurn(text));
 }
