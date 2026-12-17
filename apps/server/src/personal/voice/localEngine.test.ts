@@ -7,7 +7,12 @@ import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 
 import { isEcho, joinPiece, makeLocalEngine, SENT_CONFIRMATION } from "./localEngine.ts";
-import { REACTION_GATE, type VoiceBrain } from "./voiceBrain.ts";
+import {
+  makeVoiceBrainBreaker,
+  RATE_LIMIT_COOLDOWN,
+  REACTION_GATE,
+  type VoiceBrain,
+} from "./voiceBrain.ts";
 
 const encoder = new TextEncoder();
 
@@ -490,6 +495,74 @@ describe("local engine", () => {
         assert.isUndefined(heard.reacted);
         assert.deepStrictEqual(asked, []);
       }),
+    );
+
+    it.effect(
+      "never speaks Claude usage-limit text or 429 errors, cools down without stalling, and resumes after cooldown",
+      () =>
+        Effect.gen(function* () {
+          for (const rateLimited of [
+            () => Effect.succeed("You've hit your 5-hour limit · resets 8pm (America/Chicago)"),
+            () => Effect.fail({ message: "API Error: 429 rate_limit_error" }),
+          ] satisfies Array<VoiceBrain["react"]>) {
+            const asked: Array<string> = [];
+            let limited = true;
+            const breaker = makeVoiceBrainBreaker({ defaultCooldown: RATE_LIMIT_COOLDOWN });
+            const brain: VoiceBrain = {
+              provider: "claude",
+              react: (turn) => {
+                asked.push(turn);
+                return limited
+                  ? rateLimited()
+                  : Effect.succeed("Got it, asking the agent about the deploy.");
+              },
+              close: () => undefined,
+            };
+            const local = makeLocalEngine({
+              transcribe: (pcm) => Effect.succeed(new TextDecoder().decode(pcm)),
+              synthesize: (text) => Effect.succeed(encoder.encode(`mp3:${text}`)),
+              brain: Effect.succeed(brain),
+              brainBreaker: breaker,
+            });
+            const call = yield* start(local);
+
+            // Turn 1 hits the limit: never spoken, gives up immediately without waiting REACTION_GATE.
+            const first = yield* call.local.hear(encoder.encode("check why the build failed"));
+            assert.isTrue(first.turn);
+            assert.isUndefined(first.reacted);
+            assert.deepStrictEqual(spoken(call), []);
+            assert.deepStrictEqual(asked, ["check why the build failed"]);
+
+            // Main thread's real reply is completely unaffected.
+            call.session.say("The build failed on a missing import.", "utt-1");
+            assert.deepStrictEqual(spoken(call), ["The build failed on a missing import."]);
+
+            // Turn 2 during cooldown skips immediately without invoking Claude again.
+            const second = yield* call.local.hear(
+              encoder.encode("and check the lint warnings too"),
+            );
+            assert.isTrue(second.turn);
+            assert.isUndefined(second.reacted);
+            assert.deepStrictEqual(asked, ["check why the build failed"]);
+            assert.deepStrictEqual(
+              call.events.filter((event) => event.type === "delegation").map((event) => event.text),
+              ["check why the build failed", "and check the lint warnings too"],
+            );
+
+            // After cooldown expires (advance 6h to cover parsed 8pm reset as well as 15m default), reactions work again.
+            limited = false;
+            yield* TestClock.adjust("6 hours");
+            const thirdFiber = yield* hearing(call, "check whether the deploy succeeded");
+            yield* TestClock.adjust(REACTION_GATE);
+            const third = yield* Fiber.join(thirdFiber);
+            assert.isTrue(third.reacted);
+            assert.deepStrictEqual(asked, [
+              "check why the build failed",
+              "check whether the deploy succeeded",
+            ]);
+            assert.strictEqual(spoken(call).at(-1), "Got it, asking the agent about the deploy.");
+          }
+        }),
     );
   });
 });

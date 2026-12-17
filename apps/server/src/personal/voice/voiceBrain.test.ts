@@ -5,11 +5,18 @@ import * as NodePath from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Logger from "effect/Logger";
+import * as TestClock from "effect/testing/TestClock";
 
 import {
   cleanReaction,
+  isRateLimitError,
+  isRateLimitText,
   makeStreamParser,
+  makeVoiceBrainBreaker,
+  parseRateLimitCooldownMs,
   promisesOutcome,
+  RATE_LIMIT_COOLDOWN,
   reactTo,
   shouldReact,
   startClaudeVoiceBrain,
@@ -133,6 +140,153 @@ describe("reactTo", () => {
       assert.strictEqual(asked, 0);
     }),
   );
+});
+
+describe("rate-limit detection and circuit breaker", () => {
+  it("detects Claude usage-limit text and HTTP/provider rate-limit errors without false-positiving on normal reactions", () => {
+    for (const limitText of [
+      "You've hit your 5-hour limit · resets 8pm (America/Chicago)",
+      "You've hit your limit · resets 5pm",
+      "Claude AI usage limit reached.",
+      "Rate limit exceeded. Please try again later.",
+      "API Error: 429 Too Many Requests",
+      "Error: overloaded_error",
+      "Your credit balance is too low to access the Anthropic API.",
+      "Quota exceeded for this billing period.",
+    ]) {
+      assert.isTrue(isRateLimitText(limitText), limitText);
+      assert.isTrue(isRateLimitError(limitText), limitText);
+      assert.isNull(cleanReaction(limitText), limitText);
+    }
+
+    for (const errorOnly of ["HTTP 429", "overloaded", "rate_limit", "status 529", "quota"]) {
+      assert.isTrue(isRateLimitError(errorOnly), errorOnly);
+    }
+
+    for (const fine of [
+      "Got it, asking the agent about the rate limit bug.",
+      "I'll pass on the quota check to the agent.",
+      "Asking the agent why the server is busy.",
+    ]) {
+      assert.isFalse(isRateLimitText(fine), fine);
+      assert.strictEqual(cleanReaction(fine), fine);
+    }
+  });
+
+  it("parses reset times and retry delays, falling back to null when absent", () => {
+    // 2026-12-17T23:00:00Z is 17:00:00 America/Chicago; 8pm is 3 hours later.
+    const nowMs = Date.parse("2026-12-17T23:00:00Z");
+    assert.strictEqual(
+      parseRateLimitCooldownMs(
+        "You've hit your 5-hour limit · resets 8pm (America/Chicago)",
+        nowMs,
+      ),
+      3 * 60 * 60_000,
+    );
+    assert.strictEqual(parseRateLimitCooldownMs("Retry-After: 120", nowMs), 120_000);
+    assert.strictEqual(
+      parseRateLimitCooldownMs("Please try again in 10 minutes.", nowMs),
+      10 * 60_000,
+    );
+    assert.strictEqual(parseRateLimitCooldownMs("Resets in 1h 30m", nowMs), 90 * 60_000);
+    // Clamped to at least 1 minute.
+    assert.strictEqual(parseRateLimitCooldownMs("Retry-After: 5", nowMs), 60_000);
+    assert.isNull(parseRateLimitCooldownMs("HTTP 429 Too Many Requests", nowMs));
+  });
+
+  it.effect(
+    "trips once with a single warning, skips during cooldown, and resumes after cooldown expires",
+    () =>
+      Effect.gen(function* () {
+        const warnings: Array<unknown> = [];
+        const testLogger = Logger.make((options) => {
+          if (options.logLevel === "Warn") warnings.push(options.message);
+        });
+        const breaker = makeVoiceBrainBreaker();
+        let calls = 0;
+        let failLimit = true;
+        const brain = fakeBrain(() => {
+          calls++;
+          if (failLimit) {
+            return Effect.succeed("You've hit your 5-hour limit · resets in 15m");
+          }
+          return Effect.succeed("Got it, asking the agent about the tests.");
+        });
+
+        const run = (turn: string) =>
+          reactTo(brain, turn, breaker).pipe(Effect.provide(Logger.layer([testLogger])));
+
+        assert.isNull(yield* run("check whether the tests passed"));
+        assert.strictEqual(calls, 1);
+        assert.strictEqual(warnings.length, 1);
+
+        // Subsequent turns during cooldown immediately skip without invoking the client or re-logging.
+        assert.isNull(yield* run("look at the lint errors too"));
+        assert.isNull(yield* run("and check the sidebar rows"));
+        assert.strictEqual(calls, 1);
+        assert.strictEqual(warnings.length, 1);
+
+        // Once cooldown expires, normal reactions work again.
+        failLimit = false;
+        yield* TestClock.adjust(RATE_LIMIT_COOLDOWN);
+        assert.strictEqual(
+          yield* run("check the build status please"),
+          "Got it, asking the agent about the tests.",
+        );
+        assert.strictEqual(calls, 2);
+      }),
+  );
+
+  it.effect("resets cleanly when switching providers or after non-rate-limit recovery", () =>
+    Effect.gen(function* () {
+      const breaker = makeVoiceBrainBreaker();
+      let claudeCalls = 0;
+      const claudeBrain: VoiceBrain = {
+        provider: "claude",
+        react: () => {
+          claudeCalls++;
+          return Effect.fail({ message: "429 Too Many Requests" });
+        },
+        close: () => undefined,
+      };
+      let otherCalls = 0;
+      const otherBrain: VoiceBrain = {
+        provider: "other",
+        react: () => {
+          otherCalls++;
+          return Effect.succeed("Got it, passing that along.");
+        },
+        close: () => undefined,
+      };
+
+      assert.isNull(yield* reactTo(claudeBrain, "check the build please", breaker));
+      assert.strictEqual(claudeCalls, 1);
+      assert.isNull(yield* reactTo(claudeBrain, "check the tests please", breaker));
+      assert.strictEqual(claudeCalls, 1);
+
+      // Switching providers is not blocked by Claude's cooldown and resets the old provider cleanly.
+      assert.strictEqual(
+        yield* reactTo(otherBrain, "check the tests please", breaker),
+        "Got it, passing that along.",
+      );
+      assert.strictEqual(otherCalls, 1);
+      assert.isFalse(breaker.isOpen("claude", 0));
+    }),
+  );
+
+  it("treats stream-json assistant rate_limit errors and limit results as turn errors", () => {
+    const ends: Array<string | null> = [];
+    const parse = makeStreamParser({
+      onText: () => undefined,
+      onTurnEnd: (error) => ends.push(error),
+    });
+    parse(
+      `${JSON.stringify({ type: "assistant", error: "rate_limit" })}\n` +
+        `${JSON.stringify({ type: "result", subtype: "success" })}\n` +
+        `${JSON.stringify({ type: "result", subtype: "success", result: "You've hit your 5-hour limit · resets 8pm" })}\n`,
+    );
+    assert.deepStrictEqual(ends, ["rate_limit", "You've hit your 5-hour limit · resets 8pm"]);
+  });
 });
 
 describe("the CLI stream", () => {

@@ -31,7 +31,11 @@ import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import { initialRelayState, type RelayState } from "./relay.ts";
 import { type LocalVoiceSession, makeLocalEngine } from "./localEngine.ts";
 import { type CallVoicePick, makeCallVoice, planCallVoice } from "./callVoice.ts";
-import { startClaudeVoiceBrain } from "./voiceBrain.ts";
+import {
+  DEFAULT_VOICE_BRAIN_PROVIDER,
+  sharedVoiceBrainBreaker,
+  startClaudeVoiceBrain,
+} from "./voiceBrain.ts";
 import * as LocalSpeechSynthesis from "../../speech/LocalSpeechSynthesis.ts";
 import { removeSpeechFillerWords } from "../../speech/fillerWords.ts";
 import * as SpeechService from "../../speech/SpeechService.ts";
@@ -230,10 +234,17 @@ const make = Effect.gen(function* () {
         })
         .pipe(Effect.mapError((error) => ({ message: error.message }))),
     clean: (text) => removeSpeechFillerWords(text, "en"),
-    // Haiku reacts to each turn on the signed-in Claude CLI; off, or failing, the call is as before.
-    brain: Effect.sync(() =>
-      VoiceSettings.current().voiceReactions ? startClaudeVoiceBrain() : null,
-    ).pipe(Effect.catchCause(() => Effect.succeed(null))),
+    // Haiku reacts to each turn on the signed-in Claude CLI; off, cooling down, or failing, the call is as before.
+    brain: Effect.gen(function* () {
+      if (!VoiceSettings.current().voiceReactions) return null;
+      if (
+        sharedVoiceBrainBreaker.isOpen(DEFAULT_VOICE_BRAIN_PROVIDER, yield* Clock.currentTimeMillis)
+      ) {
+        return null;
+      }
+      return startClaudeVoiceBrain({ breaker: sharedVoiceBrainBreaker });
+    }).pipe(Effect.catchCause(() => Effect.succeed(null))),
+    brainBreaker: sharedVoiceBrainBreaker,
   });
 
   const http = yield* HttpClient.HttpClient;

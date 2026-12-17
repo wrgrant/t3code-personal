@@ -7,7 +7,15 @@ import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 
 import type { VoiceEngine, VoiceEngineEvent, VoiceEngineSession } from "./engine.ts";
-import { REACTION_GATE, reactTo, shouldReact, type VoiceBrain } from "./voiceBrain.ts";
+import {
+  DEFAULT_VOICE_BRAIN_PROVIDER,
+  makeVoiceBrainBreaker,
+  REACTION_GATE,
+  reactTo,
+  shouldReact,
+  type VoiceBrain,
+  type VoiceBrainBreaker,
+} from "./voiceBrain.ts";
 
 /**
  * The on-device engine, $0: the renderer detects each utterance and posts its 16 kHz PCM; the
@@ -121,6 +129,8 @@ export interface LocalEngineDeps {
    * turn still goes to the thread verbatim; a reaction only fills a wait for the agent's reply.
    */
   readonly brain?: Effect.Effect<VoiceBrain | null>;
+  /** Circuit breaker for rate-limited voice brain providers; defaults to one per engine. */
+  readonly brainBreaker?: VoiceBrainBreaker;
 }
 
 /** The broker's spoken confirmation for a sent message; a reaction already said the turn landed. */
@@ -190,6 +200,7 @@ export function joinPiece(held: string, piece: string): string {
 
 export function makeLocalEngine(deps: LocalEngineDeps) {
   const sessions = new Map<string, LocalVoiceSession>();
+  const brainBreaker = deps.brainBreaker ?? makeVoiceBrainBreaker();
   // Turn cue clips by voice and phrase, rendered once per server run and shared by every call.
   const cueClips = new Map<string, Uint8Array>();
   let started = 0;
@@ -379,74 +390,85 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
               );
               const done: LocalHeard = { text: heard, echo, turn: true };
               if (brain === null || !shouldReact(turn)) return Effect.succeed(done);
-              if (brainBusy)
-                return Effect.logInfo("Voice reaction", {
-                  callId: id,
-                  delegationId,
-                  outcome: "skipped-busy",
-                }).pipe(Effect.as(done));
-              const gate = { lines: [] as Array<string>, replied: Deferred.makeUnsafe<void>() };
-              heldForReaction.set(delegationId, gate);
-              // The broker's held lines, after the reaction or instead of it; `say` drops a repeat confirmation.
-              const release = () => {
-                if (heldForReaction.get(delegationId) !== gate) return;
-                heldForReaction.delete(delegationId);
-                for (const line of gate.lines) say(line, delegationId);
-              };
+              const brainProvider = brain.provider ?? DEFAULT_VOICE_BRAIN_PROVIDER;
               return Effect.gen(function* () {
                 const startedAt = yield* Clock.currentTimeMillis;
-                // Haiku starts now, beside the agent; it stays busy until it answers, gate or not.
-                const reaction = Deferred.makeUnsafe<string | null>();
-                let reactionMs: number | null = null;
-                brainBusy = true;
-                yield* reactTo(brain, turn).pipe(
-                  Effect.flatMap((text) =>
-                    Effect.gen(function* () {
-                      reactionMs = (yield* Clock.currentTimeMillis) - startedAt;
-                      Deferred.doneUnsafe(reaction, Effect.succeed(text));
-                    }),
-                  ),
-                  Effect.ensuring(
-                    Effect.sync(() => {
-                      brainBusy = false;
-                    }),
-                  ),
-                  Effect.forkDetach,
-                );
-                // The agent's reply opens the gate early; otherwise it shuts at REACTION_GATE.
-                const replyFirst = yield* Deferred.await(gate.replied).pipe(
-                  Effect.as(true),
-                  Effect.timeoutOrElse({
-                    duration: REACTION_GATE,
-                    orElse: () => Effect.succeed(false),
-                  }),
-                );
-                const ready = Deferred.isDoneUnsafe(reaction)
-                  ? yield* Deferred.await(reaction)
-                  : null;
-                const spoken = !replyFirst && ready !== null && onEvent !== null;
-                yield* Effect.logInfo("Voice reaction", {
-                  callId: id,
-                  delegationId,
-                  gateMs: (yield* Clock.currentTimeMillis) - startedAt,
-                  reactionMs,
-                  outcome: replyFirst
-                    ? "reply-first"
-                    : spoken
-                      ? "spoken"
-                      : reactionMs === null
-                        ? "not-ready"
-                        : "dropped",
-                });
-                if (!spoken) {
-                  release();
+                if (brainBreaker.isOpen(brainProvider, startedAt)) return done;
+                if (brainBusy) {
+                  yield* Effect.logInfo("Voice reaction", {
+                    callId: id,
+                    delegationId,
+                    outcome: "skipped-busy",
+                  });
                   return done;
                 }
-                say(ready);
-                reactedTo.add(delegationId);
-                release();
-                return { ...done, reacted: true };
-              }).pipe(Effect.onInterrupt(() => Effect.sync(() => release())));
+                const gate = { lines: [] as Array<string>, replied: Deferred.makeUnsafe<void>() };
+                heldForReaction.set(delegationId, gate);
+                // The broker's held lines, after the reaction or instead of it; `say` drops a repeat confirmation.
+                const release = () => {
+                  if (heldForReaction.get(delegationId) !== gate) return;
+                  heldForReaction.delete(delegationId);
+                  for (const line of gate.lines) say(line, delegationId);
+                };
+                return yield* Effect.gen(function* () {
+                  // Haiku starts now, beside the agent; it stays busy until it answers, gate or not.
+                  const reaction = Deferred.makeUnsafe<string | null>();
+                  const reactionDropped = Deferred.makeUnsafe<void>();
+                  let reactionMs: number | null = null;
+                  brainBusy = true;
+                  yield* reactTo(brain, turn, brainBreaker).pipe(
+                    Effect.flatMap((text) =>
+                      Effect.gen(function* () {
+                        reactionMs = (yield* Clock.currentTimeMillis) - startedAt;
+                        Deferred.doneUnsafe(reaction, Effect.succeed(text));
+                        if (text === null) Deferred.doneUnsafe(reactionDropped, Effect.void);
+                      }),
+                    ),
+                    Effect.ensuring(
+                      Effect.sync(() => {
+                        brainBusy = false;
+                      }),
+                    ),
+                    Effect.forkDetach,
+                  );
+                  // The agent's reply or a dropped/rate-limited reaction opens the gate early; otherwise it shuts at REACTION_GATE.
+                  const waitOutcome = yield* Effect.raceFirst(
+                    Deferred.await(gate.replied).pipe(Effect.as("reply" as const)),
+                    Deferred.await(reactionDropped).pipe(Effect.as("dropped" as const)),
+                  ).pipe(
+                    Effect.timeoutOrElse({
+                      duration: REACTION_GATE,
+                      orElse: () => Effect.succeed("timeout" as const),
+                    }),
+                  );
+                  const replyFirst = waitOutcome === "reply";
+                  const ready = Deferred.isDoneUnsafe(reaction)
+                    ? yield* Deferred.await(reaction)
+                    : null;
+                  const spoken = !replyFirst && ready !== null && onEvent !== null;
+                  yield* Effect.logInfo("Voice reaction", {
+                    callId: id,
+                    delegationId,
+                    gateMs: (yield* Clock.currentTimeMillis) - startedAt,
+                    reactionMs,
+                    outcome: replyFirst
+                      ? "reply-first"
+                      : spoken
+                        ? "spoken"
+                        : reactionMs === null
+                          ? "not-ready"
+                          : "dropped",
+                  });
+                  if (!spoken) {
+                    release();
+                    return done;
+                  }
+                  say(ready);
+                  reactedTo.add(delegationId);
+                  release();
+                  return { ...done, reacted: true };
+                }).pipe(Effect.onInterrupt(() => Effect.sync(() => release())));
+              });
             }),
             // The client plays cues at the call's rate too, so it learns it from every answer.
             Effect.map((result): LocalHeard => {
