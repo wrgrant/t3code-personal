@@ -146,6 +146,7 @@ function browserPlatform(): CallPlatform<MediaStream, ScopedThreadRef["environme
 const controller = createVoiceCallController({
   store: useVoiceCallStore,
   now: Date.now,
+  warn: (message, error) => console.warn(`[voice call] ${message}`, error),
   platform: browserPlatform,
   engine: () => useVoiceCallSettings.getState().engine,
   endOfTurnMs: () => useVoiceCallSettings.getState().endOfTurnMs,
@@ -161,11 +162,13 @@ export const {
   toggleMute,
   dismissCall,
   refreshCall,
+  setLabelTurns,
+  endTurn,
 } = controller;
 
 /**
  * Sets the pause before sending: saved as the setting, and applied to a live call from William's
- * next turn (the call bar, the menu bar and Settings all change it here).
+ * next turn. Only Settings › Personal changes it.
  */
 export function setCallPause(ms: number): Promise<void> {
   const pause = clampPause(ms);

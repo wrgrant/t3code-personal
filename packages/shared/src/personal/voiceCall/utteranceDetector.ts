@@ -47,6 +47,11 @@ export interface UtteranceDetector {
    * spoken again (a stale pause).
    */
   readonly judgePause: (pauseId: number, ms: number) => void;
+  /**
+   * Ends the utterance in progress now ("Label my turns"' tap): what was heard goes out as the
+   * turn's end, however short. Nothing in progress, nothing is sent.
+   */
+  readonly endTurn: () => void;
 }
 
 /**
@@ -198,7 +203,7 @@ export function createUtteranceDetector(handlers: {
   const send = (chunks: ReadonlyArray<Float32Array>, continues: boolean) =>
     handlers.onUtterance(joined(chunks), continues);
 
-  const finish = () => {
+  const finish = (forced = false) => {
     const chunks = utterance;
     const spoken = speechChunks;
     const ends = continued;
@@ -213,7 +218,7 @@ export function createUtteranceDetector(handlers: {
     judgedChunks = null;
     // After a pause piece the rest is only silence: the turn's end carries no audio to transcribe.
     if (ends && spoken === 0) send([], false);
-    else if (spoken >= MIN_SPEECH_CHUNKS || ends) send(chunks, false);
+    else if (spoken >= MIN_SPEECH_CHUNKS || ends || (forced && spoken > 0)) send(chunks, false);
     handlers.onSpeechEnd?.();
   };
 
@@ -241,6 +246,9 @@ export function createUtteranceDetector(handlers: {
   };
 
   return {
+    endTurn: () => {
+      if (inSpeech) finish(true);
+    },
     setPlaying: gate.setPlaying,
     setEndSilenceMs: (ms) => {
       endChunks = chunksFor(ms);

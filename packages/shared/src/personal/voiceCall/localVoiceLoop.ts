@@ -33,6 +33,11 @@ export interface LocalVoiceLoop {
   readonly setEndSilenceMs: (ms: number) => void;
   /** Stops any turn cue now and forgets the turn (mute). */
   readonly quietCues: () => void;
+  /**
+   * Ends the utterance in progress now (William's tap) and resolves once every piece of his turn
+   * has been heard by the server, so the tap that follows sends all of it.
+   */
+  readonly endTurn: () => Promise<void>;
 }
 
 const POLL_MS = 400;
@@ -278,6 +283,10 @@ export function createLocalVoiceLoop(input: {
       detector.setEndSilenceMs(ms);
     },
     quietCues: () => cues?.cancel("muted"),
+    endTurn: () => {
+      if (!stopped) detector.endTurn();
+      return hearing.catch(() => undefined);
+    },
     stop: () => {
       cues?.cancel("hung-up");
       stopped = true;

@@ -4,13 +4,22 @@ import {
   callStatus,
   cutOffEngine,
   formatCallTime,
-  formatPause,
-  PAUSE_CHOICES_MS,
   type VoiceCallEngine,
 } from "@t3tools/shared/personal/voiceCall";
 import { useGT } from "gt-react-native";
 import { useEffect, useState } from "react";
-import { ActionSheetIOS, Modal, Platform, Pressable, ScrollView, View } from "react-native";
+import {
+  AccessibilityInfo,
+  ActionSheetIOS,
+  Animated,
+  Easing,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  Switch,
+  View,
+} from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -18,11 +27,12 @@ import { cn } from "../../lib/cn";
 import {
   continueOnLocal,
   dismissCall,
+  endTurn,
   hangUp,
   reconnect,
   type PhoneCallState,
+  setLabelTurns,
   setVoiceCallEngine,
-  setVoiceCallPause,
   startCall,
   toggleMute,
   useVoiceCall,
@@ -85,74 +95,89 @@ const STATUS_DOT: Record<CallStatus, string> = {
   muted: "bg-foreground-muted",
 };
 
-interface SheetWords {
-  readonly title: string;
-  readonly cancel: string;
-  readonly pause: string;
-  readonly pauseHint: string;
-}
+/** States that move: the voice speaking, the agent at work, a request waiting, connecting. */
+const PULSING: ReadonlySet<CallStatus> = new Set([
+  "speaking",
+  "working",
+  "your-turn",
+  "connecting",
+]);
 
-/** The pause before sending, 0.5–3 s; a live call uses the choice from William's next turn. */
-function choosePause(words: SheetWords, current: number) {
-  if (Platform.OS !== "ios") return;
-  ActionSheetIOS.showActionSheetWithOptions(
-    {
-      title: words.pause,
-      message: words.pauseHint,
-      options: [
-        ...PAUSE_CHOICES_MS.map((ms) =>
-          ms === current ? `${formatPause(ms)} ✓` : formatPause(ms),
-        ),
-        words.cancel,
-      ],
-      cancelButtonIndex: PAUSE_CHOICES_MS.length,
-      destructiveButtonIndex: undefined,
-      userInterfaceStyle: undefined,
-    },
-    (index) => {
-      const ms = PAUSE_CHOICES_MS[index];
-      if (ms !== undefined && ms !== current) setVoiceCallPause(ms);
-    },
+/**
+ * Who has the floor, as one fixed-size dot so the bar never changes width: steady green while it
+ * listens, a slow pulse while the voice speaks, the agent works or a request waits. Still when the
+ * system asks for reduced motion. The label is spoken by VoiceOver, never shown.
+ */
+function StatusMark(props: { readonly status: CallStatus }) {
+  const [opacity] = useState(() => new Animated.Value(1));
+  const pulsing = PULSING.has(props.status);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the pulse is an animation the status starts and stops
+  useEffect(() => {
+    let loop: Animated.CompositeAnimation | null = null;
+    let cancelled = false;
+    opacity.setValue(1);
+    if (!pulsing) return;
+    void AccessibilityInfo.isReduceMotionEnabled().then((reduced) => {
+      if (cancelled || reduced) return;
+      const half = props.status === "working" ? 900 : 550;
+      loop = Animated.loop(
+        Animated.sequence([
+          Animated.timing(opacity, {
+            toValue: 0.35,
+            duration: half,
+            easing: Easing.inOut(Easing.quad),
+            useNativeDriver: true,
+          }),
+          Animated.timing(opacity, {
+            toValue: 1,
+            duration: half,
+            easing: Easing.inOut(Easing.quad),
+            useNativeDriver: true,
+          }),
+        ]),
+      );
+      loop.start();
+    });
+    return () => {
+      cancelled = true;
+      loop?.stop();
+    };
+  }, [opacity, pulsing, props.status]);
+  return (
+    <View className="size-3 items-center justify-center">
+      <Animated.View style={{ opacity }}>
+        <View
+          className={cn(
+            "size-2.5 rounded-full",
+            props.status === "working" ? "border-2 border-sky-500" : STATUS_DOT[props.status],
+          )}
+        />
+      </Animated.View>
+    </View>
   );
 }
 
-/** Long-press on the call button: the voice, and the pause before sending. */
+/** Long-press on the call button: which voice the next call uses. */
 function chooseEngine(
   labels: Record<VoiceCallEngine, string>,
-  words: SheetWords,
+  words: { readonly title: string; readonly cancel: string },
   current: VoiceCallEngine,
-  pauseMs: number,
 ) {
   const engines: ReadonlyArray<VoiceCallEngine> = ["codex", "local", "openai"];
   if (Platform.OS !== "ios") return;
   ActionSheetIOS.showActionSheetWithOptions(
     {
       title: words.title,
-      options: [
-        ...engines.map((engine) => labels[engine]),
-        `${words.pause}: ${formatPause(pauseMs)}`,
-        words.cancel,
-      ],
-      cancelButtonIndex: engines.length + 1,
+      options: [...engines.map((engine) => labels[engine]), words.cancel],
+      cancelButtonIndex: engines.length,
       destructiveButtonIndex: undefined,
       userInterfaceStyle: undefined,
     },
     (index) => {
-      if (index === engines.length) return choosePause(words, pauseMs);
       const engine = engines[index];
       if (engine !== undefined && engine !== current) setVoiceCallEngine(engine);
     },
   );
-}
-
-function useSheetWords(): SheetWords {
-  const gt = useGT();
-  return {
-    title: gt`Voice`,
-    cancel: gt`Cancel`,
-    pause: gt`Pause before sending`,
-    pauseHint: gt`How long you can pause mid-thought before it sends. Applies from your next turn.`,
-  };
 }
 
 /**
@@ -171,10 +196,8 @@ export function VoiceCallButton(props: {
 }) {
   const gt = useGT();
   const labels = useEngineLabels();
-  const words = useSheetWords();
   const phase = useVoiceCall((state) => state.phase);
   const engine = useVoiceCall((state) => state.engine);
-  const pauseMs = useVoiceCall((state) => state.pauseMs);
   const callThread = useVoiceCall((state) => state.threadRef);
   if (props.hidden === true) return null;
   const onThisThread =
@@ -188,7 +211,7 @@ export function VoiceCallButton(props: {
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={busy ? gt`On a call in another thread` : gt`Call this thread`}
-      accessibilityHint={gt`Long-press to choose the voice and the pause before sending`}
+      accessibilityHint={gt`Long-press to choose the voice`}
       disabled={busy}
       className="size-[44px] shrink-0 items-center justify-center active:opacity-70"
       style={{ opacity: busy ? 0.4 : 1 }}
@@ -198,7 +221,7 @@ export function VoiceCallButton(props: {
           props.title,
         )
       }
-      onLongPress={() => chooseEngine(labels, words, engine, pauseMs)}
+      onLongPress={() => chooseEngine(labels, { title: gt`Voice`, cancel: gt`Cancel` }, engine)}
       testID="voice-call-button"
     >
       <SymbolView
@@ -211,21 +234,35 @@ export function VoiceCallButton(props: {
   );
 }
 
-/** Where the call's audio goes, from the route's `portType:portName` list. */
-function useRouteLabel() {
+type AppSymbolName = Parameters<typeof SymbolView>[0]["name"];
+
+/** Where the call's audio goes, from the route's `portType:portName` list: a symbol and its name. */
+function useRoute() {
   const gt = useGT();
-  return (state: PhoneCallState): string | null => {
+  return (
+    state: PhoneCallState,
+  ): { readonly symbol: AppSymbolName; readonly name: string } | null => {
     const output = state.route?.output ?? "";
-    if (output.includes("CarAudio")) return gt`CarPlay`;
+    if (output.includes("CarAudio"))
+      return { symbol: { ios: "car.fill", android: "smartphone" }, name: gt`CarPlay` };
     if (output.includes("Bluetooth"))
-      return output.split(":").at(1)?.split(",")[0] ?? gt`Bluetooth`;
-    if (output.includes("Speaker")) return gt`Speaker`;
-    if (output.includes("Receiver")) return gt`Phone`;
+      return {
+        symbol: { ios: "headphones", android: "smartphone" },
+        name: output.split(":").at(1)?.split(",")[0] ?? gt`Bluetooth`,
+      };
+    if (output.includes("Speaker"))
+      return { symbol: { ios: "speaker.wave.2.fill", android: "smartphone" }, name: gt`Speaker` };
+    if (output.includes("Receiver"))
+      return { symbol: { ios: "iphone", android: "smartphone" }, name: gt`Phone` };
     return null;
   };
 }
 
-/** The live call above the composer: who has the floor, the time, mute, hang up, the transcript. */
+/**
+ * The live call above the composer. Its one job: show who has the floor and keep mute and hang up
+ * one tap away, at a width that never changes. A dot for who has the floor, the time, where the
+ * audio goes, mute and hang up; the dot opens the transcript.
+ */
 export function VoiceCallBar(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -234,8 +271,7 @@ export function VoiceCallBar(props: {
   const state = useVoiceCall((current) => current);
   const label = useStatusLabel();
   const labels = useEngineLabels();
-  const routeLabel = useRouteLabel();
-  const words = useSheetWords();
+  const routeOf = useRoute();
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const active = state.phase === "connecting" || state.phase === "live";
   const now = useNow(active);
@@ -366,7 +402,7 @@ export function VoiceCallBar(props: {
 
   const status = callStatus(state, now);
   const elapsed = state.startedAt === null ? 0 : now - state.startedAt;
-  const route = routeLabel(state);
+  const route = routeOf(state);
   const bar = (
     <View
       className="mb-2 flex-row items-center gap-1 self-center rounded-full bg-subtle-strong py-1 pl-4 pr-1"
@@ -374,37 +410,48 @@ export function VoiceCallBar(props: {
     >
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={gt`Call transcript`}
-        className="flex-row items-center gap-2 py-2"
+        accessibilityLabel={
+          route === null
+            ? gt`${label(status)}, ${formatCallTime(elapsed)}. Call transcript`
+            : gt`${label(status)}, ${formatCallTime(elapsed)}, on ${route.name}. Call transcript`
+        }
+        accessibilityLiveRegion="polite"
+        className="h-[40px] flex-row items-center gap-2"
         onPress={() => setTranscriptOpen(true)}
+        testID="voice-call-status"
       >
-        <View className={cn("size-2 rounded-full", STATUS_DOT[status])} />
-        <Text className="text-sm font-t3-bold text-foreground" accessibilityLiveRegion="polite">
-          {label(status)}
-        </Text>
-        <Text className="text-sm text-foreground-muted" style={{ fontVariant: ["tabular-nums"] }}>
+        <StatusMark status={status} />
+        <Text
+          className="min-w-[38px] text-sm text-foreground-muted"
+          style={{ fontVariant: ["tabular-nums"] }}
+        >
           {formatCallTime(elapsed)}
-          {route === null ? "" : ` · ${route}`}
         </Text>
+        <View className="size-[18px] items-center justify-center">
+          {route === null ? null : (
+            <SymbolView
+              name={route.symbol}
+              size={14}
+              tintColorClassName="accent-icon-muted"
+              type="monochrome"
+            />
+          )}
+        </View>
       </Pressable>
-      {state.phase === "live" ? (
+      {state.phase === "live" && state.labelTurns ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={gt`Pause before sending: ${formatPause(state.pauseMs)}`}
-          accessibilityHint={gt`Changes it from your next turn`}
-          className="h-[40px] flex-row items-center gap-1 px-2 active:opacity-70"
-          onPress={() => choosePause(words, state.pauseMs)}
-          testID="voice-call-pause"
+          accessibilityLabel={gt`End my turn`}
+          className="size-[40px] items-center justify-center active:opacity-70"
+          onPress={() => void endTurn()}
+          testID="voice-call-end-turn"
         >
           <SymbolView
-            name={{ ios: "hourglass", android: "edit" }}
-            size={14}
-            tintColorClassName="accent-icon-muted"
+            name={{ ios: "return", android: "check" }}
+            size={18}
+            tintColorClassName="accent-icon"
             type="monochrome"
           />
-          <Text className="text-sm text-foreground-muted" style={{ fontVariant: ["tabular-nums"] }}>
-            {formatPause(state.pauseMs)}
-          </Text>
         </Pressable>
       ) : null}
       <Pressable
@@ -463,6 +510,17 @@ export function VoiceCallBar(props: {
             {state.callKitError === null ? "" : gt` · no system call: ${state.callKitError}`}
             {state.route === null ? "" : ` · ${state.route.output}`}
           </Text>
+          {state.phase === "live" ? (
+            <View className="mb-3 flex-row items-center justify-between">
+              <Text className="text-sm text-foreground">{gt`Label my turns`}</Text>
+              <Switch
+                accessibilityLabel={gt`Label my turns`}
+                value={state.labelTurns}
+                onValueChange={(on) => void setLabelTurns(on)}
+                testID="voice-call-label-turns"
+              />
+            </View>
+          ) : null}
           <ScrollView contentContainerClassName="gap-2 pb-10">
             {state.transcript.filter((line) => line.text.trim() !== "").length === 0 ? (
               <Text className="text-sm text-foreground-muted">{gt`Nothing said yet.`}</Text>
@@ -494,7 +552,7 @@ export function VoiceCallBar(props: {
     </View>
   );
   if (state.voiceProblem === null) return bar;
-  // The voice can't speak on this call (no local voice installed on the Mac): say so up front.
+  // The voice can't speak or play a reply: said on its own line above the bar, which keeps its width.
   return (
     <View className="items-center gap-1 self-center" testID="voice-call-voice-problem">
       <Text accessibilityRole="alert" className="px-4 text-center text-sm text-danger">

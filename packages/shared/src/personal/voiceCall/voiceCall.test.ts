@@ -43,6 +43,7 @@ interface Fake {
     working: boolean;
     dropped?: string | null;
     voiceProblem?: string | null;
+    labelTurns?: boolean;
   };
   /** Whether the server refuses a reconnect. */
   refuseReconnect: boolean;
@@ -66,9 +67,13 @@ interface Fake {
   playbackProblem: ((problem: string | null) => void) | null;
   /** Connects the newest peer's audio link, when the fake holds it (`holdLink`). */
   linkUp: (() => void) | null;
+  /** Routes in the order the local loop's flush and the server saw them ("flush", then routes). */
+  order: Array<string>;
 }
 
-function fakePlatform(options: { deny?: boolean; refuse?: string; holdLink?: boolean } = {}) {
+function fakePlatform(
+  options: { deny?: boolean; refuse?: string; holdLink?: boolean; noLab?: boolean } = {},
+) {
   const fake: Fake = {
     calls: [],
     server: { live: true, endReason: null, working: false },
@@ -88,6 +93,7 @@ function fakePlatform(options: { deny?: boolean; refuse?: string; holdLink?: boo
     quieted: 0,
     playbackProblem: null,
     linkUp: null,
+    order: [],
   };
   const platform: CallPlatform<string> = {
     request: async (_env, route, init) => {
@@ -95,6 +101,9 @@ function fakePlatform(options: { deny?: boolean; refuse?: string; holdLink?: boo
         route,
         body: init?.body === undefined ? undefined : JSON.parse(init.body),
       });
+      fake.order.push(route);
+      if (route === "/api/personal/voice/lab/tap" && options.noLab === true)
+        throw Object.assign(new Error("404"), { status: 404 });
       if (route === "/api/personal/voice/call" && init?.method === "POST") {
         if (options.refuse !== undefined) throw { body: { error: options.refuse } };
         return { callId: "call-1", sdp: "answer" };
@@ -150,6 +159,7 @@ function fakePlatform(options: { deny?: boolean; refuse?: string; holdLink?: boo
         stop: () => undefined,
         setEndSilenceMs: (ms) => void fake.silences.push(ms),
         quietCues: () => void fake.quieted++,
+        endTurn: async () => void fake.order.push("flush"),
       };
     },
   };
@@ -162,8 +172,10 @@ function setup(
     deny?: boolean;
     refuse?: string;
     holdLink?: boolean;
+    noLab?: boolean;
     pause?: () => number;
     cues?: () => boolean;
+    warn?: (message: string, error: unknown) => void;
   } = {},
 ) {
   const store = memoryStore();
@@ -175,6 +187,7 @@ function setup(
     engine: () => engine,
     ...(options.pause === undefined ? {} : { endOfTurnMs: options.pause }),
     ...(options.cues === undefined ? {} : { turnCues: options.cues }),
+    ...(options.warn === undefined ? {} : { warn: options.warn }),
     now: () => 50_000,
     onLive: (callId) => lifecycle.push(`live:${callId}`),
     onEnd: (reason) => lifecycle.push(`end:${reason}`),
@@ -593,6 +606,61 @@ describe("the pause before sending", () => {
   });
 });
 
+describe("label my turns", () => {
+  it("turns on for the live call and survives a refresh while the change is on its way", async () => {
+    const { fake, store, controller } = setup("codex");
+    await controller.startCall(thread);
+    await controller.setLabelTurns(true);
+    expect(store.getState().labelTurns).toBe(true);
+    expect(fake.calls.at(-1)).toEqual({
+      route: "/api/personal/voice/label-turns",
+      body: { callId: "call-1", on: true },
+    });
+    // The server's copy wins once nothing is on its way.
+    fake.server = { ...fake.server, labelTurns: false };
+    await controller.refreshCall();
+    expect(store.getState().labelTurns).toBe(false);
+  });
+
+  it("a local tap flushes what it still hears before the turn ends, and posts the tap to the lab", async () => {
+    const { fake, controller } = setup("local");
+    await controller.startCall(thread);
+    fake.order.length = 0;
+    await controller.endTurn("space");
+    expect(fake.order.filter((route) => !route.includes("/local/"))).toEqual([
+      "/api/personal/voice/lab/tap",
+      "flush",
+      "/api/personal/voice/end-turn",
+    ]);
+    expect(fake.calls.find((call) => call.route === "/api/personal/voice/lab/tap")?.body).toEqual({
+      callId: "call-1",
+      at: 50_000,
+      source: "space",
+    });
+    expect(fake.calls.at(-1)?.body).toEqual({ callId: "call-1" });
+  });
+
+  it("a server without the voice lab doesn't break the call: the turn still ends", async () => {
+    const warn = vi.fn();
+    const { fake, store, controller } = setup("codex", { noLab: true, warn });
+    await controller.startCall(thread);
+    await controller.endTurn();
+    await controller.endTurn();
+    expect(fake.calls.filter((call) => call.route === "/api/personal/voice/end-turn")).toHaveLength(
+      2,
+    );
+    expect(store.getState().phase).toBe("live");
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("does nothing without a live call", async () => {
+    const { fake, controller } = setup("codex");
+    await controller.endTurn();
+    await controller.setLabelTurns(true);
+    expect(fake.calls).toEqual([]);
+  });
+});
+
 describe("the local voice loop", () => {
   const loud = () => Float32Array.from({ length: 1_600 }, (_, index) => 0.3 * Math.sin(index / 3));
 
@@ -604,6 +672,38 @@ describe("the local voice loop", () => {
     for (let index = 0; index < 10; index++) loop.push(normal());
     for (let index = 0; index < 16; index++) loop.push(quiet());
   };
+
+  it("a tap ends the utterance in progress at once and waits until the server has heard it", async () => {
+    vi.useFakeTimers();
+    const posts: Array<string> = [];
+    let finish: (() => void) | null = null;
+    const loop = createLocalVoiceLoop({
+      routes: {
+        hear: (_pcm, continues) => {
+          posts.push(continues ? "piece" : "end");
+          return new Promise<void>((resolve) => (finish = resolve));
+        },
+        speech: async () => [],
+        audio: async () => null,
+      },
+      player: { play: async () => undefined, stop: () => undefined },
+      onHeard: () => undefined,
+      onSpeaking: () => undefined,
+    });
+    for (let index = 0; index < 10; index++) loop.push(quiet());
+    // Mid-sentence: still talking when he taps.
+    for (let index = 0; index < 6; index++) loop.push(normal());
+    let done = false;
+    const ended = loop.endTurn().then(() => void (done = true));
+    expect(posts).toEqual(["end"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toBe(false);
+    finish!();
+    await ended;
+    expect(done).toBe(true);
+    loop.stop();
+    vi.useRealTimers();
+  });
 
   it("still hears William when the voice's audio fails (no local voice installed)", async () => {
     vi.useFakeTimers();

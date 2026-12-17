@@ -278,6 +278,7 @@ function phonePlatform(
         },
         setEndSilenceMs: loop.setEndSilenceMs,
         quietCues: loop.quietCues,
+        endTurn: loop.endTurn,
       };
     },
   };
@@ -297,6 +298,7 @@ let callRingId: string | null = null;
 const controller = createVoiceCallController({
   store,
   now: Date.now,
+  warn: (message, error) => console.warn(`[voice call] ${message}`, error),
   // The call's own engine: a call continued after a cut-off runs local whatever the default.
   platform: () => phonePlatform(state.callEngine ?? state.engine, callTitle, callRingId),
   engine: () => state.engine,
@@ -340,7 +342,8 @@ export async function startCall(
   }
 }
 
-export const { hangUp, dismissCall, continueOnLocal, reconnect } = controller;
+export const { hangUp, dismissCall, continueOnLocal, reconnect, setLabelTurns, endTurn } =
+  controller;
 
 /** The call's phase now, for code outside React (an answered ring checks its call went live). */
 export const voiceCallPhase = () => state.phase;

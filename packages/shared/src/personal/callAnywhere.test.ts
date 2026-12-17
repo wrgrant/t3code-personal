@@ -108,7 +108,6 @@ const liveCall = (over: Partial<CallAnywhereSnapshot> = {}): CallAnywhereSnapsho
   muted: false,
   lastLine: { speaker: "voice", text: "On it." },
   held: 0,
-  pauseMs: null,
   ...over,
 });
 
@@ -143,9 +142,7 @@ describe("callAnywhereSnapshot", () => {
       muted: true,
       lastLine: { speaker: "voice", text: "Checking now." },
       held: 2,
-      pauseMs: null,
     });
-    expect(callAnywhereSnapshot(state, "Builds", 1_750).pauseMs).toBe(1_750);
   });
 
   it("is no call unless the call is connected", () => {
@@ -227,29 +224,13 @@ describe("createCallAnywhere", () => {
     expect(desktop.actions).toEqual(["open-thread"]);
   });
 
-  it("shows the pause before sending with longer and shorter, sent to the window", () => {
+  it("leaves the pause before sending to Settings", () => {
     const desktop = fakeDesktop();
     const controls = createCallAnywhere(desktop.host);
-    controls.update(liveCall({ pauseMs: 1_250 }));
+    controls.update(liveCall());
     const timer = desktop.menuBar()[0];
-    expect(labels(timer?.menu ?? null)).toEqual([
-      "Garage shelves",
-      "Voice: On it.",
-      "—",
-      "Pause Before Sending: 1.25 s",
-      "Longer Pause",
-      "Shorter Pause",
-      "—",
-      "Open Thread",
-      "Floating Call Controls",
-    ]);
-    click(timer?.menu ?? null, "Longer Pause");
-    click(timer?.menu ?? null, "Shorter Pause");
-    expect(desktop.actions).toEqual(["pause-longer", "pause-shorter"]);
-    const parsed = parseCallAnywhereSnapshot(
-      JSON.parse(JSON.stringify(liveCall({ pauseMs: 2_000 }))),
-    );
-    expect(parsed.pauseMs).toBe(2_000);
+    expect(labels(timer?.menu ?? null)).not.toContain("Longer Pause");
+    expect(labels(timer?.menu ?? null).some((label) => /pause/i.test(label))).toBe(false);
   });
 
   it("keeps the pill off by default, toggles it from the menu and remembers where it was dragged", () => {

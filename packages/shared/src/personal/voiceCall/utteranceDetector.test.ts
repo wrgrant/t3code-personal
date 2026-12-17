@@ -32,6 +32,21 @@ describe("utterance detector", () => {
     expect(utterances[0]!.length).toBeGreaterThanOrEqual(25 * 1_600);
   });
 
+  it("ends the utterance in progress on a tap, however short, and does nothing when quiet", () => {
+    const { detect, events, feed } = detector();
+    detect.endTurn();
+    expect(events).toEqual([]);
+    feed(0.002, 10);
+    // Two loud chunks start speech; one more is under the usual minimum to send.
+    feed(0.2, 3);
+    detect.endTurn();
+    expect(events).toEqual(["start", "utterance"]);
+    // The next sound starts a new utterance.
+    feed(0.002, 5);
+    feed(0.2, 5);
+    expect(events).toEqual(["start", "utterance", "start"]);
+  });
+
   it("keeps one utterance through a mid-sentence pause shorter than the end-of-turn window", () => {
     const { events, utterances, feed } = detector();
     feed(0.002, 10);
