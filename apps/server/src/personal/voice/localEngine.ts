@@ -418,10 +418,16 @@ export function makeLocalEngine(deps: LocalEngineDeps) {
               const done: LocalHeard = { text: heard, echo, turn: true };
               if (brain === null || !reactionsEnabled || !shouldReact(turn))
                 return Effect.succeed(done);
-              const brainProvider = brain.provider ?? DEFAULT_VOICE_BRAIN_PROVIDER;
               return Effect.gen(function* () {
                 const startedAt = yield* Clock.currentTimeMillis;
-                if (brainBreaker.isOpen(brainProvider, startedAt)) return done;
+                const hasHealthy =
+                  brain.hasHealthyProvider !== undefined
+                    ? brain.hasHealthyProvider(startedAt)
+                    : !brainBreaker.isOpen(
+                        brain.provider ?? DEFAULT_VOICE_BRAIN_PROVIDER,
+                        startedAt,
+                      );
+                if (!hasHealthy) return done;
                 if (brainBusy) {
                   yield* Effect.logInfo("Voice reaction", {
                     callId: id,

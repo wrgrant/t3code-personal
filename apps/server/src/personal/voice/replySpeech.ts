@@ -8,7 +8,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
-import type { VoiceBrain } from "./voiceBrain.ts";
+import { isRateLimitText, type VoiceBrain } from "./voiceBrain.ts";
 
 /**
  * Turns a thread reply into speech (README: voiceCall › Spoken summaries): short plain replies
@@ -61,15 +61,17 @@ export function summaryPrompt(markdown: string, alreadySaid = ""): string {
   return `${SUMMARY_PROMPT_PREFIX}${rules.join(" ")}\n\n${trimmed}`;
 }
 
-/** Strips accidental markdown or markers from the model's spoken summary; null if empty. */
+/** Strips accidental markdown or markers from the model's spoken summary; null if empty or rate-limited. */
 export function cleanSpokenSummary(raw: string): string | null {
+  if (isRateLimitText(raw)) return null;
   const text = raw
     .replace(/\[\[[^\]]*\]\]/g, "")
     .replace(/```[\s\S]*?```/g, "")
     .replace(/[*_`#>"“”]/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  return text === "" ? null : text;
+  if (text === "" || isRateLimitText(text)) return null;
+  return text;
 }
 
 /** Fallback speech when Haiku is unavailable, slow, or fails. */
