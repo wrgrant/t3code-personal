@@ -1,7 +1,9 @@
 import { formatPause } from "@t3tools/shared/personal/voiceCall";
 import { useGT } from "gt-react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { SettingsRow, SettingsSection } from "~/components/settings/settingsLayout";
+import { Button } from "~/components/ui/button";
 import {
   Select,
   SelectItem,
@@ -10,6 +12,16 @@ import {
   SelectValue,
 } from "~/components/ui/select";
 import { Switch } from "~/components/ui/switch";
+import { useClientSettings } from "~/hooks/useSettings";
+import { readAloudController } from "~/speech/readAloud";
+import {
+  activeOutputDevice,
+  clearEchoProfile,
+  formatEchoProfile,
+  measureOutputEcho,
+  type OutputDeviceInfo,
+  useEchoProfiles,
+} from "./echoCalibration";
 import {
   DEFAULT_DYNAMIC_TURN,
   DEFAULT_END_OF_TURN_MS,
@@ -24,6 +36,8 @@ import {
   useVoiceCallSettings,
 } from "./voiceCallSettings";
 import { setCallPause } from "./voiceCallStore";
+
+const VOICE_PREVIEW_ID = "voice-call-preview";
 
 /** Settings › Personal › Voice calls: which voice layer the call button uses, and how patient it is. */
 export function VoiceCallSection() {
@@ -48,6 +62,74 @@ export function VoiceCallSection() {
   const summarizeLongReplies = useVoiceCallSettings(
     (settings) => settings.summarizeLongReplies ?? DEFAULT_SUMMARIZE_LONG_REPLIES,
   );
+  const readAloud = useClientSettings((settings) => settings.readAloud);
+  const previewState = useSyncExternalStore(
+    readAloudController.subscribe,
+    readAloudController.getSnapshot,
+  );
+  const previewing = previewState.id === VOICE_PREVIEW_ID && previewState.status !== "error";
+  const previewError = previewState.id === VOICE_PREVIEW_ID ? previewState.error : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Stop the voice preview if William leaves settings.
+  useEffect(
+    () => () => {
+      if (readAloudController.getSnapshot().id === VOICE_PREVIEW_ID) readAloudController.stop();
+    },
+    [],
+  );
+
+  const [outputDevice, setOutputDevice] = useState<OutputDeviceInfo>({
+    deviceId: "default",
+    label: "",
+  });
+  const [checkingEcho, setCheckingEcho] = useState(false);
+  const [echoError, setEchoError] = useState<string | null>(null);
+  const echoAbortRef = useRef<AbortController | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Resolve the browser's active output device label for this machine.
+  useEffect(() => {
+    let live = true;
+    const refresh = () => {
+      void activeOutputDevice().then((info) => {
+        if (live) setOutputDevice(info);
+      });
+    };
+    refresh();
+    navigator.mediaDevices?.addEventListener?.("devicechange", refresh);
+    return () => {
+      live = false;
+      echoAbortRef.current?.abort();
+      navigator.mediaDevices?.removeEventListener?.("devicechange", refresh);
+    };
+  }, []);
+  const storedEcho = useEchoProfiles((state) => state.profiles[outputDevice.deviceId] ?? null);
+
+  const handleCheckEcho = () => {
+    if (checkingEcho) {
+      echoAbortRef.current?.abort();
+      return;
+    }
+    const controller = new AbortController();
+    echoAbortRef.current = controller;
+    setCheckingEcho(true);
+    setEchoError(null);
+    void measureOutputEcho({ signal: controller.signal })
+      .then((result) => {
+        setOutputDevice({
+          deviceId: result.stored.deviceId,
+          label: result.stored.deviceLabel,
+        });
+      })
+      .catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === "AbortError") return;
+        setEchoError(
+          error instanceof Error ? error.message : gt`Could not measure echo on this output.`,
+        );
+      })
+      .finally(() => {
+        if (echoAbortRef.current === controller) echoAbortRef.current = null;
+        setCheckingEcho(false);
+      });
+  };
+
   const labels: Record<VoiceCallEngine, string> = {
     codex: gt`Codex subscription`,
     local: gt`On this computer`,
@@ -78,6 +160,64 @@ export function VoiceCallSection() {
               ))}
             </SelectPopup>
           </Select>
+        }
+      />
+      <SettingsRow
+        id="personal-voice-call-test-voice"
+        title={gt`Test this voice`}
+        description={
+          previewError
+            ? previewError
+            : readAloud.provider === "off"
+              ? gt`Choose a voice under Voice › Read aloud to preview it here.`
+              : gt`Plays a short line in the chosen call voice at your current volume so you can check how it sounds before a call.`
+        }
+        control={
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={readAloud.provider === "off"}
+            onClick={() =>
+              previewing
+                ? readAloudController.stop()
+                : void readAloudController.start(
+                    VOICE_PREVIEW_ID,
+                    gt`This is your voice call. Interrupt me whenever you want to jump in.`,
+                    readAloud,
+                  )
+            }
+          >
+            {previewing ? gt`Stop` : gt`Test this voice`}
+          </Button>
+        }
+      />
+      <SettingsRow
+        id="personal-voice-call-check-echo"
+        title={gt`Check echo`}
+        description={
+          checkingEcho
+            ? gt`Playing a short sweep and listening for your speakers… stay quiet for two seconds.`
+            : echoError
+              ? echoError
+              : storedEcho !== null
+                ? gt`Measured for ${storedEcho.deviceLabel || gt`default output`}: ${formatEchoProfile(storedEcho)}. Used as a warm start on this output and keeps adapting during calls.`
+                : gt`Optional, per output (${outputDevice.label || gt`default output`}). Plays a 2-second sweep to measure speaker delay and echo loss so calls ignore their own voice from the first word.`
+        }
+        control={
+          <div className="flex items-center gap-2 shrink-0">
+            {storedEcho !== null && !checkingEcho && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => clearEchoProfile(outputDevice.deviceId)}
+              >
+                {gt`Clear`}
+              </Button>
+            )}
+            <Button size="sm" variant="outline" onClick={handleCheckEcho}>
+              {checkingEcho ? gt`Cancel` : storedEcho !== null ? gt`Check again` : gt`Check echo`}
+            </Button>
+          </div>
         }
       />
       <SettingsRow

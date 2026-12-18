@@ -1,8 +1,10 @@
 import { DYNAMIC_PAUSE_MS, turnWaitMs } from "./turnEnd.ts";
 import { createTurnCues, type TurnCues } from "./turnCues.ts";
 import { createUtteranceDetector, DEFAULT_END_SILENCE_MS } from "./utteranceDetector.ts";
+import type { EchoProfile } from "./echoGate.ts";
 import type {
   LocalHearResult,
+  LocalPlaybackEvent,
   LocalSpeechItem,
   LocalTurnCueOptions,
   LocalVoiceRoutes,
@@ -11,13 +13,16 @@ import type {
 
 /**
  * The local engine's client loop, shared by the web app and the phone: posts William's utterances
- * for Parakeet and plays the voice's replies and turn cues, never over him (barge-in ducks at
- * 100 ms and stops at 200 ms; no reply starts while he talks). Each client feeds `push`.
+ * and plays the voice's replies and cues, never over him. A barge-in sets the clip and its queue
+ * aside until the server says whether he took a turn; anything else resumes them.
  */
 
 export interface VoicePlayer {
-  /** Plays base64 MP3; resolves when it ends or is stopped, rejects when it can't play. */
-  readonly play: (mp3: string) => Promise<void>;
+  /**
+   * Plays base64 MP3 from `fromMs` (default 0); resolves when it ends or is stopped, rejects when
+   * it can't play.
+   */
+  readonly play: (mp3: string, fromMs?: number) => Promise<void>;
   /**
    * Plays one MP3 as its parts arrive (base64): `first`, then each `next` until it gives null.
    * Resolves when it ends or is stopped. Optional; a player without it plays whole clips.
@@ -34,11 +39,18 @@ export interface VoicePlayer {
    * William's speech is confirmed. Optional; a player without it is only stopped.
    */
   readonly duck?: (ducked: boolean) => void;
+  /** How far into the playing clip it is, ms; optional (a resumed clip then starts over). */
+  readonly positionMs?: () => number;
+  /** The playing clip's length once known, ms; optional (the guard then waits its fixed time). */
+  readonly durationMs?: () => number | null;
 }
 
 export interface LocalVoiceLoop {
-  /** Feeds one 100 ms chunk of 16 kHz mono PCM. */
-  readonly push: (chunk: Float32Array) => void;
+  /**
+   * Feeds one 100 ms chunk of 16 kHz mono PCM, with what the speakers played over the same 100 ms
+   * when the client has it (the echo gate's reference).
+   */
+  readonly push: (chunk: Float32Array, reference?: Float32Array) => void;
   readonly stop: () => void;
   /** Changes the silence that ends an utterance, from now on. */
   readonly setEndSilenceMs: (ms: number) => void;
@@ -55,10 +67,29 @@ export interface LocalVoiceLoop {
 
 const POLL_MS = 400;
 /**
- * The voice's replies are a sentence or two. A playback still "playing" after this long is stuck
- * (an audio element that never reports its end), and stops raising the echo bar over his voice.
+ * A clip whose length the player can't tell, still "playing" after this long, is stuck (an audio
+ * element that never reports its end), and stops raising the echo bar over his voice. A clip of
+ * known length gets its length plus `GUARD_SLACK_MS`.
  */
 export const PLAYBACK_GUARD_MS = 30_000;
+const GUARD_SLACK_MS = 5_000;
+/** A resumed clip starts this much before where it stopped, so the cut word is heard whole. */
+export const RESUME_REWIND_MS = 700;
+
+const excerpt = (text: string) => (text.length > 80 ? `${text.slice(0, 79)}…` : text);
+
+interface Playing {
+  readonly item: LocalSpeechItem;
+  readonly startedAt: number;
+  readonly fromMs: number;
+}
+
+/** What a barge-in put aside until his words are judged a turn or not. */
+interface SetAside {
+  readonly item: LocalSpeechItem | null;
+  readonly resumeFromMs: number;
+  readonly queue: Array<LocalSpeechItem & { readonly fromMs?: number }>;
+}
 
 export function createLocalVoiceLoop(input: {
   readonly routes: LocalVoiceRoutes;
@@ -83,7 +114,9 @@ export function createLocalVoiceLoop(input: {
   readonly pollMs?: number;
   /** Turn cues; omitted, none play. */
   readonly cues?: LocalTurnCueOptions | undefined;
-  /** The clock turn cues read; defaults to `Date.now`. */
+  /** The echo gate's warm start for this output route (Settings › Personal › Check echo). */
+  readonly echoProfile?: EchoProfile | null | undefined;
+  /** The clock turn cues and the playback log read; defaults to `Date.now`. */
   readonly now?: () => number;
   /** The client's timers; polling is a plain loop outside Effect. */
   readonly timers?: {
@@ -92,12 +125,12 @@ export function createLocalVoiceLoop(input: {
   };
 }): LocalVoiceLoop {
   const { player, routes } = input;
+  const now = input.now ?? Date.now;
   let stopped = false;
   let lastSeen = 0;
-  let queue: Array<LocalSpeechItem> = [];
-  let playingItem: number | null = null;
-  let playingReplyId: string | null = null;
-  // Items already skipped by a barge-in.
+  let queue: Array<LocalSpeechItem & { readonly fromMs?: number }> = [];
+  let playing: Playing | null = null;
+  // Items dropped for a turn: never queued again.
   let skipThrough = 0;
   // Replies William explicitly skipped: only items of these replies are dropped; later replies play.
   const skippedReplies = new Set<string>();
@@ -115,6 +148,10 @@ export function createLocalVoiceLoop(input: {
   let cuePlaying = false;
   // William is mid-utterance: nothing new starts playing until he stops.
   let userSpeaking = false;
+  // A barge-in's set-aside audio, until his words are judged.
+  let setAside: SetAside | null = null;
+  // Final utterances posted whose verdict (turn or not) hasn't come back.
+  let verdictsPending = 0;
   let detectorRef: { setPlaying: (playing: boolean) => void } | null = null;
   /**
    * Each item's audio, asked for before its turn to play: the next item is fetched (and, on the
@@ -146,6 +183,28 @@ export function createLocalVoiceLoop(input: {
     if (next !== undefined) fetchItem(next.id);
   };
   let playbackProblem = false;
+
+  const log = (event: LocalPlaybackEvent) => {
+    try {
+      routes.played?.(event);
+    } catch {
+      // The log never stops the call.
+    }
+  };
+  const playedMs = (entry: Playing) =>
+    Math.max(0, Math.round(player.positionMs?.() ?? entry.fromMs + now() - entry.startedAt));
+  const replyEvent = (
+    item: LocalSpeechItem,
+    reason: LocalPlaybackEvent["reason"],
+    extra: Partial<LocalPlaybackEvent> = {},
+  ): LocalPlaybackEvent => ({
+    kind: "reply",
+    reason,
+    itemId: item.id,
+    text: excerpt(item.text),
+    ...extra,
+  });
+
   const playbackFailed = (what: string, error: unknown) => {
     playbackProblem = true;
     const reason =
@@ -153,28 +212,54 @@ export function createLocalVoiceLoop(input: {
     input.onPlaybackProblem?.(`Couldn't play ${what}: ${reason}`);
   };
   const cueOptions = input.cues;
+  // Why the cue in the player is ending, set by a cancellation before its play settles.
+  let cueEnd: { readonly reason: LocalPlaybackEvent["reason"]; readonly text: string } | null =
+    null;
+  let cueText = "";
   const cues: TurnCues | null =
     cueOptions === undefined
       ? null
       : createTurnCues({
           player,
           timers,
-          now: input.now ?? Date.now,
+          now,
           enabled: cueOptions.enabled,
           replyPending: cueOptions.replyPending,
           realAudioPlaying: () => realPlaying,
-          onPlayError: (error) => playbackFailed("a turn cue", error),
-          onCueAudio: (playing) => {
-            cuePlaying = playing;
-            if (!realPlaying) detectorRef?.setPlaying(playing);
+          onPlayError: (error) => {
+            cueEnd = { reason: "error", text: cueText };
+            playbackFailed("a turn cue", error);
           },
-          ...(cueOptions.onEvent === undefined ? {} : { onEvent: cueOptions.onEvent }),
+          onCueAudio: (on) => {
+            cuePlaying = on;
+            if (!realPlaying) detectorRef?.setPlaying(on);
+            if (on) return;
+            const end = cueEnd ?? { reason: "finished" as const, text: cueText };
+            cueEnd = null;
+            log({ kind: "cue", reason: end.reason, text: end.text });
+          },
+          onEvent: (event) => {
+            if (event.type === "played") cueText = event.text;
+            if (event.type === "cancelled")
+              cueEnd = {
+                reason:
+                  event.reason === "real-audio" || event.reason === "superseded"
+                    ? "superseded"
+                    : event.reason === "user-speech"
+                      ? "barge-in"
+                      : event.reason === "hung-up"
+                        ? "hung-up"
+                        : "cancelled",
+                text: cueText,
+              };
+            cueOptions.onEvent?.(event);
+          },
         });
   let cueLoading = false;
   /** Loads one missing cue clip at a time, only while nothing real is playing or being fetched. */
   const loadCue = () => {
     if (cues === null || cueLoading || stopped || routes.cue === undefined) return;
-    if (playingItem !== null || queue.length > 0 || inFlight > 0) return;
+    if (playing !== null || queue.length > 0 || inFlight > 0) return;
     if (!cueOptions!.enabled()) return;
     const next = cues.nextMissing();
     if (next === null) return;
@@ -189,6 +274,34 @@ export function createLocalVoiceLoop(input: {
       });
   };
 
+  /** His words were judged: a turn drops what the barge-in set aside; anything else resumes it. */
+  const settleSetAside = (turn: boolean) => {
+    const aside = setAside;
+    setAside = null;
+    if (aside === null) return;
+    const items = [...(aside.item === null ? [] : [aside.item]), ...aside.queue];
+    if (turn) {
+      for (const item of items) {
+        skipThrough = Math.max(skipThrough, item.id);
+        log(replyEvent(item, "dropped-for-turn"));
+      }
+      dropFetched(skipThrough);
+      return;
+    }
+    if (aside.item !== null) {
+      // A resumed clip seeks into the whole MP3 rather than resuming an aborted stream.
+      fetched.get(aside.item.id)?.cancel();
+      fetched.delete(aside.item.id);
+      log(replyEvent(aside.item, "resumed", { playedMs: aside.resumeFromMs }));
+    }
+    const resumed = aside.item === null ? [] : [{ ...aside.item, fromMs: aside.resumeFromMs }];
+    queue = [
+      ...resumed,
+      ...aside.queue,
+      ...queue.filter((item) => !items.some((i) => i.id === item.id)),
+    ];
+  };
+
   let endSilenceMs = input.endSilenceMs ?? DEFAULT_END_SILENCE_MS;
   /** Posts one piece of what he said; pieces go one at a time, in order, as the server joins them. */
   const post = (
@@ -198,17 +311,27 @@ export function createLocalVoiceLoop(input: {
   ) => {
     input.onHeard();
     const alsoSaid = cues?.recentTexts() ?? [];
+    if (!continues) verdictsPending++;
+    const verdict = (turn: boolean) => {
+      if (continues) return;
+      verdictsPending--;
+      settleSetAside(turn);
+      void playNext();
+    };
     const send = () =>
       routes.hear(pcm, continues, alsoSaid.length > 0 ? alsoSaid : undefined).then(
         (result) => {
           if (stopped) return;
           if (result !== undefined) player.setRate?.(result.rate ?? 1);
           after?.(result);
+          verdict(result?.turn === true);
           if (continues) return;
           if (result?.turn === true) cues?.turnAccepted(result.reacted === true);
           else cues?.turnRejected();
         },
         (error: unknown) => {
+          // Unheard: whatever was set aside plays on rather than being lost.
+          verdict(false);
           cues?.cancel("error");
           input.onError?.(error instanceof Error ? error.message : String(error));
         },
@@ -221,6 +344,7 @@ export function createLocalVoiceLoop(input: {
 
   const detector = createUtteranceDetector({
     endSilenceMs: input.endSilenceMs,
+    echoProfile: input.echoProfile,
     pauseMs: input.dynamicTurn === true ? DYNAMIC_PAUSE_MS : undefined,
     // Unjudged words (a failed request, an older server) keep the whole pause.
     onPause: (pcm, pauseId) =>
@@ -233,22 +357,38 @@ export function createLocalVoiceLoop(input: {
       }),
     // Ducked at once, so even the 100 ms before barge-in confirms him isn't talked over.
     onMaybeSpeech: (maybe) => player.duck?.(maybe && (realPlaying || cuePlaying)),
-    onSpeechStart: () => {
+    onSpeechStart: (info) => {
       userSpeaking = true;
       cues?.userSpeechStarted();
       input.onHeard();
-      if (playingItem !== null)
-        input.onPlaybackEnd?.({
-          itemId: playingItem,
-          ...(playingReplyId === null ? {} : { replyId: playingReplyId }),
-          reason: "barge-in",
-        });
-      // Barge-in: William talking stops the voice and drops what it had queued.
-      skipThrough = Math.max(lastSeen, playingItem ?? 0);
-      queue = [];
-      dropFetched(skipThrough);
-      playingItem = null;
-      playingReplyId = null;
+      // Barge-in: the voice stops at once; what it was saying, and its queue, wait for his verdict.
+      // Replies only queued (nothing audible) just wait for him to finish.
+      const current = playing;
+      if (current !== null) {
+        const position = realPlaying ? playedMs(current) : 0;
+        if (realPlaying) {
+          log(
+            replyEvent(current.item, "barge-in", {
+              playedMs: position,
+              level: round(info.level),
+              bar: round(info.bar),
+              echoGate: info.echoGate,
+            }),
+          );
+          input.onPlaybackEnd?.({
+            itemId: current.item.id,
+            ...(current.item.replyId === undefined ? {} : { replyId: current.item.replyId }),
+            reason: "barge-in",
+          });
+        }
+        setAside = {
+          item: current.item,
+          resumeFromMs: Math.max(0, position - RESUME_REWIND_MS),
+          queue: [...queue],
+        };
+        queue = [];
+      }
+      playing = null;
       realPlaying = false;
       detector.setPlaying(false);
       player.stop();
@@ -256,40 +396,35 @@ export function createLocalVoiceLoop(input: {
     onSpeechEnd: () => {
       userSpeaking = false;
       cues?.userSpeechEnded();
+      // Too short to send (a cough, a click, an echo spike): not a turn, so the voice goes on.
+      if (verdictsPending === 0 && inFlight === 0) settleSetAside(false);
       void playNext();
     },
-    onUtterance: (pcm, continues) => {
-      // His turn is in: what the voice said while he talked answered less than he has now said.
-      if (!continues) {
-        skipThrough = Math.max(skipThrough, lastSeen);
-        queue = [];
-        dropFetched(skipThrough);
-      }
-      post(pcm, continues);
-    },
+    onUtterance: (pcm, continues) => post(pcm, continues),
   });
   detectorRef = detector;
 
   const playNext = async (): Promise<void> => {
-    // A reply never starts over him: it waits until he stops, and is dropped if he took a turn.
-    if (stopped || playingItem !== null || userSpeaking) return;
+    // A reply never starts over him, nor before his last words are judged.
+    if (stopped || playing !== null || userSpeaking || verdictsPending > 0) return;
     const item = queue.shift();
     if (item === undefined) return;
     if (item.id <= skipThrough) return playNext();
     if (item.replyId !== undefined && skippedReplies.has(item.replyId)) return playNext();
-    playingItem = item.id;
-    playingReplyId = item.replyId ?? null;
-    const source = fetchItem(item.id);
+    const fromMs = item.fromMs ?? 0;
+    const entry: Playing = { item, startedAt: now(), fromMs };
+    playing = entry;
+    const source = fromMs > 0 ? clipSource(routes, item.id) : fetchItem(item.id);
     let first = await source.first();
     // A server without parts, or a stream that failed before any audio: the whole clip.
     const whole = source.kind === "stream" && first === null;
-    if (whole && !stopped && playingItem === item.id)
+    if (whole && !stopped && playing === entry)
       first = await routes.audio(item.id).catch(() => null);
-    if (stopped || playingItem !== item.id) return;
+    if (stopped || playing !== entry) return;
     if (first === null) {
       fetched.delete(item.id);
-      playingItem = null;
-      playingReplyId = null;
+      playing = null;
+      log(replyEvent(item, "no-audio"));
       return playNext();
     }
     prefetch();
@@ -299,26 +434,37 @@ export function createLocalVoiceLoop(input: {
     realPlaying = true;
     detector.setPlaying(true);
     input.onSpeaking();
-    const guard = timers.setTimeout(() => {
-      if (playingItem !== item.id) return;
-      input.onPlaybackEnd?.({
-        itemId: item.id,
-        ...(item.replyId === undefined ? {} : { replyId: item.replyId }),
-        reason: "guard",
-      });
-      playingItem = null;
-      playingReplyId = null;
-      realPlaying = false;
-      detector.setPlaying(false);
-      player.stop();
-      cues?.realAudioEnded();
-      void playNext();
-    }, PLAYBACK_GUARD_MS);
-    const playing =
-      source.kind === "stream" && !whole && player.playStream !== undefined
+    const started: Playing = { item, startedAt: now(), fromMs };
+    playing = started;
+    let guard: unknown;
+    const armGuard = (ms: number) => {
+      guard = timers.setTimeout(() => {
+        if (playing !== started) return;
+        const length = player.durationMs?.() ?? null;
+        const elapsed = now() - started.startedAt;
+        // A long clip of known length is still playing: wait out its end.
+        if (length !== null && elapsed < length - fromMs + GUARD_SLACK_MS)
+          return armGuard(length - fromMs + GUARD_SLACK_MS - elapsed);
+        log(replyEvent(item, "guard", { playedMs: playedMs(started) }));
+        input.onPlaybackEnd?.({
+          itemId: item.id,
+          ...(item.replyId === undefined ? {} : { replyId: item.replyId }),
+          reason: "guard",
+        });
+        playing = null;
+        realPlaying = false;
+        detector.setPlaying(false);
+        player.stop();
+        cues?.realAudioEnded();
+        void playNext();
+      }, ms);
+    };
+    armGuard(PLAYBACK_GUARD_MS);
+    const clip =
+      source.kind === "stream" && !whole && fromMs === 0 && player.playStream !== undefined
         ? player.playStream(first, source.next)
-        : player.play(first);
-    const played = await playing.then(
+        : player.play(first, fromMs > 0 ? fromMs : undefined);
+    const played = await clip.then(
       () => true,
       (error: unknown) => {
         playbackFailed("the reply", error);
@@ -327,18 +473,18 @@ export function createLocalVoiceLoop(input: {
     );
     timers.clearTimeout(guard as never);
     fetched.delete(item.id);
-    if (played && playbackProblem && playingItem === item.id) {
+    if (played && playbackProblem && playing === started) {
       playbackProblem = false;
       input.onPlaybackProblem?.(null);
     }
-    if (playingItem !== item.id) return;
+    if (playing !== started) return;
+    log(replyEvent(item, played ? "finished" : "error", { playedMs: playedMs(started) }));
     input.onPlaybackEnd?.({
       itemId: item.id,
       ...(item.replyId === undefined ? {} : { replyId: item.replyId }),
       reason: played ? "finished" : "error",
     });
-    playingItem = null;
-    playingReplyId = null;
+    playing = null;
     realPlaying = false;
     detector.setPlaying(false);
     if (queue.length === 0) cues?.realAudioEnded();
@@ -356,7 +502,7 @@ export function createLocalVoiceLoop(input: {
       )
         queue.push(item);
     }
-    if (playingItem !== null) {
+    if (playing !== null) {
       input.onSpeaking();
       prefetch();
     }
@@ -367,8 +513,8 @@ export function createLocalVoiceLoop(input: {
   void poll();
 
   return {
-    push: (chunk) => {
-      if (!stopped) detector.push(chunk);
+    push: (chunk, reference) => {
+      if (!stopped) detector.push(chunk, reference);
     },
     setEndSilenceMs: (ms) => {
       endSilenceMs = ms;
@@ -380,11 +526,13 @@ export function createLocalVoiceLoop(input: {
       return hearing.catch(() => undefined);
     },
     skip: () => {
-      if (stopped || (playingItem === null && !realPlaying)) return;
-      const skippedItemId = playingItem;
-      const skippedReply = playingReplyId;
-      playingItem = null;
-      playingReplyId = null;
+      if (stopped || (playing === null && !realPlaying)) return;
+      const skippedItem = playing?.item ?? null;
+      const skippedItemId = skippedItem?.id ?? null;
+      const skippedReply = skippedItem?.replyId ?? null;
+      if (playing !== null)
+        log(replyEvent(playing.item, "skipped", { playedMs: playedMs(playing) }));
+      playing = null;
       realPlaying = false;
       detector.setPlaying(false);
       player.stop();
@@ -397,7 +545,7 @@ export function createLocalVoiceLoop(input: {
       }
       if (skippedReply !== null) {
         skippedReplies.add(skippedReply);
-        const kept: Array<LocalSpeechItem> = [];
+        const kept: Array<LocalSpeechItem & { readonly fromMs?: number }> = [];
         for (const item of queue) {
           if (item.replyId === skippedReply) {
             const source = fetched.get(item.id);
@@ -424,16 +572,17 @@ export function createLocalVoiceLoop(input: {
     },
     stop: () => {
       cues?.cancel("hung-up");
-      stopped = true;
-      if (timer !== undefined) timers.clearTimeout(timer as never);
-      if (playingItem !== null)
+      if (playing !== null) {
+        log(replyEvent(playing.item, "hung-up", { playedMs: playedMs(playing) }));
         input.onPlaybackEnd?.({
-          itemId: playingItem,
-          ...(playingReplyId === null ? {} : { replyId: playingReplyId }),
+          itemId: playing.item.id,
+          ...(playing.item.replyId === undefined ? {} : { replyId: playing.item.replyId }),
           reason: "stopped",
         });
-      playingItem = null;
-      playingReplyId = null;
+      }
+      stopped = true;
+      if (timer !== undefined) timers.clearTimeout(timer as never);
+      playing = null;
       dropFetched(Number.POSITIVE_INFINITY);
       player.stop();
     },
@@ -504,3 +653,5 @@ function openPartStream(routes: LocalVoiceRoutes, id: number): ItemSource {
     },
   };
 }
+
+const round = (value: number) => Math.round(value * 10_000) / 10_000;

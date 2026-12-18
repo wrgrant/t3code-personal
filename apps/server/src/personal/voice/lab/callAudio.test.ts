@@ -124,6 +124,39 @@ describe("call audio recorder", () => {
     assert.isTrue(audio.pcm.subarray(4_000 * 16, 10_000 * 16).every((sample) => sample === 0));
   });
 
+  it("keeps each end of playback the client reports, with its reason, on the call's clock", async () => {
+    let now = 0;
+    const recorder = makeCallAudioRecorder({ dir, enabled: () => true, now: () => now });
+    const callId = "local-2-1";
+    now = 10_400;
+    recorder.heard(callId, joined(pcm(1_000, true), pcm(1_500, false)), false, 10_300, {
+      text: "What's left?",
+      turn: true,
+    });
+    recorder.playback(
+      callId,
+      { kind: "reply", reason: "barge-in", itemId: 1, playedMs: 2_100, level: 0.04, bar: 0.02 },
+      14_000,
+    );
+    recorder.playback(
+      callId,
+      { kind: "reply", reason: "resumed", itemId: 1, playedMs: 1_400 },
+      15_600,
+    );
+    recorder.playback(callId, { kind: "cue", reason: "superseded", text: "One moment." }, 16_000);
+    await recorder.finish(record(callId, "local", 8_000));
+    const timeline = readTimeline(callId);
+    assert.deepStrictEqual(
+      timeline.playback.map((event) => [event.atMs, event.kind, event.reason, event.itemId]),
+      [
+        [6_200, "reply", "barge-in", 1],
+        [7_800, "reply", "resumed", 1],
+        [8_200, "cue", "superseded", undefined],
+      ],
+    );
+    assert.strictEqual(timeline.playback[0]!.level, 0.04);
+  });
+
   it("aligns a Codex call's streamed mic with its record's sends and replies", async () => {
     const recorder = makeCallAudioRecorder({ dir, enabled: () => true, now: () => 0 });
     const callId = "codex-abc";

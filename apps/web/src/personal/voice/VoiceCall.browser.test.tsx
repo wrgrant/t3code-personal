@@ -70,11 +70,14 @@ function fakeCall(options: { failPeer?: boolean } = {}) {
     transcript: [] as Array<{ at: number; speaker: string; text: string }>,
   };
   let peer: FakePeer | null = null;
+  const micContexts: AudioContext[] = [];
   const transport = replaceVoiceCallTransport({
     request: (_environmentId, route, init) => {
       calls.push({ route, body: init?.body === undefined ? undefined : JSON.parse(init.body) });
-      if (route === "/api/personal/voice/call" && init?.body !== undefined)
+      if (route === "/api/personal/voice/call" && init?.body !== undefined) {
+        server.dropped = null;
         return Promise.resolve({ callId: "live_test", sdp: "v=0 answer" });
+      }
       if (route.startsWith("/api/personal/voice/call?")) return Promise.resolve({ ...server });
       if (route === "/api/personal/voice/reconnect") {
         if (control.refuseReconnect) return Promise.reject(new Error("no answer"));
@@ -89,7 +92,11 @@ function fakeCall(options: { failPeer?: boolean } = {}) {
       }
       return Promise.resolve({ ended: true });
     },
-    microphone: () => Promise.resolve(new AudioContext().createMediaStreamDestination().stream),
+    microphone: () => {
+      const ctx = new AudioContext();
+      micContexts.push(ctx);
+      return Promise.resolve(ctx.createMediaStreamDestination().stream);
+    },
     createPeer: () => {
       if (options.failPeer === true) throw new DOMException("denied", "NotAllowedError");
       peer = new FakePeer();
@@ -103,7 +110,11 @@ function fakeCall(options: { failPeer?: boolean } = {}) {
     server,
     control,
     emit: (event: Record<string, unknown>) => peer?.emit(event),
-    [Symbol.dispose]: () => transport[Symbol.dispose](),
+    [Symbol.dispose]: () => {
+      transport[Symbol.dispose]();
+      for (const ctx of micContexts) void ctx.close();
+      micContexts.length = 0;
+    },
   };
 }
 

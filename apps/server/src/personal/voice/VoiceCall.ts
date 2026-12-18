@@ -6,7 +6,7 @@ import {
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
-import { TURN_CUE_KINDS } from "@t3tools/shared/personal/voiceCall";
+import { LOCAL_PLAYBACK_REASONS, TURN_CUE_KINDS } from "@t3tools/shared/personal/voiceCall";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -77,6 +77,8 @@ const LOCAL_AUDIO_PART_ROUTE = "/api/personal/voice/local/audio-part";
 const WARM_UP_TEXT = "Ready.";
 /** A turn cue's clip in the call's voice (`turnCues.ts`): no transcript, no message. */
 const LOCAL_CUE_ROUTE = "/api/personal/voice/local/cue";
+/** Each end of playback on the client, with its reason (`LocalPlaybackEvent`): the log and the lab timeline. */
+const LOCAL_PLAYED_ROUTE = "/api/personal/voice/local/played";
 
 const StartBody = Schema.Struct({
   threadId: Schema.String,
@@ -122,6 +124,17 @@ const HearBody = Schema.Struct({
   continues: Schema.optional(Schema.Boolean),
   /** Turn cues the client just played, so their echo isn't taken as William. */
   alsoSaid: Schema.optional(Schema.Array(Schema.String)),
+});
+
+const PlayedBody = Schema.Struct({
+  kind: Schema.String,
+  reason: Schema.String,
+  itemId: Schema.optional(Schema.Number),
+  text: Schema.optional(Schema.String),
+  playedMs: Schema.optional(Schema.Number),
+  level: Schema.optional(Schema.Number),
+  bar: Schema.optional(Schema.Number),
+  echoGate: Schema.optional(Schema.Boolean),
 });
 
 const make = Effect.gen(function* () {
@@ -462,6 +475,29 @@ const localRoutes = (
           const samples = new Float32Array(pcm.buffer, 0, Math.floor(pcm.byteLength / 4));
           recorder.heard(session.id, samples, continues, receivedAt, heard.success);
           return HttpServerResponse.jsonUnsafe(heard.success);
+        }),
+    ),
+    localRoute(
+      localSession,
+      "POST",
+      LOCAL_PLAYED_ROUTE,
+      AuthOrchestrationOperateScope,
+      (session, request) =>
+        Effect.gen(function* () {
+          const body = yield* request.json.pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(PlayedBody)),
+            Effect.option,
+          );
+          if (
+            body._tag === "None" ||
+            (body.value.kind !== "reply" && body.value.kind !== "cue") ||
+            !LOCAL_PLAYBACK_REASONS.some((reason) => reason === body.value.reason)
+          )
+            return HttpServerResponse.text("Bad Request", { status: 400 });
+          const event = { ...body.value, text: body.value.text?.slice(0, 120) };
+          yield* Effect.logInfo("Voice playback", { callId: session.id, ...event });
+          recorder.playback(session.id, event, yield* Clock.currentTimeMillis);
+          return HttpServerResponse.jsonUnsafe({ ok: true });
         }),
     ),
     localRoute(

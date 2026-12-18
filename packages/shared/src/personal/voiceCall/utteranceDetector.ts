@@ -1,5 +1,7 @@
 /** Voice-activity detection for the local engine, over 100 ms chunks of 16 kHz mono PCM (the web worklet or the phone's native capture). */
 
+import { createEchoGate, type EchoProfile, type EchoTuning } from "./echoGate.ts";
+
 /** Chunks are 100 ms at 16 kHz, from the shared PCM worklet. Speech must last this long to start an utterance. */
 const CHUNK_MS = 100;
 const START_CHUNKS = 2;
@@ -34,8 +36,12 @@ function rms(chunk: Float32Array): number {
 }
 
 export interface UtteranceDetector {
-  /** Feeds one 100 ms chunk. */
-  readonly push: (chunk: Float32Array) => void;
+  /**
+   * Feeds one 100 ms chunk, with what the speakers played over the same 100 ms when the client has
+   * it (the desktop's WebAudio player). With a reference, playback's echo is told from William by
+   * the echo gate (`echoGate.ts`); without one, by loudness alone.
+   */
+  readonly push: (chunk: Float32Array, reference?: Float32Array) => void;
   /** Whether the voice is playing; speech must then be louder, so its echo doesn't cut in. */
   readonly setPlaying: (playing: boolean) => void;
   /** Changes the silence that ends an utterance, from now on (the one in progress too). */
@@ -71,7 +77,10 @@ function createSpeechGate() {
   let echo = 0;
   let playing = false;
   let levels: Array<number> = [];
+  // The bar the last chunk was held to, for the playback log.
+  let bar = MIN_THRESHOLD;
   return {
+    bar: () => bar,
     setPlaying: (next: boolean) => {
       playing = next;
     },
@@ -86,13 +95,15 @@ function createSpeechGate() {
           Math.max(MIN_THRESHOLD, floor * FLOOR_FACTOR) * PLAYING_FACTOR,
           echo * ECHO_MARGIN,
         );
+        bar = threshold;
         const speech = level >= threshold;
         if (!speech) echo += (level - echo) * (level > echo ? 0.5 : 0.05);
         return speech;
       }
       levels = [...levels, level].slice(-NOISE_WINDOW_CHUNKS);
       if (levels.length === NOISE_WINDOW_CHUNKS) floor = Math.max(floor, Math.min(...levels));
-      const speech = level >= Math.max(MIN_THRESHOLD, floor * FLOOR_FACTOR);
+      bar = Math.max(MIN_THRESHOLD, floor * FLOOR_FACTOR);
+      const speech = level >= bar;
       // The floor follows quiet chunks quickly and loud ones barely, so speech doesn't raise it.
       if (!speech) floor += (level - floor) * (level < floor ? 0.3 : 0.05);
       return speech;
@@ -148,8 +159,15 @@ export function createSpeechActivity(handlers: { readonly onChange: (speaking: b
 }
 
 /** Energy-based voice-activity detection with an adaptive noise floor. */
+/** What started an utterance: the chunk's level and the bar it crossed (the echo gate's echo estimate when it decided). */
+export interface SpeechStartInfo {
+  readonly level: number;
+  readonly bar: number;
+  readonly echoGate: boolean;
+}
+
 export function createUtteranceDetector(handlers: {
-  readonly onSpeechStart: () => void;
+  readonly onSpeechStart: (info: SpeechStartInfo) => void;
   /** `continues`: a 30 s piece of a turn still going; the turn ends with a piece without it. */
   readonly onUtterance: (pcm: Float32Array, continues: boolean) => void;
   /** This much silence ends an utterance until its words are judged (`judgePause`). */
@@ -168,6 +186,10 @@ export function createUtteranceDetector(handlers: {
    * to talk, `false` when the next one shows it wasn't. `onSpeechStart` confirms it (200 ms).
    */
   readonly onMaybeSpeech?: (maybe: boolean) => void;
+  /** The echo gate's warm start for this output route (Settings › Personal › Check echo). */
+  readonly echoProfile?: EchoProfile | null | undefined;
+  /** The echo gate's knobs (the bench sweeps them); omitted, its defaults. */
+  readonly echoTuning?: Partial<EchoTuning> | undefined;
 }): UtteranceDetector {
   const chunksFor = (ms: number) => Math.max(1, Math.round(ms / CHUNK_MS));
   let endChunks = chunksFor(handlers.endSilenceMs ?? DEFAULT_END_SILENCE_MS);
@@ -177,6 +199,10 @@ export function createUtteranceDetector(handlers: {
   let pausing = false;
   let judgedChunks: number | null = null;
   const gate = createSpeechGate();
+  const echoGate = createEchoGate({
+    warmStart: handlers.echoProfile ?? null,
+    ...(handlers.echoTuning === undefined ? {} : { tuning: handlers.echoTuning }),
+  });
   let loud = 0;
   // The level of the chunk that made `loud` 1, learned as echo when it stays alone.
   let firstLoud = 0;
@@ -258,16 +284,19 @@ export function createUtteranceDetector(handlers: {
       judgedChunks = chunksFor(ms);
       if (quiet >= judgedChunks) finish();
     },
-    push: (chunk) => {
+    push: (chunk, reference) => {
       const level = gate.level(chunk);
-      const speech = gate.isSpeech(level);
+      const echo = reference === undefined ? null : echoGate.push(chunk, reference);
+      // While playback's echo is expected the gate decides; the loudness bar learns nothing then.
+      const speech = echo?.active === true ? echo.speech : gate.isSpeech(level);
+      const bar = echo?.active === true ? echo.echoLevel : gate.bar();
       if (!inSpeech) {
         recent = [...recent, chunk].slice(-PRE_ROLL_CHUNKS - START_CHUNKS);
         if (speech && loud === 0) {
           firstLoud = level;
           handlers.onMaybeSpeech?.(true);
         } else if (!speech && loud > 0) {
-          gate.wasEcho(firstLoud);
+          if (echo?.active !== true) gate.wasEcho(firstLoud);
           handlers.onMaybeSpeech?.(false);
         }
         loud = speech ? loud + 1 : 0;
@@ -277,7 +306,7 @@ export function createUtteranceDetector(handlers: {
           speechChunks = loud;
           recent = [];
           loud = 0;
-          handlers.onSpeechStart();
+          handlers.onSpeechStart({ level, bar, echoGate: echo?.active === true });
         }
         return;
       }
