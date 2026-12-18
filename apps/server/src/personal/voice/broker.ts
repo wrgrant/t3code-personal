@@ -7,6 +7,7 @@ import {
   RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
+import { voiceContinueTasks } from "@t3tools/shared/personal/voiceMarkers";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -19,6 +20,7 @@ import {
   type CallOutput,
   type CallState,
   DEFAULT_END_OF_TURN_MS,
+  FOLLOW_UP_PREFIX,
   heldWords,
   initialCallState,
   JOIN_TRAILING_MS,
@@ -45,12 +47,14 @@ import {
 } from "./engine.ts";
 import {
   type DescriptorLookup,
+  isContinueTurn,
+  isSpokenTurn,
   moveVoiceCall,
   registerVoiceCall,
   startFastCall,
   unregisterVoiceCall,
 } from "./fastTurn.ts";
-import type { RelayState, VoiceAction } from "./relay.ts";
+import { LIVE_RUN, type RelayState, type VoiceAction } from "./relay.ts";
 import { prepareReplySpeech } from "./replySpeech.ts";
 import type { VoiceBrain } from "./voiceBrain.ts";
 
@@ -72,6 +76,10 @@ const TICK = "100 millis";
 export const READY_SETTLE_MS = 300;
 /** A client that said it would report its link but never did: the first words go anyway. */
 export const READY_FALLBACK_MS = 15_000;
+/** How long a detached post-hangup watcher waits for an in-flight fast turn to emit `[[continue]]`. */
+export const POST_HANGUP_WATCH_MS = 5 * 60_000;
+/** Brief grace window after a watched run reports "completed" in case its final message arrives right after. */
+const POST_HANGUP_COMPLETE_GRACE_MS = 2_000;
 
 export type VoiceCallError =
   | { readonly reason: "no-thread" }
@@ -307,8 +315,112 @@ interface LiveCall {
   sayAt: number;
 }
 
+interface WatchedThread {
+  readonly threadId: string;
+  readonly ownFastRunIds: Set<string>;
+  readonly liveFastRunIds: Set<string>;
+  /** True when William spoke on this thread and its run hasn't appeared yet. */
+  pendingExchange: boolean;
+  /** Runs for which we already saw a final assistant message (so `completed` can stop immediately). */
+  readonly finalMessageRunIds: Set<string>;
+  /** Messages already processed while the call was live. */
+  readonly seenMessageIds: Set<string>;
+}
+
+function collectWatchedThreads(
+  call: LiveCall,
+  fast: boolean,
+  continueRunIds: ReadonlySet<string>,
+): Map<string, WatchedThread> {
+  const watched = new Map<string, WatchedThread>();
+  if (!fast) return watched;
+
+  const addThread = (
+    threadId: string,
+    ownRunIds: ReadonlySet<string>,
+    liveOwnRunIds: ReadonlySet<string>,
+    activeRunId: string | null,
+    hasPendingExchange: boolean,
+    spokenMessageIds: ReadonlySet<string>,
+  ) => {
+    const ownFastRunIds = new Set([...ownRunIds].filter((id) => !continueRunIds.has(id)));
+    const liveFastRunIds = new Set([...liveOwnRunIds].filter((id) => !continueRunIds.has(id)));
+    if (activeRunId !== null && ownFastRunIds.has(activeRunId)) {
+      liveFastRunIds.add(activeRunId);
+    }
+    const pendingExchange = hasPendingExchange && liveFastRunIds.size === 0;
+    if (liveFastRunIds.size === 0 && !pendingExchange) return;
+    watched.set(threadId, {
+      threadId,
+      ownFastRunIds,
+      liveFastRunIds,
+      pendingExchange,
+      finalMessageRunIds: new Set(),
+      seenMessageIds: new Set(spokenMessageIds),
+    });
+  };
+
+  addThread(
+    call.threadId,
+    call.state.ownRunIds,
+    call.state.liveOwnRunIds,
+    call.state.relay.activeRunId,
+    call.state.exchange !== null,
+    call.state.relay.spokenMessageIds,
+  );
+  for (const [threadId, bg] of call.state.backgroundThreads) {
+    addThread(
+      threadId,
+      bg.ownRunIds,
+      bg.liveOwnRunIds,
+      bg.relay.activeRunId,
+      bg.hasPendingExchange === true,
+      bg.relay.spokenMessageIds,
+    );
+  }
+  return watched;
+}
+
 export function makeVoiceBroker(deps: BrokerDeps) {
   const calls = new Map<string, LiveCall>();
+  /** Already-dispatched `[[continue]]` handoffs (`${threadId}:${messageId}`), preventing duplicates. */
+  const dispatchedContinues = new Set<string>();
+  /** Cleanup handles for detached post-hangup watchers, so `hangupAll` stops them on shutdown. */
+  const activeWatchers = new Set<Effect.Effect<void>>();
+
+  const dispatchContinue = Effect.fnUntraced(function* (
+    callId: string,
+    targetThreadId: string,
+    messageId: string,
+    task: string,
+  ) {
+    const key = `${targetThreadId}:${messageId}`;
+    if (dispatchedContinues.has(key)) return false;
+    dispatchedContinues.add(key);
+    const command = commandFor(callId, targetThreadId, `continue-${messageId}`, {
+      type: "message",
+      text: `${FOLLOW_UP_PREFIX}${task}`,
+      queued: true,
+    });
+    yield* Effect.logInfo("Voice call dispatches continue follow-up", {
+      callId,
+      threadId: targetThreadId,
+      messageId,
+      commandId: command.commandId,
+    });
+    yield* Effect.uninterruptible(deps.dispatch(command)).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Voice call continue dispatch failed", {
+          callId,
+          threadId: targetThreadId,
+          messageId,
+          cause,
+        }),
+      ),
+      Effect.forkDetach,
+    );
+    return true;
+  });
 
   const snapshot = (call: LiveCall, now: number): CallSnapshot => ({
     callId: call.callId,
@@ -501,10 +613,21 @@ export function makeVoiceBroker(deps: BrokerDeps) {
         case "act": {
           const action = output.action;
           if (action.type === "ignore") return;
-          yield* Effect.logInfo("Voice call acts", { callId, threadId: call.threadId, action });
+          const targetThreadId = output.threadId ?? call.threadId;
+          if (action.type === "message" && action.queued === true) {
+            const messageId = output.delegationId.startsWith("continue-")
+              ? output.delegationId.slice("continue-".length)
+              : output.delegationId;
+            const task = action.text.startsWith(FOLLOW_UP_PREFIX)
+              ? action.text.slice(FOLLOW_UP_PREFIX.length)
+              : action.text;
+            yield* dispatchContinue(callId, targetThreadId, messageId, task);
+            return;
+          }
+          yield* Effect.logInfo("Voice call acts", { callId, threadId: targetThreadId, action });
           if (action.type !== "clarify") {
             const sent = yield* deps.dispatch(
-              commandFor(callId, call.threadId, output.delegationId, action),
+              commandFor(callId, targetThreadId, output.delegationId, action),
             );
             if (!sent) {
               say("That didn't reach the agent.", output.delegationId);
@@ -638,26 +761,176 @@ export function makeVoiceBroker(deps: BrokerDeps) {
       }
     });
 
-    const feedThread = Stream.runForEach(deps.threadEvents, (event) =>
-      event.threadId === call.threadId
+    const continueRunIds = new Set<string>();
+    const callVoicePrefix = `${VOICE_COMMAND_PREFIX}${callId}:`;
+    let postHangupWatch: Map<string, WatchedThread> | null = null;
+    let watcherStopped = false;
+    let feedThreadFiber: Fiber.Fiber<void> | null = null;
+    let timeoutFiber: Fiber.Fiber<void> | null = null;
+    let graceFiber: Fiber.Fiber<void> | null = null;
+
+    const hasLiveWatchTargets = (watched: Map<string, WatchedThread>) => {
+      for (const entry of watched.values()) {
+        if (entry.liveFastRunIds.size > 0 || entry.pendingExchange) return true;
+      }
+      return false;
+    };
+
+    const stopWatcher: Effect.Effect<void> = Effect.suspend(() => {
+      if (watcherStopped) return Effect.void;
+      watcherStopped = true;
+      postHangupWatch = null;
+      activeWatchers.delete(stopWatcher);
+      const toStop: Array<Fiber.Fiber<void>> = [];
+      if (timeoutFiber !== null) toStop.push(timeoutFiber);
+      if (graceFiber !== null) toStop.push(graceFiber);
+      if (feedThreadFiber !== null) toStop.push(feedThreadFiber);
+      return Effect.forEach(toStop, (fiber) => Fiber.interrupt(fiber).pipe(Effect.forkDetach), {
+        discard: true,
+      });
+    });
+
+    const handleWatchEvent = Effect.fnUntraced(function* (event: OrchestrationV2DomainEvent) {
+      const watched = postHangupWatch;
+      if (watched === null) return;
+      const entry = watched.get(event.threadId);
+      if (entry === undefined) return;
+
+      if (event.type === "run.created" || event.type === "run.updated") {
+        const run = event.payload;
+        const userMessageId = (run as { readonly userMessageId?: string }).userMessageId ?? "";
+        if (isContinueTurn(userMessageId)) {
+          continueRunIds.add(run.id);
+          return;
+        }
+        const matchesSpoken =
+          entry.ownFastRunIds.has(run.id) ||
+          (userMessageId.startsWith(callVoicePrefix) && isSpokenTurn(userMessageId));
+        if (!matchesSpoken) return;
+        entry.ownFastRunIds.add(run.id);
+        if (LIVE_RUN.has(run.status)) {
+          entry.liveFastRunIds.add(run.id);
+          entry.pendingExchange = false;
+          return;
+        }
+        entry.liveFastRunIds.delete(run.id);
+        if (entry.liveFastRunIds.size === 0) entry.pendingExchange = false;
+        if (!hasLiveWatchTargets(watched)) {
+          if (run.status === "completed" && !entry.finalMessageRunIds.has(run.id)) {
+            if (graceFiber === null) {
+              graceFiber = yield* Effect.sleep(POST_HANGUP_COMPLETE_GRACE_MS).pipe(
+                Effect.andThen(stopWatcher),
+                Effect.forkDetach,
+              );
+            }
+          } else {
+            yield* stopWatcher;
+          }
+        }
+        return;
+      }
+
+      if (event.type === "message.updated") {
+        const message = event.payload;
+        if (message.role !== "assistant" || message.streaming) return;
+        if (entry.seenMessageIds.has(message.id)) return;
+        if (message.runId === null || !entry.ownFastRunIds.has(message.runId)) return;
+        entry.seenMessageIds.add(message.id);
+        entry.finalMessageRunIds.add(message.runId);
+        const tasks = voiceContinueTasks(message.text);
+        if (tasks.length > 0) {
+          yield* dispatchContinue(callId, event.threadId, message.id, tasks.join(" Then: "));
+        }
+        if (!hasLiveWatchTargets(watched)) {
+          yield* stopWatcher;
+        }
+      }
+    });
+
+    const feedThread = Stream.runForEach(deps.threadEvents, (event) => {
+      if (event.type === "run.created" || event.type === "run.updated") {
+        const userMessageId =
+          (event.payload as { readonly userMessageId?: string }).userMessageId ?? "";
+        if (isContinueTurn(userMessageId)) continueRunIds.add(event.payload.id);
+      }
+      if (postHangupWatch !== null) return handleWatchEvent(event);
+      return event.threadId === call.threadId
         ? Queue.offer(inputs, { type: "thread", event })
         : call.state.backgroundThreads.has(event.threadId)
           ? Queue.offer(inputs, { type: "background-thread", event })
-          : Effect.void,
-    );
+          : Effect.void;
+    });
     const ticks = Queue.offer(inputs, { type: "tick" }).pipe(
       Effect.repeat(Schedule.spaced(TICK)),
       Effect.asVoid,
     );
 
     call.fiber = yield* Effect.gen(function* () {
-      const feeders = yield* Effect.forkChild(Effect.all([feedThread, ticks], { concurrency: 2 }));
+      feedThreadFiber = yield* Effect.forkDetach(feedThread);
+      const ticksFiber = yield* Effect.forkChild(ticks);
       yield* loop;
-      yield* Fiber.interrupt(feeders);
+      yield* Fiber.interrupt(ticksFiber);
       unregisterVoiceCall(call.threadId, callId);
       ownedBrain?.close();
       call.session.close();
-      const ended = snapshot(call, yield* Clock.currentTimeMillis);
+
+      // Drain any thread events that arrived right alongside hangup so `[[continue]]` is never dropped.
+      const now = yield* Clock.currentTimeMillis;
+      const remaining = yield* Queue.clear(inputs);
+      const pendingContinues: Array<{
+        readonly threadId: string;
+        readonly messageId: string;
+        readonly task: string;
+      }> = [];
+      let drainState: CallState = { ...call.state, ended: false };
+      for (const item of remaining) {
+        if (item.type !== "thread" && item.type !== "background-thread") continue;
+        const step =
+          item.type === "thread"
+            ? onThreadEvent(drainState, item.event, now)
+            : onBackgroundThreadEvent(drainState, item.event, now);
+        drainState = step.state;
+        for (const output of step.outputs) {
+          if (
+            output.type === "act" &&
+            output.action.type === "message" &&
+            output.action.queued === true
+          ) {
+            const targetThreadId = output.threadId ?? call.threadId;
+            const messageId = output.delegationId.startsWith("continue-")
+              ? output.delegationId.slice("continue-".length)
+              : output.delegationId;
+            const task = output.action.text.startsWith(FOLLOW_UP_PREFIX)
+              ? output.action.text.slice(FOLLOW_UP_PREFIX.length)
+              : output.action.text;
+            pendingContinues.push({ threadId: targetThreadId, messageId, task });
+          }
+        }
+      }
+      call.state = { ...drainState, ended: true };
+
+      // Synchronously hand `feedThreadFiber` into bounded post-hangup watch mode if any fast spoken
+      // turns are still running (or waiting to start), otherwise interrupt it cleanly right now.
+      const watched = collectWatchedThreads(call, fast, continueRunIds);
+      if (watched.size > 0) {
+        postHangupWatch = watched;
+      }
+
+      for (const entry of pendingContinues) {
+        yield* dispatchContinue(callId, entry.threadId, entry.messageId, entry.task);
+      }
+
+      if (postHangupWatch !== null) {
+        activeWatchers.add(stopWatcher);
+        timeoutFiber = yield* Effect.sleep(POST_HANGUP_WATCH_MS).pipe(
+          Effect.andThen(stopWatcher),
+          Effect.forkDetach,
+        );
+      } else if (feedThreadFiber !== null) {
+        yield* Fiber.interrupt(feedThreadFiber);
+      }
+
+      const ended = snapshot(call, now);
       yield* Effect.logInfo("Voice call ended", {
         callId,
         reason: call.endReason,
@@ -861,7 +1134,15 @@ export function makeVoiceBroker(deps: BrokerDeps) {
     return call === undefined ? null : snapshot(call, yield* Clock.currentTimeMillis);
   });
 
-  const hangupAll = Effect.forEach([...calls.keys()], hangup, { discard: true });
+  const hangupAll = Effect.forEach([...calls.keys()], hangup, { discard: true }).pipe(
+    Effect.andThen(
+      Effect.suspend(() => {
+        const watchers = [...activeWatchers];
+        activeWatchers.clear();
+        return Effect.forEach(watchers, (stop) => stop, { discard: true });
+      }),
+    ),
+  );
 
   return {
     start,

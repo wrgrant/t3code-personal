@@ -78,7 +78,13 @@ export interface TranscriptLine {
 }
 
 export type CallOutput =
-  | { readonly type: "act"; readonly action: VoiceAction; readonly delegationId: string }
+  | {
+      readonly type: "act";
+      readonly action: VoiceAction;
+      readonly delegationId: string;
+      /** Target thread when different from the call's active thread (e.g. a background thread's `[[continue]]`). */
+      readonly threadId?: string;
+    }
   | {
       readonly type: "say";
       readonly text: string;
@@ -114,6 +120,8 @@ export interface BackgroundThread {
   readonly title: string;
   readonly relay: RelayState;
   readonly ownRunIds: ReadonlySet<string>;
+  readonly liveOwnRunIds: ReadonlySet<string>;
+  readonly hasPendingExchange?: boolean;
 }
 
 interface Fragment {
@@ -930,6 +938,8 @@ export function onThreadSwitch(state: CallState, input: ThreadSwitchInput, now: 
     title: input.fromTitle,
     relay: state.relay,
     ownRunIds: state.ownRunIds,
+    liveOwnRunIds: state.liveOwnRunIds,
+    hasPendingExchange: state.exchange !== null,
   });
 
   const previousTarget = backgroundThreads.get(input.toThreadId);
@@ -965,8 +975,8 @@ export function onThreadSwitch(state: CallState, input: ThreadSwitchInput, now: 
     relay: mergedRelay,
     working: mergedRelay.activeRunId !== null,
     ownRunIds: previousTarget?.ownRunIds ?? new Set(),
-    liveOwnRunIds: new Set(),
-    exchange: null,
+    liveOwnRunIds: previousTarget?.liveOwnRunIds ?? new Set(),
+    exchange: previousTarget?.hasPendingExchange === true ? { since: now } : null,
     offered: false,
     switches: [...state.switches, entry],
     backgroundThreads,
@@ -1018,27 +1028,48 @@ export function onBackgroundThreadEvent(
   if (bg === undefined) return { state, outputs: [] };
 
   let ownRunIds = bg.ownRunIds;
+  let liveOwnRunIds = bg.liveOwnRunIds;
+  let hasPendingExchange = bg.hasPendingExchange === true;
   if (event.type === "run.created" || event.type === "run.updated") {
     const run = event.payload;
     const userMessageId = (run as { readonly userMessageId?: string }).userMessageId ?? "";
     if (ownRunIds.has(run.id) || userMessageId.startsWith(VOICE_COMMAND_PREFIX)) {
       ownRunIds = withRun(ownRunIds, run.id);
+      if (LIVE_RUN.has(run.status)) {
+        liveOwnRunIds = withRun(liveOwnRunIds, run.id);
+        hasPendingExchange = false;
+      } else {
+        const nextLive = new Set(liveOwnRunIds);
+        nextLive.delete(run.id);
+        liveOwnRunIds = nextLive;
+        if (nextLive.size === 0) hasPendingExchange = false;
+      }
     }
   }
 
   // Ignore streaming partials from background threads; wait for the finished reply.
   if (event.type === "message.updated" && event.payload.streaming) {
-    if (ownRunIds === bg.ownRunIds) return { state, outputs: [] };
+    if (
+      ownRunIds === bg.ownRunIds &&
+      liveOwnRunIds === bg.liveOwnRunIds &&
+      hasPendingExchange === (bg.hasPendingExchange === true)
+    ) {
+      return { state, outputs: [] };
+    }
     const backgroundThreads = new Map(state.backgroundThreads);
-    backgroundThreads.set(event.threadId, { ...bg, ownRunIds });
+    backgroundThreads.set(event.threadId, { ...bg, ownRunIds, liveOwnRunIds, hasPendingExchange });
     return { state: { ...state, backgroundThreads }, outputs: [] };
   }
 
   const step = relayEvent(bg.relay, event);
   const backgroundThreads = new Map(state.backgroundThreads);
-  backgroundThreads.set(event.threadId, { ...bg, relay: step.state, ownRunIds });
-
-  if (step.speak === null) return { state: { ...state, backgroundThreads }, outputs: [] };
+  backgroundThreads.set(event.threadId, {
+    ...bg,
+    relay: step.state,
+    ownRunIds,
+    liveOwnRunIds,
+    hasPendingExchange,
+  });
 
   const isOwn =
     event.type === "message.updated"
@@ -1046,18 +1077,35 @@ export function onBackgroundThreadEvent(
       : event.type === "run.updated" || event.type === "run.created"
         ? ownRunIds.has(event.payload.id)
         : true;
-  if (!isOwn) return { state: { ...state, backgroundThreads }, outputs: [] };
+
+  const follow: CallOutput[] = [];
+  let next: CallState = { ...state, backgroundThreads };
+  if (step.follow !== undefined && isOwn) {
+    const action: VoiceAction = {
+      type: "message",
+      text: `${FOLLOW_UP_PREFIX}${step.follow.task}`,
+      queued: true,
+    };
+    next = line(next, now, "call", `${bg.title}: ${describeAction(action)}`);
+    follow.push({
+      type: "act",
+      action,
+      delegationId: `continue-${step.follow.messageId}`,
+      threadId: event.threadId,
+    });
+  }
+
+  if (step.speak === null || !isOwn) return { state: next, outputs: follow };
 
   const summary =
     event.type === "message.updated"
       ? `${bg.title} finished: ${step.speak}`
       : `${bg.title}: ${step.speak}`;
 
-  const next = line(
+  const withHeld = line(
     {
-      ...state,
-      backgroundThreads,
-      held: [...state.held, summary],
+      ...next,
+      held: [...next.held, summary],
       offered: false,
       lastActivityAt: now,
     },
@@ -1065,5 +1113,5 @@ export function onBackgroundThreadEvent(
     "call",
     `Held (${bg.title}): ${summary}`,
   );
-  return { state: next, outputs: [] };
+  return { state: withHeld, outputs: follow };
 }
