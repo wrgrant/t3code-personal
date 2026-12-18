@@ -203,6 +203,10 @@ export interface VoiceBrainError {
 export interface VoiceBrain {
   /** Which provider backs this voice track (default: "claude"). */
   readonly provider?: string;
+  /** True when backed by a multi-provider pool that manages per-provider circuit breaking itself. */
+  readonly isPool?: boolean;
+  /** Whether at least one backing provider is currently healthy (not cooling down). */
+  readonly hasHealthyProvider?: (nowMs: number) => boolean;
   /** The model's raw reaction to one turn, as soon as it has finished it. */
   readonly react: (turn: string) => Effect.Effect<string, VoiceBrainError>;
   /** A 2–4 sentence spoken summary of a long agent reply, on the same warm process. */
@@ -218,9 +222,9 @@ export interface VoiceBrainTrip {
   readonly cooldownMs: number;
 }
 
-/** Temporary circuit breaker that pauses reactions for a rate-limited provider. */
+/** Temporary per-provider circuit breaker that pauses rate-limited or timed-out providers. */
 export interface VoiceBrainBreaker {
-  /** Whether `provider` is currently cooling down; resets cleanly if the active provider changes. */
+  /** Whether `provider` is currently cooling down. */
   readonly isOpen: (provider: string, nowMs: number) => boolean;
   /** Enters cooldown for `provider`, honoring a parsed reset time when present. */
   readonly trip: (provider: string, reason: string, nowMs: number) => VoiceBrainTrip;
@@ -239,17 +243,8 @@ export function makeVoiceBrainBreaker(
     Duration.fromInputUnsafe(options.defaultCooldown ?? RATE_LIMIT_COOLDOWN),
   );
   const tripped = new Map<string, { untilMs: number; reason: string }>();
-  let activeProvider: string | null = null;
-
-  const syncProvider = (provider: string) => {
-    if (activeProvider !== null && activeProvider !== provider) {
-      tripped.delete(activeProvider);
-    }
-    activeProvider = provider;
-  };
 
   const readEntry = (provider: string, nowMs: number) => {
-    syncProvider(provider);
     const entry = tripped.get(provider);
     if (entry === undefined) return null;
     if (nowMs >= entry.untilMs) {
@@ -263,7 +258,6 @@ export function makeVoiceBrainBreaker(
     isOpen: (provider, nowMs) => readEntry(provider, nowMs) !== null,
     cooldownUntil: (provider, nowMs) => readEntry(provider, nowMs)?.untilMs ?? null,
     trip: (provider, reason, nowMs) => {
-      syncProvider(provider);
       const existing = tripped.get(provider);
       const alreadyOpen = existing !== undefined && nowMs < existing.untilMs;
       const cooldownMs = parseRateLimitCooldownMs(reason, nowMs) ?? defaultCooldownMs;
@@ -272,16 +266,13 @@ export function makeVoiceBrainBreaker(
       return { trippedNow: !alreadyOpen, untilMs, cooldownMs };
     },
     recordSuccess: (provider) => {
-      syncProvider(provider);
       tripped.delete(provider);
     },
     reset: (provider) => {
       if (provider === undefined) {
         tripped.clear();
-        activeProvider = null;
       } else {
         tripped.delete(provider);
-        if (activeProvider === provider) activeProvider = null;
       }
     },
   };
@@ -305,6 +296,12 @@ export const reactTo: (
   breaker?: VoiceBrainBreaker,
 ) {
   if (!shouldReact(turn)) return null;
+  if (brain.isPool === true) {
+    return yield* brain.react(turn).pipe(
+      Effect.map((raw) => (isRateLimitText(raw) ? null : cleanReaction(raw))),
+      Effect.catchCause(() => Effect.succeed(null)),
+    );
+  }
   const provider = brain.provider ?? DEFAULT_VOICE_BRAIN_PROVIDER;
   if (breaker !== undefined && breaker.isOpen(provider, yield* Clock.currentTimeMillis)) {
     return null;

@@ -8,11 +8,14 @@ import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretReso
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { TURN_CUE_KINDS } from "@t3tools/shared/personal/voiceCall";
 import * as Clock from "effect/Clock";
+import * as Config from "effect/Config";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { HttpClient, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -29,6 +32,7 @@ import { shellIsRunning } from "../settleWhenDone.ts";
 import { makeVoiceBroker, VOICE_ENGINES, type VoiceBroker, type VoiceCallError } from "./broker.ts";
 import { makeCodexEngine } from "./codexEngine.ts";
 import { makeGptLiveEngine, VoiceEngineError } from "./engine.ts";
+import { AntigravityInstallation } from "../../provider/AntigravityInstallation.ts";
 import { CodexInstallation } from "../../provider/CodexInstallation.ts";
 import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import { initialRelayState, type RelayState } from "./relay.ts";
@@ -39,6 +43,16 @@ import {
   sharedVoiceBrainBreaker,
   startClaudeVoiceBrain,
 } from "./voiceBrain.ts";
+import {
+  ANTHROPIC_API_VOICE_BRAIN_PROVIDER,
+  ANTIGRAVITY_VOICE_BRAIN_PROVIDER,
+  CODEX_VOICE_BRAIN_PROVIDER,
+  makeVoiceBrainPool,
+  startAnthropicApiVoiceBrain,
+  startAntigravityVoiceBrain,
+  startCodexVoiceBrain,
+  type VoiceBrainPoolEntry,
+} from "./voiceBrainPool.ts";
 import * as LocalSpeechSynthesis from "../../speech/LocalSpeechSynthesis.ts";
 import { removeSpeechFillerWords } from "../../speech/fillerWords.ts";
 import * as SpeechService from "../../speech/SpeechService.ts";
@@ -253,6 +267,81 @@ const make = Effect.gen(function* () {
     }
     return mp3;
   });
+  const http = yield* HttpClient.HttpClient;
+  const codex = yield* CodexInstallation;
+  const antigravity = yield* Effect.serviceOption(AntigravityInstallation);
+  const providers = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+
+  const resolveAntigravityProfileDir = Effect.gen(function* () {
+    const profilesRoot = path.join(config.stateDir, "providers", "antigravity");
+    const entries = yield* fs.readDirectory(profilesRoot);
+    for (const name of entries) {
+      const candidate = path.join(profilesRoot, name);
+      const acpDir = path.join(candidate, "antigravity-acp");
+      if (yield* fs.exists(acpDir)) return candidate;
+    }
+    return null;
+  }).pipe(Effect.orElseSucceed(() => null));
+
+  /**
+   * Builds a multi-provider fast voice brain pool (Codex Luna → Claude Haiku → Antigravity
+   * Hydrogen → optional Anthropic API fallback) sharing `sharedVoiceBrainBreaker`.
+   */
+  const startVoiceBrainPool = Effect.gen(function* () {
+    const entries: Array<VoiceBrainPoolEntry> = [];
+    const codexExec = yield* codex.resolve().pipe(
+      Effect.map((installed) => installed.executablePath),
+      Effect.orElseSucceed(() => null),
+    );
+    if (codexExec !== null) {
+      entries.push({
+        provider: CODEX_VOICE_BRAIN_PROVIDER,
+        start: () =>
+          startCodexVoiceBrain({ executable: codexExec, breaker: sharedVoiceBrainBreaker }),
+      });
+    }
+    entries.push({
+      provider: DEFAULT_VOICE_BRAIN_PROVIDER,
+      start: () => startClaudeVoiceBrain({ breaker: sharedVoiceBrainBreaker }),
+    });
+    if (antigravity._tag === "Some") {
+      const [agyExec, geminiDir] = yield* Effect.all([
+        antigravity.value.resolve().pipe(
+          Effect.map((installed) => installed.executablePath),
+          Effect.orElseSucceed(() => null),
+        ),
+        resolveAntigravityProfileDir,
+      ]);
+      if (agyExec !== null && geminiDir !== null) {
+        entries.push({
+          provider: ANTIGRAVITY_VOICE_BRAIN_PROVIDER,
+          start: () =>
+            startAntigravityVoiceBrain({
+              executable: agyExec,
+              geminiDir,
+              breaker: sharedVoiceBrainBreaker,
+            }),
+        });
+      }
+    }
+    const anthropicApiKeyOption = yield* Config.option(Config.Redacted("ANTHROPIC_API_KEY")).pipe(
+      Effect.orElseSucceed(() => Option.none<Redacted.Redacted<string>>()),
+    );
+    const anthropicApiKey = Option.isSome(anthropicApiKeyOption)
+      ? Redacted.value(anthropicApiKeyOption.value).trim()
+      : "";
+    if (anthropicApiKey !== "") {
+      entries.push({
+        provider: ANTHROPIC_API_VOICE_BRAIN_PROVIDER,
+        start: () => startAnthropicApiVoiceBrain({ apiKey: anthropicApiKey }),
+      });
+    }
+    return makeVoiceBrainPool({
+      entries,
+      breaker: sharedVoiceBrainBreaker,
+    });
+  }).pipe(Effect.catchCause(() => Effect.succeed(null)));
+
   const local = makeLocalEngine({
     // Checked at call start, so the call bar can say so before William talks.
     synthesisProblem: installedVoices.pipe(
@@ -294,24 +383,16 @@ const make = Effect.gen(function* () {
         })
         .pipe(Effect.mapError((error) => ({ message: error.message }))),
     clean: (text) => removeSpeechFillerWords(text, "en"),
-    // Haiku reacts to turns and summarizes long replies on the signed-in Claude CLI (one warm process per call).
+    // Multi-provider fast brain pool reacts to turns and summarizes long replies (W126).
     brain: Effect.gen(function* () {
       const current = VoiceSettings.current();
       if (!current.voiceReactions && !current.summarizeLongReplies) return null;
-      if (
-        sharedVoiceBrainBreaker.isOpen(DEFAULT_VOICE_BRAIN_PROVIDER, yield* Clock.currentTimeMillis)
-      ) {
-        return null;
-      }
-      return startClaudeVoiceBrain({ breaker: sharedVoiceBrainBreaker });
+      return yield* startVoiceBrainPool;
     }).pipe(Effect.catchCause(() => Effect.succeed(null))),
     brainBreaker: sharedVoiceBrainBreaker,
     reactionsEnabled: Effect.sync(() => VoiceSettings.current().voiceReactions),
   });
 
-  const http = yield* HttpClient.HttpClient;
-  const codex = yield* CodexInstallation;
-  const providers = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const broker = makeVoiceBroker({
     engines: {
       codex: makeCodexEngine(
@@ -349,9 +430,10 @@ const make = Effect.gen(function* () {
     fastAnswers: Effect.sync(() => VoiceSettings.current().fastAnswers),
     summarizeLongReplies: Effect.sync(() => VoiceSettings.current().summarizeLongReplies),
     // Shared with non-local engines (Codex) when summarizing long replies; local calls reuse session.brain.
-    brain: Effect.sync(() =>
-      VoiceSettings.current().summarizeLongReplies ? startClaudeVoiceBrain() : null,
-    ).pipe(Effect.catchCause(() => Effect.succeed(null))),
+    brain: Effect.gen(function* () {
+      if (!VoiceSettings.current().summarizeLongReplies) return null;
+      return yield* startVoiceBrainPool;
+    }).pipe(Effect.catchCause(() => Effect.succeed(null))),
     // Read once per call: which effort options each model offers, for its fast turns.
     descriptors: Effect.gen(function* () {
       if (providers._tag === "None") return () => undefined;

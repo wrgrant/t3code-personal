@@ -237,41 +237,45 @@ describe("rate-limit detection and circuit breaker", () => {
       }),
   );
 
-  it.effect("resets cleanly when switching providers or after non-rate-limit recovery", () =>
-    Effect.gen(function* () {
-      const breaker = makeVoiceBrainBreaker();
-      let claudeCalls = 0;
-      const claudeBrain: VoiceBrain = {
-        provider: "claude",
-        react: () => {
-          claudeCalls++;
-          return Effect.fail({ message: "429 Too Many Requests" });
-        },
-        close: () => undefined,
-      };
-      let otherCalls = 0;
-      const otherBrain: VoiceBrain = {
-        provider: "other",
-        react: () => {
-          otherCalls++;
-          return Effect.succeed("Got it, passing that along.");
-        },
-        close: () => undefined,
-      };
+  it.effect(
+    "isolates per-provider cooldowns so another provider works while the limited one cools down",
+    () =>
+      Effect.gen(function* () {
+        const breaker = makeVoiceBrainBreaker();
+        let claudeCalls = 0;
+        const claudeBrain: VoiceBrain = {
+          provider: "claude",
+          react: () => {
+            claudeCalls++;
+            return Effect.fail({ message: "429 Too Many Requests" });
+          },
+          close: () => undefined,
+        };
+        let otherCalls = 0;
+        const otherBrain: VoiceBrain = {
+          provider: "other",
+          react: () => {
+            otherCalls++;
+            return Effect.succeed("Got it, passing that along.");
+          },
+          close: () => undefined,
+        };
 
-      assert.isNull(yield* reactTo(claudeBrain, "check the build please", breaker));
-      assert.strictEqual(claudeCalls, 1);
-      assert.isNull(yield* reactTo(claudeBrain, "check the tests please", breaker));
-      assert.strictEqual(claudeCalls, 1);
+        assert.isNull(yield* reactTo(claudeBrain, "check the build please", breaker));
+        assert.strictEqual(claudeCalls, 1);
+        assert.isNull(yield* reactTo(claudeBrain, "check the tests please", breaker));
+        assert.strictEqual(claudeCalls, 1);
 
-      // Switching providers is not blocked by Claude's cooldown and resets the old provider cleanly.
-      assert.strictEqual(
-        yield* reactTo(otherBrain, "check the tests please", breaker),
-        "Got it, passing that along.",
-      );
-      assert.strictEqual(otherCalls, 1);
-      assert.isFalse(breaker.isOpen("claude", 0));
-    }),
+        // Switching providers is not blocked by Claude's cooldown, and Claude stays cooled down independently.
+        assert.strictEqual(
+          yield* reactTo(otherBrain, "check the tests please", breaker),
+          "Got it, passing that along.",
+        );
+        assert.strictEqual(otherCalls, 1);
+        assert.isTrue(breaker.isOpen("claude", 0));
+        breaker.reset("claude");
+        assert.isFalse(breaker.isOpen("claude", 0));
+      }),
   );
 
   it("treats stream-json assistant rate_limit errors and limit results as turn errors", () => {
