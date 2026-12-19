@@ -255,6 +255,11 @@ function phonePlatform(
           peer.connectionState === "connected"
             ? Promise.resolve()
             : new Promise<void>((resolve) => linkUp.add(resolve)),
+        send: (event) => {
+          if (channel.readyState !== "open") return false;
+          channel.send(JSON.stringify(event));
+          return true;
+        },
         stop: () => peer.close(),
       };
     },
@@ -278,6 +283,7 @@ function phonePlatform(
         },
         setEndSilenceMs: loop.setEndSilenceMs,
         quietCues: loop.quietCues,
+        setMuted: loop.setMuted,
         endTurn: loop.endTurn,
         skip: loop.skip,
       };

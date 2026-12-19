@@ -21,6 +21,7 @@ export interface LocalVoice {
   readonly stop: () => void;
   readonly setEndSilenceMs: (ms: number) => void;
   readonly quietCues: () => void;
+  readonly setMuted: (muted: boolean) => Promise<void> | null;
   readonly endTurn: () => Promise<void>;
   readonly skip: () => void;
 }
@@ -124,6 +125,7 @@ export async function startLocalVoice(input: {
   return {
     setEndSilenceMs: loop.setEndSilenceMs,
     quietCues: loop.quietCues,
+    setMuted: loop.setMuted,
     endTurn: loop.endTurn,
     skip: loop.skip,
     stop: () => {
