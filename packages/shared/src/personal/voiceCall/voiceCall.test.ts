@@ -71,6 +71,10 @@ interface Fake {
   playbackProblem: ((problem: string | null) => void) | null;
   /** Connects the newest peer's audio link, when the fake holds it (`holdLink`). */
   linkUp: (() => void) | null;
+  /** Events sent over the peer's `oai-events` data channel. */
+  readonly peerSent: Array<Record<string, unknown>>;
+  /** Whether the fake peer's `oai-events` data channel is open. */
+  peerChannelOpen: boolean;
   /** Routes in the order the local loop's flush and the server saw them ("flush", then routes). */
   order: Array<string>;
 }
@@ -98,6 +102,8 @@ function fakePlatform(
     quieted: 0,
     playbackProblem: null,
     linkUp: null,
+    peerSent: [],
+    peerChannelOpen: true,
     order: [],
   };
   const platform: CallPlatform<string> = {
@@ -150,6 +156,11 @@ function fakePlatform(
         ...(options.holdLink === true
           ? { connected: () => new Promise<void>((resolve) => (fake.linkUp = resolve)) }
           : {}),
+        send: (event) => {
+          if (!fake.peerChannelOpen) return false;
+          fake.peerSent.push(event);
+          return true;
+        },
         stop: () => void (fake.stopped[index] = true),
       };
     },
@@ -992,5 +1003,221 @@ describe("the local voice loop", () => {
     expect(played).toEqual(["mp3-1"]);
     loop.stop();
     vi.useRealTimers();
+  });
+});
+
+describe("mute flushes and sends the current turn (W128)", () => {
+  const quiet = () => new Float32Array(1600);
+  const normal = () => new Float32Array(1600).fill(0.05);
+
+  it("local voice: muting mid-utterance flushes buffered speech, ignores post-mute audio, and delivers cleanly", async () => {
+    vi.useFakeTimers();
+    const store = memoryStore();
+    let clock = 50_000;
+    const enabled: Array<boolean> = [];
+    const hearPosts: Array<{ continues: boolean; samples: number }> = [];
+    let releaseFirstHear: (() => void) | null = null;
+    const holder: { loop: ReturnType<typeof createLocalVoiceLoop> | null } = { loop: null };
+
+    const platform: CallPlatform<string> = {
+      request: async (_env, route, init) => {
+        if (route === "/api/personal/voice/call" && init?.method === "POST")
+          return { callId: "call-1", sdp: "" };
+        if (route.includes("/local/speech")) return { items: [] };
+        if (route.includes("/local/hear")) {
+          const body = JSON.parse(init?.body ?? "{}") as { pcm: string; continues: boolean };
+          hearPosts.push({ continues: body.continues, samples: base64ToPcm(body.pcm).length });
+          if (hearPosts.length === 1) {
+            await new Promise<void>((resolve) => {
+              releaseFirstHear = resolve;
+            });
+            return { turn: false, soFar: "Wait before you" };
+          }
+          return { turn: true };
+        }
+        return { ok: true };
+      },
+      microphone: async () => "mic",
+      releaseMicrophone: () => undefined,
+      setMicrophoneEnabled: (_mic, on) => void enabled.push(on),
+      isMicrophoneDenied: () => false,
+      openPeer: () => {
+        throw new Error("not used");
+      },
+      openLocal: async (_mic, routes, handlers) => {
+        const created = createLocalVoiceLoop({
+          routes,
+          player: { play: async () => undefined, stop: () => undefined },
+          ...handlers,
+          dynamicTurn: true,
+          pollMs: 60_000,
+        });
+        holder.loop = created;
+        return {
+          stop: created.stop,
+          setEndSilenceMs: created.setEndSilenceMs,
+          quietCues: created.quietCues,
+          setMuted: created.setMuted,
+          endTurn: created.endTurn,
+          skip: created.skip,
+        };
+      },
+    };
+
+    const controller = createVoiceCallController({
+      store,
+      platform: () => platform,
+      engine: () => "local",
+      now: () => clock,
+    });
+    await controller.startCall(thread);
+    const activeLoop = holder.loop;
+    assert.isNotNull(activeLoop);
+
+    // Seed noise floor, speak, trigger a dynamic pause (starts first in-flight hear),
+    // then keep speaking mid-utterance before muting.
+    for (let i = 0; i < 10; i++) activeLoop.push(quiet());
+    for (let i = 0; i < 6; i++) activeLoop.push(normal());
+    for (let i = 0; i < 3; i++) activeLoop.push(quiet());
+    expect(hearPosts).toHaveLength(1);
+    expect(hearPosts[0]?.continues).toBe(true);
+
+    // William resumes speaking, then hits Mute mid-sentence.
+    for (let i = 0; i < 4; i++) activeLoop.push(normal());
+    controller.toggleMute();
+
+    expect(store.getState().muted).toBe(true);
+    expect(enabled).toEqual([false]);
+
+    // Audio pushed after Mute (e.g. kids walking in) is completely ignored.
+    for (let i = 0; i < 10; i++) activeLoop.push(normal());
+    for (let i = 0; i < 20; i++) activeLoop.push(quiet());
+
+    // First in-flight piece resolves; the flushed final turn must still upload even though muted=true.
+    releaseFirstHear!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hearPosts).toHaveLength(2);
+    expect(hearPosts[1]?.continues).toBe(false);
+    expect(hearPosts[1]?.samples).toBeGreaterThan(0);
+
+    // Unmuting allows a new turn normally.
+    clock += 5_000;
+    controller.setMuted(false);
+    expect(store.getState().muted).toBe(false);
+    for (let i = 0; i < 6; i++) activeLoop.push(normal());
+    for (let i = 0; i < 16; i++) activeLoop.push(quiet());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hearPosts.length).toBeGreaterThanOrEqual(3);
+    expect(hearPosts.at(-1)?.continues).toBe(false);
+
+    await controller.hangUp();
+    vi.useRealTimers();
+  });
+
+  it("local voice: muting while silent sends nothing and ignores audio until unmuted", async () => {
+    vi.useFakeTimers();
+    const store = memoryStore();
+    const hearCalls: Array<unknown> = [];
+    const holder: { loop: ReturnType<typeof createLocalVoiceLoop> | null } = { loop: null };
+
+    const platform: CallPlatform<string> = {
+      request: async (_env, route, init) => {
+        if (route === "/api/personal/voice/call" && init?.method === "POST")
+          return { callId: "call-1", sdp: "" };
+        if (route.includes("/local/speech")) return { items: [] };
+        if (route.includes("/local/hear")) {
+          hearCalls.push(JSON.parse(init?.body ?? "{}"));
+          return { turn: true };
+        }
+        return { ok: true };
+      },
+      microphone: async () => "mic",
+      releaseMicrophone: () => undefined,
+      setMicrophoneEnabled: () => undefined,
+      isMicrophoneDenied: () => false,
+      openPeer: () => {
+        throw new Error("not used");
+      },
+      openLocal: async (_mic, routes, handlers) => {
+        const created = createLocalVoiceLoop({
+          routes,
+          player: { play: async () => undefined, stop: () => undefined },
+          ...handlers,
+          pollMs: 60_000,
+        });
+        holder.loop = created;
+        return {
+          stop: created.stop,
+          setEndSilenceMs: created.setEndSilenceMs,
+          quietCues: created.quietCues,
+          setMuted: created.setMuted,
+          endTurn: created.endTurn,
+          skip: created.skip,
+        };
+      },
+    };
+
+    const controller = createVoiceCallController({
+      store,
+      platform: () => platform,
+      engine: () => "local",
+      now: () => 50_000,
+    });
+    await controller.startCall(thread);
+    const activeLoop = holder.loop;
+    assert.isNotNull(activeLoop);
+
+    for (let i = 0; i < 10; i++) activeLoop.push(quiet());
+    controller.setMuted(true);
+    expect(store.getState().muted).toBe(true);
+
+    // Speech while muted sends nothing.
+    for (let i = 0; i < 8; i++) activeLoop.push(normal());
+    for (let i = 0; i < 16; i++) activeLoop.push(quiet());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hearCalls).toEqual([]);
+
+    await controller.hangUp();
+    vi.useRealTimers();
+  });
+
+  it("codex / realtime: muting while speaking commits the buffer and mutes; muting while silent only mutes", async () => {
+    const { fake, controller, store } = setup("codex");
+    await controller.startCall(thread);
+
+    // Muting while silent: only disables mic track, never sends input_audio_buffer.commit or end-turn.
+    controller.setMuted(true);
+    expect(store.getState().muted).toBe(true);
+    expect(fake.enabled).toEqual([false]);
+    expect(fake.peerSent).toEqual([]);
+    expect(fake.calls.some((c) => c.route === "/api/personal/voice/end-turn")).toBe(false);
+
+    // Unmute, start speaking (via watchSpeech), then mute mid-utterance.
+    controller.setMuted(false);
+    fake.speech?.(true);
+    controller.setMuted(true);
+    expect(fake.enabled).toEqual([false, true, false]);
+    expect(fake.peerSent).toEqual([{ type: "input_audio_buffer.commit" }]);
+    expect(
+      fake.calls.filter((c) => c.route === "/api/personal/voice/end-turn").map((c) => c.body),
+    ).toEqual([{ callId: "call-1" }]);
+
+    // Unmute, speak via realtime speech_started event (e.g. phone without watchSpeech), then mute.
+    controller.setMuted(false);
+    fake.events?.({ type: "input_audio_buffer.speech_started" });
+    controller.setMuted(true);
+    expect(fake.peerSent).toEqual([
+      { type: "input_audio_buffer.commit" },
+      { type: "input_audio_buffer.commit" },
+    ]);
+
+    // Unmute, speech_started then speech_stopped (now silent), then mute: does NOT commit.
+    controller.setMuted(false);
+    fake.events?.({ type: "input_audio_buffer.speech_started" });
+    fake.events?.({ type: "input_audio_buffer.speech_stopped" });
+    controller.setMuted(true);
+    expect(fake.peerSent).toHaveLength(2);
+
+    await controller.hangUp();
   });
 });

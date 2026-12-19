@@ -154,6 +154,11 @@ function browserPlatform(): CallPlatform<MediaStream, ScopedThreadRef["environme
                 };
                 peer.addEventListener("connectionstatechange", onChange);
               }),
+        send: (event) => {
+          if (channel.readyState !== "open") return false;
+          channel.send(JSON.stringify(event));
+          return true;
+        },
         stop: () => {
           peer.close();
           audio.srcObject = null;

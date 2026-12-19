@@ -607,4 +607,52 @@ describe("local voice loop: sentences back to back", () => {
     ]);
     loop.stop();
   });
+
+  it("setMuted(true) mid-utterance flushes the turn immediately and ignores subsequent audio until unmuted", async () => {
+    const posts: Array<{ continues: boolean; samples: number }> = [];
+    let releaseHear: (() => void) | null = null;
+    const loop = createLocalVoiceLoop({
+      routes: {
+        hear: (pcm, continues) => {
+          posts.push({ continues, samples: pcm.length });
+          return new Promise<{ turn: boolean }>((resolve) => {
+            releaseHear = () => resolve({ turn: true });
+          });
+        },
+        speech: async () => [],
+        audio: async () => null,
+      },
+      player: { play: async () => undefined, stop: () => undefined },
+      onHeard: () => undefined,
+      onSpeaking: () => undefined,
+      pollMs: 60_000,
+    });
+
+    const quiet = () => new Float32Array(1600);
+    const speech = () => new Float32Array(1600).fill(0.05);
+    for (let i = 0; i < 10; i++) loop.push(quiet());
+    // Muting while silent sends nothing and returns null.
+    expect(loop.setMuted(true)).toBeNull();
+    for (let i = 0; i < 6; i++) loop.push(speech());
+    expect(posts).toEqual([]);
+
+    // Unmute, speak mid-utterance, then mute: flushes buffered speech and ignores post-mute chunks.
+    expect(loop.setMuted(false)).toBeNull();
+    for (let i = 0; i < 6; i++) loop.push(speech());
+    expect(posts).toEqual([]);
+    const flushed = loop.setMuted(true);
+    expect(flushed).not.toBeNull();
+    expect(posts).toHaveLength(1);
+    expect(posts[0]?.continues).toBe(false);
+    expect(posts[0]?.samples).toBeGreaterThan(0);
+
+    // Post-mute audio is ignored.
+    for (let i = 0; i < 10; i++) loop.push(speech());
+    for (let i = 0; i < 16; i++) loop.push(quiet());
+    expect(posts).toHaveLength(1);
+
+    releaseHear!();
+    await flushed;
+    loop.stop();
+  });
 });

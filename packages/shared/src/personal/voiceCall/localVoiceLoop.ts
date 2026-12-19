@@ -57,6 +57,12 @@ export interface LocalVoiceLoop {
   /** Stops any turn cue now and forgets the turn (mute). */
   readonly quietCues: () => void;
   /**
+   * Mutes or unmutes mic input to the loop. Muting immediately ignores subsequent chunks, flushes
+   * any utterance in progress so it finishes and sends, and cancels turn cues. Returns a promise
+   * that settles once any in-flight/flushed turn reaches the server, or null when silent.
+   */
+  readonly setMuted: (muted: boolean) => Promise<void> | null;
+  /**
    * Ends the utterance in progress now (William's tap) and resolves once every piece of his turn
    * has been heard by the server, so the tap that follows sends all of it.
    */
@@ -127,6 +133,7 @@ export function createLocalVoiceLoop(input: {
   const { player, routes } = input;
   const now = input.now ?? Date.now;
   let stopped = false;
+  let muted = false;
   let lastSeen = 0;
   let queue: Array<LocalSpeechItem & { readonly fromMs?: number }> = [];
   let playing: Playing | null = null;
@@ -514,13 +521,21 @@ export function createLocalVoiceLoop(input: {
 
   return {
     push: (chunk, reference) => {
-      if (!stopped) detector.push(chunk, reference);
+      if (!stopped && !muted) detector.push(chunk, reference);
     },
     setEndSilenceMs: (ms) => {
       endSilenceMs = ms;
       detector.setEndSilenceMs(ms);
     },
     quietCues: () => cues?.cancel("muted"),
+    setMuted: (next) => {
+      if (muted === next) return null;
+      muted = next;
+      if (!muted) return null;
+      if (!stopped) detector.endTurn();
+      cues?.cancel("muted");
+      return inFlight > 0 ? hearing.catch(() => undefined) : null;
+    },
     endTurn: () => {
       if (!stopped) detector.endTurn();
       return hearing.catch(() => undefined);

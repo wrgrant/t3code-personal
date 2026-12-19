@@ -273,6 +273,8 @@ export interface PeerLink {
   readonly accept: (answerSdp: string) => Promise<void>;
   /** Resolves once the audio link is connected (ICE and DTLS); omitted, the answer counts. */
   readonly connected?: () => Promise<void>;
+  /** Sends a JSON event on the `oai-events` data channel if open; returns whether it sent. */
+  readonly send?: (event: Record<string, unknown>) => boolean;
   readonly stop: () => void;
 }
 
@@ -404,6 +406,8 @@ export interface LocalVoiceHandle {
   readonly skip?: () => void;
   /** Stops any turn cue now (mute). */
   readonly quietCues?: () => void;
+  /** Mutes or unmutes the local loop; muting flushes any buffered utterance before cutting input. */
+  readonly setMuted?: (muted: boolean) => Promise<void> | null;
 }
 
 export interface LocalSpeechItem {
@@ -590,6 +594,20 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     stop: () => void;
     setEndSilenceMs: (ms: number) => void;
     quietCues?: (() => void) | undefined;
+    /** The local engine's mute/flush (`LocalVoiceHandle.setMuted`). */
+    setLocalMuted?: ((muted: boolean) => Promise<void> | null) | undefined;
+    /** Active mute-flush uploads allowed through `routes.hear` even after `muted: true`. */
+    flushingHear: number;
+    /** Sends a JSON event on the active peer link's `oai-events` data channel, if open. */
+    sendPeerEvent?: ((event: Record<string, unknown>) => boolean) | undefined;
+    /** Whether `watchSpeech` currently hears William speaking (Codex / OpenAI). */
+    micSpeaking: boolean;
+    /** Reports quiet to `VOICE_MIC_ROUTE` immediately on mute if `micSpeaking` was true. */
+    reportMicQuiet?: (() => void) | undefined;
+    /** Whether the peer engine reported `input_audio_buffer.speech_started` without stop/commit. */
+    peerBufferActive: boolean;
+    /** Whether a recent `heard` transcript delta arrived since the last mute/commit. */
+    peerHeardUncommitted: boolean;
     /** The local engine's flush of the utterance in progress (`LocalVoiceHandle.endTurn`). */
     endTurn?: (() => Promise<void>) | undefined;
     /** The local engine's skip of the reply currently playing (`LocalVoiceHandle.skip`). */
@@ -707,6 +725,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
       const now = next && !muted;
       if (callId === null || (!now && !speaking)) return;
       speaking = now;
+      current.micSpeaking = now;
       void current.platform
         .request(current.environmentId, VOICE_MIC_ROUTE, {
           method: "POST",
@@ -715,10 +734,18 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         })
         .catch(() => undefined);
     };
+    current.reportMicQuiet = () => report(false);
     const stop = await watch(current.microphone, report).catch(() => null);
-    if (stop === null) return;
+    if (stop === null) {
+      current.reportMicQuiet = undefined;
+      return;
+    }
     if (connection !== current) return stop();
-    current.stopWatch = stop;
+    current.stopWatch = () => {
+      current.micSpeaking = false;
+      current.reportMicQuiet = undefined;
+      stop();
+    };
   };
 
   const live = (callId: string) => {
@@ -781,18 +808,37 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     const link = current.platform.openPeer(current.microphone, {
       onEvent: (event) => {
         if (!open) return;
+        if (event.type === "input_audio_buffer.speech_started") {
+          current.peerBufferActive = true;
+          store.setState({ heardAt: input.now() });
+          return;
+        }
+        if (
+          event.type === "input_audio_buffer.speech_stopped" ||
+          event.type === "input_audio_buffer.committed" ||
+          event.type === "input_audio_buffer.cleared"
+        ) {
+          current.peerBufferActive = false;
+          return;
+        }
         const kind = classifyVoiceEvent(event);
         if (kind === "voice") store.setState({ voiceAt: input.now() });
-        else if (kind === "heard") store.setState({ heardAt: input.now() });
-        else if (kind === "closed") void endFromServer(current, event.reason ?? "closed");
+        else if (kind === "heard") {
+          current.peerHeardUncommitted = true;
+          store.setState({ heardAt: input.now() });
+        } else if (kind === "closed") void endFromServer(current, event.reason ?? "closed");
       },
       onFailed: () => {
         if (open) void endFromServer(current, "connection-lost");
       },
     });
+    current.sendPeerEvent = link.send;
     // A replaced link's late close isn't the call's.
     current.stop = () => {
       open = false;
+      current.sendPeerEvent = undefined;
+      current.peerBufferActive = false;
+      current.peerHeardUncommitted = false;
       link.stop();
     };
     return link;
@@ -829,7 +875,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
       current.microphone,
       {
         hear: async (pcm, continues, alsoSaid) => {
-          if (store.getState().muted) return { turn: false };
+          if (store.getState().muted && current.flushingHear === 0) return { turn: false };
           const heard = (await platform.request(
             environmentId,
             `${VOICE_LOCAL_ROUTE}/hear?${call}`,
@@ -936,6 +982,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     current.stop = voice.stop;
     current.setEndSilenceMs = (ms) => voice.setEndSilenceMs?.(ms);
     current.quietCues = voice.quietCues;
+    current.setLocalMuted = voice.setMuted;
     current.endTurn = voice.endTurn;
     current.skip = voice.skip;
     live(answer.callId);
@@ -1026,6 +1073,10 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         environmentId: threadRef.environmentId,
         stop: () => undefined,
         setEndSilenceMs: () => undefined,
+        flushingHear: 0,
+        micSpeaking: false,
+        peerBufferActive: false,
+        peerHeardUncommitted: false,
         pauseSent: Promise.resolve(),
         labelSending: 0,
         switching: 0,
@@ -1052,9 +1103,46 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
   };
 
   const setMuted = (muted: boolean) => {
-    if (connection !== null) {
-      connection.platform.setMicrophoneEnabled(connection.microphone, !muted);
-      if (muted) connection.quietCues?.();
+    const previous = store.getState();
+    const mutingNow = muted && !previous.muted;
+    const current = connection;
+    if (current !== null) {
+      // Cut the mic track first so no post-mute audio enters the buffer or detector.
+      current.platform.setMicrophoneEnabled(current.microphone, !muted);
+      if (previous.callEngine === "local") {
+        if (current.setLocalMuted !== undefined) {
+          const flush = current.setLocalMuted(muted);
+          if (flush !== null) {
+            current.flushingHear++;
+            void flush.finally(() => {
+              current.flushingHear = Math.max(0, current.flushingHear - 1);
+            });
+          }
+        } else if (muted) {
+          current.quietCues?.();
+        }
+      } else if (mutingNow) {
+        const wasSpeaking =
+          current.micSpeaking ||
+          current.peerBufferActive ||
+          (current.peerHeardUncommitted &&
+            previous.heardAt > 0 &&
+            input.now() - previous.heardAt < SPEECH_FRESH_MS);
+        current.peerBufferActive = false;
+        current.peerHeardUncommitted = false;
+        if (current.micSpeaking) current.reportMicQuiet?.();
+        if (wasSpeaking && previous.phase === "live") {
+          current.sendPeerEvent?.({ type: "input_audio_buffer.commit" });
+          if (previous.callId !== null) {
+            void current.platform
+              .request(current.environmentId, VOICE_END_TURN_ROUTE, {
+                method: "POST",
+                body: JSON.stringify({ callId: previous.callId }),
+              })
+              .catch(() => undefined);
+          }
+        }
+      }
     }
     store.setState({ muted });
   };

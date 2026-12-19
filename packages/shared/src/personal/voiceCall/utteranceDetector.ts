@@ -273,7 +273,15 @@ export function createUtteranceDetector(handlers: {
 
   return {
     endTurn: () => {
-      if (inSpeech) finish(true);
+      if (inSpeech) {
+        finish(true);
+        return;
+      }
+      if (loud > 0) {
+        loud = 0;
+        handlers.onMaybeSpeech?.(false);
+      }
+      recent = [];
     },
     setPlaying: gate.setPlaying,
     setEndSilenceMs: (ms) => {
