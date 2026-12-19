@@ -104,3 +104,74 @@ it("offers Test this voice and Check echo with per-device profile status and cle
   await expect.element(screen.getByRole("button", { name: "Check echo" })).toBeVisible();
   await screen.unmount();
 });
+
+it("consolidates Turn cues and Voice reactions into one Waiting feedback segmented control", async () => {
+  useVoiceCallSettings.setState({
+    engine: "local",
+    endOfTurnMs: 1_500,
+    dynamicTurn: true,
+    fastAnswers: false,
+    summarizeLongReplies: true,
+    waitingFeedback: "reactions",
+    turnCues: false,
+    voiceReactions: true,
+  });
+  await page.viewport(820, 1080);
+  const screen = await render(
+    <div style={{ width: 760, padding: 24 }}>
+      <VoiceCallSection />
+    </div>,
+  );
+
+  // Old separate switches are gone; Fast answers and Summarize long replies remain separate.
+  await expect.element(screen.getByRole("switch", { name: "Turn cues" })).not.toBeInTheDocument();
+  await expect
+    .element(screen.getByRole("switch", { name: "Voice reactions" }))
+    .not.toBeInTheDocument();
+  await expect.element(screen.getByRole("switch", { name: "Fast answers" })).toBeVisible();
+  await expect
+    .element(screen.getByRole("switch", { name: "Summarize long replies" }))
+    .toBeChecked();
+
+  const off = screen.getByRole("button", { name: "Off" });
+  const cues = screen.getByRole("button", { name: "Quick cues" });
+  const reactions = screen.getByRole("button", { name: "Smart replies" });
+  await expect.element(reactions).toHaveAttribute("aria-pressed", "true");
+
+  if (import.meta.env.VITE_VOICE_CALL_SHOTS === "1")
+    for (const theme of ["light", "dark"] as const) {
+      document.documentElement.classList.toggle("dark", theme === "dark");
+      document.body.style.background = theme === "dark" ? "#0b0b0c" : "#ffffff";
+      await page.screenshot({ path: `__screenshots__/settings-waiting-feedback-${theme}.png` });
+    }
+  document.documentElement.classList.remove("dark");
+  document.body.style.background = "";
+
+  await userEvent.click(cues);
+  expect(useVoiceCallSettings.getState()).toMatchObject({
+    waitingFeedback: "cues",
+    turnCues: true,
+    voiceReactions: false,
+  });
+  await expect.element(cues).toHaveAttribute("aria-pressed", "true");
+  await expect.element(screen.getByText(/Plays short cached cues/)).toBeVisible();
+
+  await userEvent.click(off);
+  expect(useVoiceCallSettings.getState()).toMatchObject({
+    waitingFeedback: "off",
+    turnCues: false,
+    voiceReactions: false,
+  });
+  await expect.element(off).toHaveAttribute("aria-pressed", "true");
+  await expect.element(screen.getByText(/Stay silent while waiting/)).toBeVisible();
+
+  await userEvent.click(reactions);
+  expect(useVoiceCallSettings.getState()).toMatchObject({
+    waitingFeedback: "reactions",
+    turnCues: false,
+    voiceReactions: true,
+  });
+  await expect.element(reactions).toHaveAttribute("aria-pressed", "true");
+
+  await screen.unmount();
+});

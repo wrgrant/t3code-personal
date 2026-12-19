@@ -1,6 +1,12 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "@effect/vitest";
 
-import { DEFAULT_VOICE_SETTINGS, readVoiceSettings } from "./voiceSettings.ts";
+import {
+  DEFAULT_VOICE_SETTINGS,
+  DEFAULT_WAITING_FEEDBACK,
+  readVoiceSettings,
+  resolveWaitingFeedback,
+  waitingFeedbackToFlags,
+} from "./voiceSettings.ts";
 
 describe("voice settings", () => {
   it("keeps the local call's voice when a client posts only its own settings", () => {
@@ -36,5 +42,67 @@ describe("voice settings", () => {
     const saved = readVoiceSettings({ summarizeLongReplies: false });
     expect(saved.summarizeLongReplies).toBe(false);
     expect(readVoiceSettings({ engine: "local" }, saved).summarizeLongReplies).toBe(false);
+  });
+
+  it("defaults waitingFeedback to reactions with mutually exclusive flags", () => {
+    expect(DEFAULT_WAITING_FEEDBACK).toBe("reactions");
+    expect(DEFAULT_VOICE_SETTINGS).toMatchObject({
+      waitingFeedback: "reactions",
+      turnCues: false,
+      voiceReactions: true,
+    });
+    expect(waitingFeedbackToFlags("off")).toEqual({ turnCues: false, voiceReactions: false });
+    expect(waitingFeedbackToFlags("cues")).toEqual({ turnCues: true, voiceReactions: false });
+    expect(waitingFeedbackToFlags("reactions")).toEqual({ turnCues: false, voiceReactions: true });
+  });
+
+  it("migrates legacy turnCues and voiceReactions combinations seamlessly", () => {
+    expect(readVoiceSettings({ turnCues: true, voiceReactions: true })).toMatchObject({
+      waitingFeedback: "reactions",
+      turnCues: false,
+      voiceReactions: true,
+    });
+    expect(readVoiceSettings({ turnCues: false, voiceReactions: true })).toMatchObject({
+      waitingFeedback: "reactions",
+      turnCues: false,
+      voiceReactions: true,
+    });
+    expect(readVoiceSettings({ turnCues: true, voiceReactions: false })).toMatchObject({
+      waitingFeedback: "cues",
+      turnCues: true,
+      voiceReactions: false,
+    });
+    expect(readVoiceSettings({ turnCues: false, voiceReactions: false })).toMatchObject({
+      waitingFeedback: "off",
+      turnCues: false,
+      voiceReactions: false,
+    });
+  });
+
+  it("prefers explicit waitingFeedback over stale legacy flags and preserves mode on partial posts", () => {
+    const cues = readVoiceSettings({
+      waitingFeedback: "cues",
+      turnCues: false,
+      voiceReactions: true,
+    });
+    expect(cues).toMatchObject({
+      waitingFeedback: "cues",
+      turnCues: true,
+      voiceReactions: false,
+    });
+    // Partial update without waitingFeedback keeps the saved mode.
+    expect(readVoiceSettings({ engine: "local" }, cues)).toMatchObject({
+      waitingFeedback: "cues",
+      turnCues: true,
+      voiceReactions: false,
+    });
+    // Invalid waitingFeedback falls back to base.
+    expect(readVoiceSettings({ waitingFeedback: "loud" }, cues)).toMatchObject({
+      waitingFeedback: "cues",
+      turnCues: true,
+      voiceReactions: false,
+    });
+    // Legacy client turning off voiceReactions on a reactions base yields off.
+    expect(resolveWaitingFeedback({ voiceReactions: false }, DEFAULT_VOICE_SETTINGS)).toBe("off");
   });
 });

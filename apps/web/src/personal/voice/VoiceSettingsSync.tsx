@@ -1,5 +1,9 @@
 import type { EnvironmentId } from "@t3tools/contracts";
-import { readVoiceSettings, VOICE_SETTINGS_ROUTE } from "@t3tools/shared/personal/voiceSettings";
+import {
+  readVoiceSettings,
+  VOICE_SETTINGS_ROUTE,
+  waitingFeedbackToFlags,
+} from "@t3tools/shared/personal/voiceSettings";
 import { useEffect } from "react";
 
 import { useClientSettings, useClientSettingsHydrated } from "~/hooks/useSettings";
@@ -16,9 +20,8 @@ import {
   DEFAULT_FAST_ANSWERS,
   DEFAULT_KEEP_CALL_AUDIO,
   DEFAULT_SUMMARIZE_LONG_REPLIES,
-  DEFAULT_TURN_CUES,
-  DEFAULT_VOICE_REACTIONS,
   localCallVoice,
+  selectWaitingFeedback,
   useVoiceCallSettings,
 } from "./voiceCallSettings";
 
@@ -49,14 +52,16 @@ function pushLocalVoice() {
 function apply(body: unknown) {
   const settings = readVoiceSettings(body);
   const current = useVoiceCallSettings.getState();
+  const currentFeedback = selectWaitingFeedback(current);
   if (
     current.engine === settings.engine &&
     current.endOfTurnMs === settings.endOfTurnMs &&
+    currentFeedback === settings.waitingFeedback &&
     current.turnCues === settings.turnCues &&
+    current.voiceReactions === settings.voiceReactions &&
     current.dynamicTurn === settings.dynamicTurn &&
     current.fastAnswers === settings.fastAnswers &&
     current.keepCallAudio === settings.keepCallAudio &&
-    current.voiceReactions === settings.voiceReactions &&
     current.summarizeLongReplies === settings.summarizeLongReplies
   )
     return;
@@ -64,6 +69,7 @@ function apply(body: unknown) {
   useVoiceCallSettings.setState({
     engine: settings.engine,
     endOfTurnMs: settings.endOfTurnMs,
+    waitingFeedback: settings.waitingFeedback,
     turnCues: settings.turnCues,
     dynamicTurn: settings.dynamicTurn,
     fastAnswers: settings.fastAnswers,
@@ -115,14 +121,15 @@ export function VoiceSettingsSync() {
     document.addEventListener("visibilitychange", onVisible);
     const unsubscribe = useVoiceCallSettings.subscribe((next, previous) => {
       if (applying || server === null) return;
+      const nextFeedback = selectWaitingFeedback(next);
+      const previousFeedback = selectWaitingFeedback(previous);
       if (
         next.engine === previous.engine &&
         next.endOfTurnMs === previous.endOfTurnMs &&
-        next.turnCues === previous.turnCues &&
+        nextFeedback === previousFeedback &&
         next.dynamicTurn === previous.dynamicTurn &&
         next.fastAnswers === previous.fastAnswers &&
         next.keepCallAudio === previous.keepCallAudio &&
-        next.voiceReactions === previous.voiceReactions &&
         next.summarizeLongReplies === previous.summarizeLongReplies
       )
         return;
@@ -131,11 +138,11 @@ export function VoiceSettingsSync() {
         body: JSON.stringify({
           engine: next.engine,
           endOfTurnMs: next.endOfTurnMs ?? DEFAULT_END_OF_TURN_MS,
-          turnCues: next.turnCues ?? DEFAULT_TURN_CUES,
+          waitingFeedback: nextFeedback,
+          ...waitingFeedbackToFlags(nextFeedback),
           dynamicTurn: next.dynamicTurn ?? DEFAULT_DYNAMIC_TURN,
           fastAnswers: next.fastAnswers ?? DEFAULT_FAST_ANSWERS,
           keepCallAudio: next.keepCallAudio ?? DEFAULT_KEEP_CALL_AUDIO,
-          voiceReactions: next.voiceReactions ?? DEFAULT_VOICE_REACTIONS,
           summarizeLongReplies: next.summarizeLongReplies ?? DEFAULT_SUMMARIZE_LONG_REPLIES,
         }),
       }).catch(() => undefined);

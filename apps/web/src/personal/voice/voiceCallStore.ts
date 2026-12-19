@@ -15,7 +15,7 @@ import { startLocalVoice, watchSpeech } from "./localVoice";
 import {
   DEFAULT_DYNAMIC_TURN,
   DEFAULT_KEEP_CALL_AUDIO,
-  DEFAULT_TURN_CUES,
+  selectWaitingFeedback,
   useVoiceCallSettings,
 } from "./voiceCallSettings";
 
@@ -185,7 +185,7 @@ const controller = createVoiceCallController({
   platform: browserPlatform,
   engine: () => useVoiceCallSettings.getState().engine,
   endOfTurnMs: () => useVoiceCallSettings.getState().endOfTurnMs,
-  turnCues: () => useVoiceCallSettings.getState().turnCues ?? DEFAULT_TURN_CUES,
+  turnCues: () => selectWaitingFeedback(useVoiceCallSettings.getState()) === "cues",
   dynamicTurn: () => useVoiceCallSettings.getState().dynamicTurn ?? DEFAULT_DYNAMIC_TURN,
   onThreadSwitched: (threadRef) => {
     for (const listener of threadSwitchListeners) listener(threadRef);

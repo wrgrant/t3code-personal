@@ -12,13 +12,64 @@ import {
 
 export const VOICE_SETTINGS_ROUTE = "/api/personal/voice/settings";
 
+/**
+ * What a local call says while waiting for the agent's real reply:
+ * - `"off"`: stay silent until the real reply starts.
+ * - `"cues"`: short cached cues ("Got it", "Still working") on local calls.
+ * - `"reactions"`: one fast spoken reaction only when a reply takes >2 s, with no overlapping cues.
+ */
+export const WAITING_FEEDBACK_MODES = ["off", "cues", "reactions"] as const;
+export type WaitingFeedbackMode = (typeof WAITING_FEEDBACK_MODES)[number];
+export const DEFAULT_WAITING_FEEDBACK: WaitingFeedbackMode = "reactions";
+
+export function waitingFeedbackToFlags(mode: WaitingFeedbackMode): {
+  readonly turnCues: boolean;
+  readonly voiceReactions: boolean;
+} {
+  return {
+    turnCues: mode === "cues",
+    voiceReactions: mode === "reactions",
+  };
+}
+
+/**
+ * Resolves `waitingFeedback` from a stored/posted settings object, migrating legacy `turnCues` and
+ * `voiceReactions` booleans seamlessly (`voiceReactions` true -> `"reactions"`, else `turnCues`
+ * true -> `"cues"`, else `"off"`).
+ */
+export function resolveWaitingFeedback(
+  raw: {
+    readonly waitingFeedback?: unknown;
+    readonly turnCues?: unknown;
+    readonly voiceReactions?: unknown;
+  },
+  base: Pick<
+    VoiceSettings,
+    "waitingFeedback" | "turnCues" | "voiceReactions"
+  > = DEFAULT_VOICE_SETTINGS,
+): WaitingFeedbackMode {
+  const explicit = WAITING_FEEDBACK_MODES.find((mode) => mode === raw.waitingFeedback);
+  if (explicit !== undefined) return explicit;
+  const hasTurnCues = typeof raw.turnCues === "boolean";
+  const hasVoiceReactions = typeof raw.voiceReactions === "boolean";
+  if (!hasTurnCues && !hasVoiceReactions) return base.waitingFeedback;
+  const voiceReactions = hasVoiceReactions ? (raw.voiceReactions as boolean) : base.voiceReactions;
+  const turnCues = hasTurnCues ? (raw.turnCues as boolean) : base.turnCues;
+  if (voiceReactions) return "reactions";
+  if (turnCues) return "cues";
+  return "off";
+}
+
 export interface VoiceSettings {
   readonly engine: VoiceCallEngine;
   readonly endOfTurnMs: number;
   /**
-   * Short spoken turn cues on a local call ("Got it" once a turn is accepted, "One moment" after a
-   * long wait). An experiment: on by default, one switch turns it off on the desktop and phone.
+   * Waiting feedback on a local call: `"off"` (silent), `"cues"` (short cached cues), or
+   * `"reactions"` (fast spoken reaction after >2 s, no overlapping cues). Consolidates `turnCues`
+   * and `voiceReactions` into one mutually exclusive mode.
    */
+  readonly waitingFeedback: WaitingFeedbackMode;
+  /** Derived from `waitingFeedback === "cues"` for backwards compatibility with older clients. */
   readonly turnCues: boolean;
   /**
    * Dynamic end of turn: a finished sentence goes after a short wait, trailing words ("um", "and",
@@ -31,12 +82,7 @@ export interface VoiceSettings {
    * effort (`apps/server/src/personal/voice/fastTurn.ts`). Opt-in, off by default.
    */
   readonly fastAnswers: boolean;
-  /**
-   * Voice reactions on a local call: when the agent hasn't started answering 2 s after a turn, a
-   * fast cloud model (Haiku, on the signed-in Claude CLI) fills the wait with one short
-   * acknowledgement (`voiceBrain.ts` on the server). The turn still goes to the thread verbatim.
-   * On by default; off, the call is as before.
-   */
+  /** Derived from `waitingFeedback === "reactions"` for backwards compatibility with older clients. */
   readonly voiceReactions: boolean;
   /**
    * Summarize long replies: replies over ~80 spoken words or >40% code/tables/paths are spoken as
@@ -68,10 +114,10 @@ export interface VoiceSettings {
 export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   engine: "codex",
   endOfTurnMs: DEFAULT_PAUSE_MS,
-  turnCues: true,
+  waitingFeedback: DEFAULT_WAITING_FEEDBACK,
+  ...waitingFeedbackToFlags(DEFAULT_WAITING_FEEDBACK),
   dynamicTurn: true,
   fastAnswers: false,
-  voiceReactions: true,
   summarizeLongReplies: true,
   localVoiceModel: "",
   localVoice: "",
@@ -89,14 +135,14 @@ const voiceName = (value: unknown) =>
 /** Reads a stored or posted value, keeping only what is valid. */
 export function readVoiceSettings(raw: unknown, base: VoiceSettings = DEFAULT_VOICE_SETTINGS) {
   const value = (raw ?? {}) as Partial<Record<keyof VoiceSettings, unknown>>;
+  const waitingFeedback = resolveWaitingFeedback(value, base);
   return {
     engine: VOICE_CALL_ENGINES.find((engine) => engine === value.engine) ?? base.engine,
     endOfTurnMs: value.endOfTurnMs === undefined ? base.endOfTurnMs : clampPause(value.endOfTurnMs),
-    turnCues: typeof value.turnCues === "boolean" ? value.turnCues : base.turnCues,
+    waitingFeedback,
+    ...waitingFeedbackToFlags(waitingFeedback),
     dynamicTurn: typeof value.dynamicTurn === "boolean" ? value.dynamicTurn : base.dynamicTurn,
     fastAnswers: typeof value.fastAnswers === "boolean" ? value.fastAnswers : base.fastAnswers,
-    voiceReactions:
-      typeof value.voiceReactions === "boolean" ? value.voiceReactions : base.voiceReactions,
     summarizeLongReplies:
       typeof value.summarizeLongReplies === "boolean"
         ? value.summarizeLongReplies

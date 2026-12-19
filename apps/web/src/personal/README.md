@@ -1386,35 +1386,38 @@ option's number or label answers a question. Anything unclear is asked again, ne
     feeds skip a reply through, so the hidden reply also leaves the answer before it as the turn's
     last message, with its copy, Read aloud and time.
   - Receipt: `outputs/t3-personal-voice-fast/` in the vault.
-- **Turn cues** (local engine only, `packages/shared/src/personal/voiceCall/turnCues.ts`; Settings ›
-  Personal › Voice calls › Turn cues, `turnCues` in the shared voice settings, on by default, one
-  switch for the desktop and phone): short clips in the call's own voice. "Received" ("Got it",
-  "Mm-hm") plays 0.6 s after the server accepts a final turn (`hear` answers `turn: true`) if no
-  real reply audio has started; "waiting" ("One moment", "Still here") plays once after 10 s of
-  silence while the agent works, then stays quiet. Phrases never claim progress or agreement. The
-  server renders each phrase once with the call's voice and caches it (`/local/cue`); the client
-  loads the clips one at a time while nothing real plays, shuffles them and never repeats one back
-  to back. A cue makes no message, transcript line, wake or "Speaking" state; real audio, William's
-  speech, mute, an error, a newer turn or hang-up stops it at once, and the next utterance sends
-  the cue's words (`alsoSaid`) so the server drops their echo.
-- **Voice reactions** (local engine only, `apps/server/src/personal/voice/voiceBrain.ts`; Settings ›
-  Personal › Voice calls › Voice reactions, `voiceReactions` in the shared voice settings, on by
-  default): one warm `claude -p` process per call (Haiku 5.5, low effort, no tools, MCP, settings
-  or saved session, on the signed-in CLI with any `ANTHROPIC_API_KEY` removed) starts at ring time
-  and only fills a long wait with one short sentence reflecting the turn ("Got it, asking the agent
-  about the build"). `hear` sends the turn to the thread first, verbatim, and starts Haiku beside
-  the agent, then holds the broker's lines for that turn until `REACTION_GATE` (2 s): the agent's
-  first reply line before then opens the gate and no reaction is said; otherwise a reaction ready
-  by the gate is said and `hear` answers `reacted: true`, so the client skips its "received" cue,
-  and the held "Sent to the agent." is dropped. A reaction already playing is never cut: the
-  reply's first sentence is synthesized meanwhile and follows it with no gap. Each turn logs
-  "Voice reaction" with `gateMs`, `reactionMs` and `outcome` (`reply-first`, `spoken`,
-  `not-ready`, `dropped`, `skipped-busy`). While Haiku is still answering an earlier turn, the
-  next turn gets no reaction. Stop, approvals, yes or no and turns under three words get no
-  reaction. A reaction that failed, is longer than 25 words or claims an outcome, cause, time or
-  decision (`promisesOutcome`) is dropped and the call behaves as before. The process ends at hang-up. Latency harness, run by
-  hand: `node scripts/personal/voice-reaction-harness.ts <report.md>`; receipt in the vault at
-  `outputs/t3-personal-voice-reactions/`.
+- **Waiting feedback** (local engine only; Settings › Personal › Voice calls › Waiting feedback,
+  `waitingFeedback: "off" | "cues" | "reactions"` in the shared voice settings, `"reactions"` by
+  default, shared between desktop and phone, migrating legacy `turnCues` and `voiceReactions`
+  booleans cleanly so cues and reactions never overlap):
+  - **Quick cues** (`"cues"`, `packages/shared/src/personal/voiceCall/turnCues.ts`): short clips in
+    the call's own voice. "Received" ("Got it", "Mm-hm") plays 0.6 s after the server accepts a
+    final turn (`hear` answers `turn: true`) if no real reply audio has started; "waiting" ("One
+    moment", "Still here") plays once after 10 s of silence while the agent works, then stays quiet.
+    Phrases never claim progress or agreement. The server renders each phrase once with the call's
+    voice and caches it (`/local/cue`); the client loads the clips one at a time while nothing real
+    plays, shuffles them and never repeats one back to back. A cue makes no message, transcript
+    line, wake or "Speaking" state; real audio, William's speech, mute, an error, a newer turn or
+    hang-up stops it at once, and the next utterance sends the cue's words (`alsoSaid`) so the
+    server drops their echo.
+  - **Smart replies** (`"reactions"`, `apps/server/src/personal/voice/voiceBrain.ts`): one warm
+    `claude -p` process per call (Haiku 5.5, low effort, no tools, MCP, settings or saved session,
+    on the signed-in CLI with any `ANTHROPIC_API_KEY` removed) starts at ring time and only fills a
+    long wait with one short sentence reflecting the turn ("Got it, asking the agent about the
+    build"). `hear` sends the turn to the thread first, verbatim, and starts Haiku beside the agent,
+    then holds the broker's lines for that turn until `REACTION_GATE` (2 s): the agent's first reply
+    line before then opens the gate and no reaction is said; otherwise a reaction ready by the gate
+    is said and `hear` answers `reacted: true`, so the client skips its "received" cue, and the held
+    "Sent to the agent." is dropped. A reaction already playing is never cut: the reply's first
+    sentence is synthesized meanwhile and follows it with no gap. Each turn logs "Voice reaction"
+    with `gateMs`, `reactionMs` and `outcome` (`reply-first`, `spoken`, `not-ready`, `dropped`,
+    `skipped-busy`). While Haiku is still answering an earlier turn, the next turn gets no reaction.
+    Stop, approvals, yes or no and turns under three words get no reaction. A reaction that failed,
+    is longer than 25 words or claims an outcome, cause, time or decision (`promisesOutcome`) is
+    dropped and the call behaves as before. The process ends at hang-up. Latency harness, run by
+    hand: `node scripts/personal/voice-reaction-harness.ts <report.md>`; receipt in the vault at
+    `outputs/t3-personal-voice-reactions/`.
+  - **Off** (`"off"`): stays silent while waiting for the real reply.
 - **Spoken summaries** (`packages/shared/src/personal/spokenVersion.ts`,
   `apps/server/src/personal/voice/replySpeech.ts`; Settings › Personal › Voice calls › Summarize
   long replies, `summarizeLongReplies` in the shared voice settings, on by default): deterministic
