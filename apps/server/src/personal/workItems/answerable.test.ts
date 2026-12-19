@@ -190,7 +190,9 @@ describe("W79 answerable view", () => {
     const due = store.dueWakes(at).filter((item) => item.id === w133.id);
     assert.lengthOf(due, 1);
     const line = formatWakeLine({ item: due[0]!, reason: { kind: "due" } });
-    assert.include(line, "recheck: still needed? Re-ask on a current card");
+    assert.include(line, "recheck: verify against live state");
+    assert.include(line, "never re-ask from an old item note alone");
+    assert.include(line, "if already done, update the item and move on without raising a card");
     store.clearWake(w133.id, later.wakeAt!);
     assert.lengthOf(
       store.dueWakes(at + 10_000).filter((item) => item.id === w133.id),

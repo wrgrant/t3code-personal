@@ -183,7 +183,7 @@ const nextSuffix = (item: WorkItem, reason: WorkItemWakeReason) => {
 /** A blocked item's check: what it waits on, so the owner knows what to look at. */
 const checkSuffix = (item: WorkItem, reason: WorkItemWakeReason) => {
   if (reason.kind === "due" && item.status === "waiting on William") {
-    return " · recheck: still needed? Re-ask on a current card (t3_request_decision), or move it on";
+    return " · recheck: verify against live state (the actual system/service, recent thread/worker activity, or current files) first; never re-ask from an old item note alone; if already done, update the item and move on without raising a card, otherwise re-ask on a current card (t3_request_decision)";
   }
   if (reason.kind !== "due" || item.status !== "blocked" || item.blockedOn.length === 0) return "";
   const waits = item.blockedOn
