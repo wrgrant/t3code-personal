@@ -13,6 +13,7 @@ import { MemoryRecallSection } from "../memoryRecall/MemoryRecallSection";
 import { DefaultToolsSection } from "../threadTools/DefaultToolsSection";
 import { VoiceCallSection } from "../voice/VoiceCallSection";
 import { WatchPressureSection } from "../watch/WatchPressureSection";
+import { WorkerModelClassesSection } from "../workerModelClasses/WorkerModelClassesSection";
 
 /** Settings › Personal: the fork's own settings. */
 export function PersonalSettingsPanel() {
@@ -22,6 +23,7 @@ export function PersonalSettingsPanel() {
   const wakeTimes = useShowAgentWakeTimes((state) => state.showAgentWakeTimes);
   return (
     <SettingsPageContainer>
+      <WorkerModelClassesSection />
       <DefaultToolsSection />
       <MemoryRecallSection />
       <SettingsSection id="personal-composer" title={gt`Composer`}>
