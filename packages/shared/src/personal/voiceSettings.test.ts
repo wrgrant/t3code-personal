@@ -105,4 +105,19 @@ describe("voice settings", () => {
     // Legacy client turning off voiceReactions on a reactions base yields off.
     expect(resolveWaitingFeedback({ voiceReactions: false }, DEFAULT_VOICE_SETTINGS)).toBe("off");
   });
+
+  it("keeps speaker lock off by default with balanced sensitivity and validates presets", () => {
+    expect(DEFAULT_VOICE_SETTINGS.speakerLock).toBe(false);
+    expect(DEFAULT_VOICE_SETTINGS.speakerLockSensitivity).toBe("balanced");
+    const saved = readVoiceSettings({ speakerLock: true, speakerLockSensitivity: "strict" });
+    expect(saved.speakerLock).toBe(true);
+    expect(saved.speakerLockSensitivity).toBe("strict");
+    expect(readVoiceSettings({ engine: "local" }, saved)).toMatchObject({
+      speakerLock: true,
+      speakerLockSensitivity: "strict",
+    });
+    expect(
+      readVoiceSettings({ speakerLockSensitivity: "bogus" }, saved).speakerLockSensitivity,
+    ).toBe("strict");
+  });
 });

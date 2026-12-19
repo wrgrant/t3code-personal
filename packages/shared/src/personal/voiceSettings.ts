@@ -11,6 +11,30 @@ import {
 } from "./voiceCall/voiceCall.ts";
 
 export const VOICE_SETTINGS_ROUTE = "/api/personal/voice/settings";
+export const VOICEPRINT_ROUTE = "/api/personal/voice/voiceprint";
+export const VOICEPRINT_ENROLL_ROUTE = "/api/personal/voice/voiceprint/enroll";
+
+export const SPEAKER_LOCK_SENSITIVITIES = ["relaxed", "balanced", "strict"] as const;
+export type SpeakerLockSensitivity = (typeof SPEAKER_LOCK_SENSITIVITIES)[number];
+
+/**
+ * Calibrated cosine-similarity thresholds for WeSpeaker CAM++_LM (512-dim L2-normalized embeddings).
+ * Relaxed favors zero false-rejects; Balanced is the default; Strict rejects even similar voices.
+ */
+export const SPEAKER_LOCK_THRESHOLDS: Record<SpeakerLockSensitivity, number> = {
+  relaxed: 0.4,
+  balanced: 0.5,
+  strict: 0.6,
+};
+
+export interface VoiceprintStatus {
+  readonly enrolled: boolean;
+  readonly sampleCount: number;
+  readonly modelReady: boolean;
+  readonly threshold: number;
+  readonly sensitivity: SpeakerLockSensitivity;
+  readonly updatedAt?: string;
+}
 
 /**
  * What a local call says while waiting for the agent's real reply:
@@ -107,6 +131,13 @@ export interface VoiceSettings {
    * at `CALL_AUDIO_CAP_BYTES`, oldest calls pruned first. On by default.
    */
   readonly keepCallAudio: boolean;
+  /**
+   * Local voiceprint lock: only listen to William's enrolled voice on local voice calls, silently
+   * ignoring other speakers (e.g. kids walking into the office). Off by default until enrolled.
+   */
+  readonly speakerLock: boolean;
+  /** How strictly local speaker verification filters other voices. */
+  readonly speakerLockSensitivity: SpeakerLockSensitivity;
   /** When any changed, so a client knows the server's copy is newer than its own. */
   readonly updatedAt: string;
 }
@@ -123,6 +154,8 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   localVoice: "",
   localVoiceSpeed: 1.1,
   keepCallAudio: true,
+  speakerLock: false,
+  speakerLockSensitivity: "balanced",
   updatedAt: "",
 };
 
@@ -157,6 +190,10 @@ export function readVoiceSettings(raw: unknown, base: VoiceSettings = DEFAULT_VO
         : base.localVoiceSpeed,
     keepCallAudio:
       typeof value.keepCallAudio === "boolean" ? value.keepCallAudio : base.keepCallAudio,
+    speakerLock: typeof value.speakerLock === "boolean" ? value.speakerLock : base.speakerLock,
+    speakerLockSensitivity:
+      SPEAKER_LOCK_SENSITIVITIES.find((level) => level === value.speakerLockSensitivity) ??
+      base.speakerLockSensitivity,
     updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : base.updatedAt,
   } satisfies VoiceSettings;
 }

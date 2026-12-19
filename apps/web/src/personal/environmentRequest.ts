@@ -19,7 +19,7 @@ import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
  * and renewed by upstream). See the README's "Fork routes and William's configuration".
  */
 export interface PersonalRouteInit {
-  readonly method?: "GET" | "POST";
+  readonly method?: "GET" | "POST" | "DELETE";
   /** A JSON body. */
   readonly body?: string;
   readonly timeoutMs?: number;
@@ -47,7 +47,7 @@ function routeRequest(route: string, init: PersonalRouteInit = {}) {
 
 const send = Effect.fnUntraced(function* (
   url: string,
-  method: "GET" | "POST",
+  method: "GET" | "POST" | "DELETE",
   auth: EnvironmentHttpAuthHeaders,
   body: string | undefined,
 ) {

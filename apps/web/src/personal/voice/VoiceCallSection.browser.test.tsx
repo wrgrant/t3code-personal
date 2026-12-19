@@ -8,6 +8,7 @@ import { render } from "../../../test/render";
 import { useEchoProfiles } from "./echoCalibration";
 import { VoiceCallSection } from "./VoiceCallSection";
 import { useVoiceCallSettings } from "./voiceCallSettings";
+import { useVoiceprintStore } from "./voiceprintClient";
 
 it("offers Dynamic beside the pause, on by default, and saves the switch", async () => {
   useVoiceCallSettings.setState({ engine: "codex", endOfTurnMs: 1_500, dynamicTurn: true });
@@ -173,5 +174,74 @@ it("consolidates Turn cues and Voice reactions into one Waiting feedback segment
   });
   await expect.element(reactions).toHaveAttribute("aria-pressed", "true");
 
+  await screen.unmount();
+});
+
+it("offers Only listen to my voice, sensitivity selector, and enrollment controls", async () => {
+  useVoiceCallSettings.setState({
+    engine: "local",
+    endOfTurnMs: 1_500,
+    dynamicTurn: true,
+    speakerLock: false,
+    speakerLockSensitivity: "balanced",
+  });
+  useVoiceprintStore.setState({
+    serverId: null,
+    status: {
+      enrolled: false,
+      sampleCount: 0,
+      modelReady: true,
+      threshold: 0.5,
+      sensitivity: "balanced",
+    },
+    error: null,
+  });
+  await page.viewport(820, 960);
+  const screen = await render(
+    <div style={{ width: 760, padding: 24 }}>
+      <VoiceCallSection />
+    </div>,
+  );
+  const lockSwitch = screen.getByRole("switch", { name: "Only listen to my voice" });
+  await expect.element(lockSwitch).not.toBeChecked();
+  await expect.element(lockSwitch).toBeDisabled();
+  await expect
+    .element(screen.getByRole("button", { name: "Record my voice (~15 s)" }))
+    .toBeVisible();
+  await expect.element(screen.getByText("Sensitivity")).toBeVisible();
+
+  // Simulate an enrolled voiceprint: switch becomes interactive, Re-record and Clear appear.
+  useVoiceprintStore.setState({
+    status: {
+      enrolled: true,
+      sampleCount: 3,
+      modelReady: true,
+      threshold: 0.5,
+      sensitivity: "balanced",
+      updatedAt: "2026-12-19T18:00:00.000Z",
+    },
+  });
+  useVoiceCallSettings.setState({ speakerLock: true });
+
+  await expect.element(lockSwitch).toBeEnabled();
+  await expect.element(lockSwitch).toBeChecked();
+  await expect.element(screen.getByRole("button", { name: "Re-record" })).toBeVisible();
+  await expect.element(screen.getByText(/Voiceprint saved locally \(3 samples\)/)).toBeVisible();
+
+  if (import.meta.env.VITE_VOICE_CALL_SHOTS === "1")
+    for (const theme of ["light", "dark"] as const) {
+      document.documentElement.classList.toggle("dark", theme === "dark");
+      document.body.style.background = theme === "dark" ? "#0b0b0c" : "#ffffff";
+      await page.screenshot({ path: `__screenshots__/settings-speaker-lock-${theme}.png` });
+    }
+  document.documentElement.classList.remove("dark");
+  document.body.style.background = "";
+
+  // Clearing turns speakerLock off and returns to Record my voice (~15 s).
+  await userEvent.click(screen.getByRole("button", { name: "Clear" }));
+  expect(useVoiceCallSettings.getState().speakerLock).toBe(false);
+  await expect
+    .element(screen.getByRole("button", { name: "Record my voice (~15 s)" }))
+    .toBeVisible();
   await screen.unmount();
 });

@@ -7,8 +7,10 @@ import {
 import {
   DEFAULT_WAITING_FEEDBACK,
   resolveWaitingFeedback,
+  SPEAKER_LOCK_SENSITIVITIES,
   WAITING_FEEDBACK_MODES,
   waitingFeedbackToFlags,
+  type SpeakerLockSensitivity,
   type WaitingFeedbackMode,
 } from "@t3tools/shared/personal/voiceSettings";
 import type { ReadAloudSettings } from "@t3tools/contracts";
@@ -22,8 +24,10 @@ import { createJSONStorage, persist } from "zustand/middleware";
  */
 export {
   DEFAULT_WAITING_FEEDBACK,
+  SPEAKER_LOCK_SENSITIVITIES,
   VOICE_CALL_ENGINES,
   WAITING_FEEDBACK_MODES,
+  type SpeakerLockSensitivity,
   type VoiceCallEngine,
   type WaitingFeedbackMode,
 };
@@ -39,6 +43,10 @@ export const DEFAULT_FAST_ANSWERS = false;
 export const DEFAULT_KEEP_CALL_AUDIO = true;
 /** Summarize long replies: speak a short summary of long or code-heavy replies. On by default. */
 export const DEFAULT_SUMMARIZE_LONG_REPLIES = true;
+/** Local voiceprint lock: only listen to enrolled speaker on local calls. Off until enrolled. */
+export const DEFAULT_SPEAKER_LOCK = false;
+/** Sensitivity preset for local voiceprint lock. */
+export const DEFAULT_SPEAKER_LOCK_SENSITIVITY: SpeakerLockSensitivity = "balanced";
 
 export interface VoiceCallSettings {
   readonly engine: VoiceCallEngine;
@@ -58,6 +66,10 @@ export interface VoiceCallSettings {
   readonly voiceReactions?: boolean;
   /** Long or code-heavy replies are spoken as a short summary; older saved settings lack it. */
   readonly summarizeLongReplies?: boolean;
+  /** Local voice calls only listen to William's enrolled voiceprint; older saved settings lack it. */
+  readonly speakerLock?: boolean;
+  /** Sensitivity preset for local voiceprint lock; older saved settings lack it. */
+  readonly speakerLockSensitivity?: SpeakerLockSensitivity;
 }
 
 /** Reads the effective waiting feedback mode, migrating legacy `turnCues`/`voiceReactions` if needed. */
@@ -84,6 +96,8 @@ export const useVoiceCallSettings = create<VoiceCallSettings>()(
       fastAnswers: DEFAULT_FAST_ANSWERS,
       keepCallAudio: DEFAULT_KEEP_CALL_AUDIO,
       summarizeLongReplies: DEFAULT_SUMMARIZE_LONG_REPLIES,
+      speakerLock: DEFAULT_SPEAKER_LOCK,
+      speakerLockSensitivity: DEFAULT_SPEAKER_LOCK_SENSITIVITY,
     }),
     {
       name: "t3-personal:voice-call-settings",

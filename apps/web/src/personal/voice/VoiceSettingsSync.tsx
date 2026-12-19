@@ -19,6 +19,8 @@ import {
   DEFAULT_END_OF_TURN_MS,
   DEFAULT_FAST_ANSWERS,
   DEFAULT_KEEP_CALL_AUDIO,
+  DEFAULT_SPEAKER_LOCK,
+  DEFAULT_SPEAKER_LOCK_SENSITIVITY,
   DEFAULT_SUMMARIZE_LONG_REPLIES,
   localCallVoice,
   selectWaitingFeedback,
@@ -62,7 +64,9 @@ function apply(body: unknown) {
     current.dynamicTurn === settings.dynamicTurn &&
     current.fastAnswers === settings.fastAnswers &&
     current.keepCallAudio === settings.keepCallAudio &&
-    current.summarizeLongReplies === settings.summarizeLongReplies
+    current.summarizeLongReplies === settings.summarizeLongReplies &&
+    current.speakerLock === settings.speakerLock &&
+    current.speakerLockSensitivity === settings.speakerLockSensitivity
   )
     return;
   applying = true;
@@ -76,6 +80,8 @@ function apply(body: unknown) {
     keepCallAudio: settings.keepCallAudio,
     voiceReactions: settings.voiceReactions,
     summarizeLongReplies: settings.summarizeLongReplies,
+    speakerLock: settings.speakerLock,
+    speakerLockSensitivity: settings.speakerLockSensitivity,
   });
   applying = false;
 }
@@ -130,7 +136,9 @@ export function VoiceSettingsSync() {
         next.dynamicTurn === previous.dynamicTurn &&
         next.fastAnswers === previous.fastAnswers &&
         next.keepCallAudio === previous.keepCallAudio &&
-        next.summarizeLongReplies === previous.summarizeLongReplies
+        next.summarizeLongReplies === previous.summarizeLongReplies &&
+        next.speakerLock === previous.speakerLock &&
+        next.speakerLockSensitivity === previous.speakerLockSensitivity
       )
         return;
       void requestEnvironmentRoute(server, VOICE_SETTINGS_ROUTE, {
@@ -144,6 +152,8 @@ export function VoiceSettingsSync() {
           fastAnswers: next.fastAnswers ?? DEFAULT_FAST_ANSWERS,
           keepCallAudio: next.keepCallAudio ?? DEFAULT_KEEP_CALL_AUDIO,
           summarizeLongReplies: next.summarizeLongReplies ?? DEFAULT_SUMMARIZE_LONG_REPLIES,
+          speakerLock: next.speakerLock ?? DEFAULT_SPEAKER_LOCK,
+          speakerLockSensitivity: next.speakerLockSensitivity ?? DEFAULT_SPEAKER_LOCK_SENSITIVITY,
         }),
       }).catch(() => undefined);
     });

@@ -30,6 +30,7 @@ export type VoiceEngineEvent =
       readonly endMs: number;
     }
   | { readonly type: "output-transcript"; readonly delta: string }
+  | { readonly type: "notice"; readonly text: string }
   | { readonly type: "usage"; readonly seconds: number }
   | { readonly type: "closed"; readonly reason: string }
   | { readonly type: "error"; readonly message: string };

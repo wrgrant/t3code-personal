@@ -15,6 +15,8 @@ import { Switch } from "~/components/ui/switch";
 import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
 import { useClientSettings } from "~/hooks/useSettings";
 import { readAloudController } from "~/speech/readAloud";
+import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "~/state/environments";
+import { personalServerCandidates } from "../environmentRequest";
 import {
   activeOutputDevice,
   clearEchoProfile,
@@ -28,10 +30,14 @@ import {
   DEFAULT_END_OF_TURN_MS,
   DEFAULT_FAST_ANSWERS,
   DEFAULT_KEEP_CALL_AUDIO,
+  DEFAULT_SPEAKER_LOCK,
+  DEFAULT_SPEAKER_LOCK_SENSITIVITY,
   DEFAULT_SUMMARIZE_LONG_REPLIES,
   END_OF_TURN_CHOICES_MS,
   selectWaitingFeedback,
   setWaitingFeedback,
+  SPEAKER_LOCK_SENSITIVITIES,
+  type SpeakerLockSensitivity,
   type VoiceCallEngine,
   VOICE_CALL_ENGINES,
   WAITING_FEEDBACK_MODES,
@@ -39,6 +45,14 @@ import {
   useVoiceCallSettings,
 } from "./voiceCallSettings";
 import { setCallPause } from "./voiceCallStore";
+import {
+  clearEnrolledVoiceprint,
+  ENROLL_DURATION_MS,
+  enrollVoiceprintAudio,
+  recordVoiceprintAudio,
+  refreshVoiceprintStatus,
+  useVoiceprintStore,
+} from "./voiceprintClient";
 
 const VOICE_PREVIEW_ID = "voice-call-preview";
 
@@ -62,6 +76,90 @@ export function VoiceCallSection() {
   const summarizeLongReplies = useVoiceCallSettings(
     (settings) => settings.summarizeLongReplies ?? DEFAULT_SUMMARIZE_LONG_REPLIES,
   );
+  const speakerLock = useVoiceCallSettings(
+    (settings) => settings.speakerLock ?? DEFAULT_SPEAKER_LOCK,
+  );
+  const speakerLockSensitivity = useVoiceCallSettings(
+    (settings) => settings.speakerLockSensitivity ?? DEFAULT_SPEAKER_LOCK_SENSITIVITY,
+  );
+  const primaryEnv = usePrimaryEnvironmentId();
+  const connectedEnvs = useConnectedEnvironmentIds();
+  const serverCandidatesKey = personalServerCandidates(primaryEnv, connectedEnvs).join("\n");
+  const voiceprintServerId = useVoiceprintStore((state) => state.serverId);
+  const voiceprintStatus = useVoiceprintStore((state) => state.status);
+  const voiceprintError = useVoiceprintStore((state) => state.error);
+  const [recordingVoiceprint, setRecordingVoiceprint] = useState(false);
+  const [savingVoiceprint, setSavingVoiceprint] = useState(false);
+  const [remainingSeconds, setRemainingSeconds] = useState(Math.ceil(ENROLL_DURATION_MS / 1000));
+  const voiceprintAbortRef = useRef<AbortController | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetch local voiceprint enrollment status from the fork server.
+  useEffect(() => {
+    if (serverCandidatesKey === "") return;
+    const candidates = serverCandidatesKey.split("\n") as Array<NonNullable<typeof primaryEnv>>;
+    void refreshVoiceprintStatus(candidates);
+    return () => {
+      voiceprintAbortRef.current?.abort();
+    };
+  }, [serverCandidatesKey]);
+
+  const handleRecordVoiceprint = () => {
+    if (recordingVoiceprint) {
+      voiceprintAbortRef.current?.abort();
+      return;
+    }
+    const targetServer = voiceprintServerId ?? primaryEnv ?? connectedEnvs[0] ?? null;
+    if (targetServer === null) {
+      useVoiceprintStore.setState({ error: gt`No connected server available to save voiceprint.` });
+      return;
+    }
+    const controller = new AbortController();
+    voiceprintAbortRef.current = controller;
+    setRecordingVoiceprint(true);
+    setRemainingSeconds(Math.ceil(ENROLL_DURATION_MS / 1000));
+    useVoiceprintStore.setState({ error: null });
+    void recordVoiceprintAudio({
+      durationMs: ENROLL_DURATION_MS,
+      onProgress: (sec) => setRemainingSeconds(sec),
+      signal: controller.signal,
+    })
+      .then((pcm) => {
+        setRecordingVoiceprint(false);
+        setSavingVoiceprint(true);
+        return enrollVoiceprintAudio(targetServer, pcm);
+      })
+      .then(() => {
+        useVoiceCallSettings.setState({ speakerLock: true });
+      })
+      .catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === "AbortError") return;
+        useVoiceprintStore.setState({
+          error:
+            error instanceof Error ? error.message : gt`Could not record or save your voiceprint.`,
+        });
+      })
+      .finally(() => {
+        if (voiceprintAbortRef.current === controller) voiceprintAbortRef.current = null;
+        setRecordingVoiceprint(false);
+        setSavingVoiceprint(false);
+      });
+  };
+
+  const handleClearVoiceprint = () => {
+    const targetServer = voiceprintServerId ?? primaryEnv ?? connectedEnvs[0] ?? null;
+    useVoiceCallSettings.setState({ speakerLock: false });
+    if (targetServer === null) {
+      useVoiceprintStore.setState({
+        status: voiceprintStatus ? { ...voiceprintStatus, enrolled: false, sampleCount: 0 } : null,
+        error: null,
+      });
+      return;
+    }
+    void clearEnrolledVoiceprint(targetServer).catch((error: unknown) => {
+      useVoiceprintStore.setState({
+        error: error instanceof Error ? error.message : gt`Could not clear voiceprint.`,
+      });
+    });
+  };
   const readAloud = useClientSettings((settings) => settings.readAloud);
   const previewState = useSyncExternalStore(
     readAloudController.subscribe,
@@ -145,6 +243,12 @@ export function VoiceCallSection() {
     cues: gt`Local voice only. Plays short cached cues ("Got it", "Still working") while waiting, cut off as soon as the real reply starts. Shared with the phone.`,
     reactions: gt`Local voice only. Speaks one fast reaction only when a reply takes over 2 seconds, with no overlapping cues. Quick answers play directly. Applies from your next call. Shared with the phone.`,
   };
+  const sensitivityLabels: Record<SpeakerLockSensitivity, string> = {
+    relaxed: gt`Relaxed`,
+    balanced: gt`Balanced`,
+    strict: gt`Strict`,
+  };
+  const voiceprintEnrolled = voiceprintStatus?.enrolled === true;
   return (
     <SettingsSection id="personal-voice-call" title={gt`Voice calls`}>
       <SettingsRow
@@ -228,6 +332,77 @@ export function VoiceCallSection() {
               {checkingEcho ? gt`Cancel` : storedEcho !== null ? gt`Check again` : gt`Check echo`}
             </Button>
           </div>
+        }
+      />
+      <SettingsRow
+        id="personal-voice-call-speaker-lock"
+        title={gt`Only listen to my voice`}
+        description={
+          recordingVoiceprint
+            ? gt`Recording your voice… ${remainingSeconds}s left. Speak naturally in your normal tone.`
+            : savingVoiceprint
+              ? gt`Extracting your local voiceprint…`
+              : voiceprintError
+                ? voiceprintError
+                : voiceprintEnrolled
+                  ? gt`Voiceprint saved locally (${voiceprintStatus.sampleCount} ${voiceprintStatus.sampleCount === 1 ? gt`sample` : gt`samples`}). Local voice calls silently ignore other voices in the room.`
+                  : gt`Local voice only. Record ~15 seconds of your voice so calls ignore other people walking into the room. Stored only on this Mac.`
+        }
+        control={
+          <div className="flex items-center gap-2 shrink-0">
+            {voiceprintEnrolled && !recordingVoiceprint && !savingVoiceprint && (
+              <Button size="sm" variant="ghost" onClick={handleClearVoiceprint}>
+                {gt`Clear`}
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={savingVoiceprint}
+              onClick={handleRecordVoiceprint}
+            >
+              {recordingVoiceprint
+                ? gt`Cancel`
+                : savingVoiceprint
+                  ? gt`Saving…`
+                  : voiceprintEnrolled
+                    ? gt`Re-record`
+                    : gt`Record my voice (~15 s)`}
+            </Button>
+            <Switch
+              checked={speakerLock && voiceprintEnrolled}
+              disabled={!voiceprintEnrolled}
+              aria-label={gt`Only listen to my voice`}
+              onCheckedChange={(enabled) => useVoiceCallSettings.setState({ speakerLock: enabled })}
+            />
+          </div>
+        }
+      />
+      <SettingsRow
+        id="personal-voice-call-speaker-lock-sensitivity"
+        title={gt`Sensitivity`}
+        description={gt`How strictly local voiceprint lock filters other voices. Balanced is recommended; Relaxed avoids missing quiet turns; Strict rejects even similar adult voices.`}
+        control={
+          <Select
+            value={speakerLockSensitivity}
+            onValueChange={(next) => {
+              if (SPEAKER_LOCK_SENSITIVITIES.includes(next as SpeakerLockSensitivity))
+                useVoiceCallSettings.setState({
+                  speakerLockSensitivity: next as SpeakerLockSensitivity,
+                });
+            }}
+          >
+            <SelectTrigger size="sm" className="w-48 shrink-0" aria-label={gt`Sensitivity`}>
+              <SelectValue>{sensitivityLabels[speakerLockSensitivity]}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              {SPEAKER_LOCK_SENSITIVITIES.map((option) => (
+                <SelectItem hideIndicator key={option} value={option}>
+                  {sensitivityLabels[option]}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
         }
       />
       <SettingsRow
