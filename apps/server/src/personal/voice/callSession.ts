@@ -560,6 +560,8 @@ export function onEngineEvent(
         ),
         outputs: [],
       };
+    case "notice":
+      return { state: line(state, now, "call", event.text), outputs: [] };
     case "delegation": {
       const withId = { ...state, lastDelegationId: event.id, lastActivityAt: now, unsent: "" };
       if (event.text !== undefined) {

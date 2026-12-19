@@ -4,6 +4,10 @@ import {
   VOICE_CALL_ENGINES,
   type VoiceCallEngine,
 } from "@t3tools/shared/personal/voiceCall";
+import {
+  SPEAKER_LOCK_SENSITIVITIES,
+  type SpeakerLockSensitivity,
+} from "@t3tools/shared/personal/voiceSettings";
 import type { ReadAloudSettings } from "@t3tools/contracts";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
@@ -13,7 +17,12 @@ import { createJSONStorage, persist } from "zustand/middleware";
  * subscription (no key), fully local, then the OpenAI API key. Kept on the fork server and shared
  * with the phone (`VoiceSettingsSync`); this window's copy stands in when the server lacks the route.
  */
-export { VOICE_CALL_ENGINES, type VoiceCallEngine };
+export {
+  SPEAKER_LOCK_SENSITIVITIES,
+  VOICE_CALL_ENGINES,
+  type SpeakerLockSensitivity,
+  type VoiceCallEngine,
+};
 
 /** How long a silence ends William's turn: the choices Settings offers, and the default. */
 export const END_OF_TURN_CHOICES_MS = PAUSE_CHOICES_MS;
@@ -30,6 +39,10 @@ export const DEFAULT_KEEP_CALL_AUDIO = true;
 export const DEFAULT_VOICE_REACTIONS = true;
 /** Summarize long replies: speak a short summary of long or code-heavy replies. On by default. */
 export const DEFAULT_SUMMARIZE_LONG_REPLIES = true;
+/** Local voiceprint lock: only listen to enrolled speaker on local calls. Off until enrolled. */
+export const DEFAULT_SPEAKER_LOCK = false;
+/** Sensitivity preset for local voiceprint lock. */
+export const DEFAULT_SPEAKER_LOCK_SENSITIVITY: SpeakerLockSensitivity = "balanced";
 
 export interface VoiceCallSettings {
   readonly engine: VoiceCallEngine;
@@ -47,6 +60,10 @@ export interface VoiceCallSettings {
   readonly voiceReactions?: boolean;
   /** Long or code-heavy replies are spoken as a short summary; older saved settings lack it. */
   readonly summarizeLongReplies?: boolean;
+  /** Local voice calls only listen to William's enrolled voiceprint; older saved settings lack it. */
+  readonly speakerLock?: boolean;
+  /** Sensitivity preset for local voiceprint lock; older saved settings lack it. */
+  readonly speakerLockSensitivity?: SpeakerLockSensitivity;
 }
 
 export const useVoiceCallSettings = create<VoiceCallSettings>()(
@@ -60,6 +77,8 @@ export const useVoiceCallSettings = create<VoiceCallSettings>()(
       keepCallAudio: DEFAULT_KEEP_CALL_AUDIO,
       voiceReactions: DEFAULT_VOICE_REACTIONS,
       summarizeLongReplies: DEFAULT_SUMMARIZE_LONG_REPLIES,
+      speakerLock: DEFAULT_SPEAKER_LOCK,
+      speakerLockSensitivity: DEFAULT_SPEAKER_LOCK_SENSITIVITY,
     }),
     {
       name: "t3-personal:voice-call-settings",

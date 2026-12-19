@@ -590,4 +590,79 @@ describe("local engine", () => {
         }),
     );
   });
+
+  describe("speaker verification (voiceprint lock)", () => {
+    it.effect("drops non-matching speaker turns with a notice while passing matching turns", () =>
+      Effect.gen(function* () {
+        let allowSpeaker = false;
+        const transcribed: Array<string> = [];
+        const local = makeLocalEngine({
+          transcribe: (pcm) => {
+            const text = new TextDecoder().decode(pcm);
+            transcribed.push(text);
+            return Effect.succeed(text);
+          },
+          synthesize: (text) => Effect.succeed(encoder.encode(`mp3:${text}`)),
+          verifySpeaker: () =>
+            Effect.succeed(
+              allowSpeaker
+                ? { outcome: "matched", score: 0.84, threshold: 0.5 }
+                : { outcome: "other-speaker", score: 0.12, threshold: 0.5 },
+            ),
+        });
+        const session = yield* local.engine.start({ apiKey: null, sdpOffer: "", instructions: "" });
+        const events: Array<VoiceEngineEvent> = [];
+        yield* session.attach((event) => events.push(event));
+
+        // Another voice walks in: dropped silently with a transcript notice, no delegation.
+        const ignored = yield* local.session(session.id)!.hear(encoder.encode("dad can I play"));
+        assert.deepStrictEqual(ignored, {
+          text: "",
+          echo: false,
+          turn: false,
+          ignoredSpeaker: true,
+        });
+        assert.deepStrictEqual(transcribed, []);
+        assert.deepStrictEqual(events, [{ type: "notice", text: "Ignored another voice" }]);
+
+        // William speaks: passes verification and delegates normally.
+        allowSpeaker = true;
+        const passed = yield* local.session(session.id)!.hear(encoder.encode("run the build"));
+        assert.deepStrictEqual(passed, { text: "run the build", echo: false, turn: true });
+        assert.deepStrictEqual(transcribed, ["run the build"]);
+        assert.deepStrictEqual(events.at(-1), {
+          type: "delegation",
+          id: "utt-1",
+          offsetMs: 0,
+          text: "run the build",
+        });
+
+        session.close();
+      }),
+    );
+
+    it.effect("fails open when speaker verification is unavailable", () =>
+      Effect.gen(function* () {
+        const local = makeLocalEngine({
+          transcribe: (pcm) => Effect.succeed(new TextDecoder().decode(pcm)),
+          synthesize: (text) => Effect.succeed(encoder.encode(`mp3:${text}`)),
+          verifySpeaker: () => Effect.succeed({ outcome: "unavailable", reason: "model missing" }),
+        });
+        const session = yield* local.engine.start({ apiKey: null, sdpOffer: "", instructions: "" });
+        const events: Array<VoiceEngineEvent> = [];
+        yield* session.attach((event) => events.push(event));
+
+        const heard = yield* local.session(session.id)!.hear(encoder.encode("check status"));
+        assert.deepStrictEqual(heard, { text: "check status", echo: false, turn: true });
+        assert.deepStrictEqual(events.at(-1), {
+          type: "delegation",
+          id: "utt-1",
+          offsetMs: 0,
+          text: "check status",
+        });
+
+        session.close();
+      }),
+    );
+  });
 });

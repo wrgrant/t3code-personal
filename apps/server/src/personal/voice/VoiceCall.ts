@@ -61,8 +61,10 @@ import * as PhoneCallsHttp from "../phoneCalls/http.ts";
 import * as VoiceSettings from "./voiceSettings.ts";
 import { type CallAudioRecorder, makeCallAudioRecorder } from "./lab/callAudio.ts";
 import { labRoutes } from "./lab/labRoutes.ts";
+import { makeOnnxSpeakerEmbedder, SPEAKER_MODEL_FILENAME } from "./speakerEmbedding.ts";
 import { setVoiceSwitchRuntime } from "./switchTool.ts";
 import type { SwitchCandidate } from "./threadMatch.ts";
+import { makeVoiceprintService, voiceprintRoutes } from "./voiceprint.ts";
 
 /**
  * Voice call mode's server: the broker with real dependencies and its routes. The OpenAI key is
@@ -161,6 +163,16 @@ const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const recordDir = path.join(config.stateDir, "personal", "voice-calls");
+  const speakerEmbedder = makeOnnxSpeakerEmbedder({
+    modelPath: path.join(config.stateDir, "personal", "models", SPEAKER_MODEL_FILENAME),
+  });
+  const voiceprint = yield* makeVoiceprintService({
+    filePath: path.join(config.stateDir, "personal", "voiceprint.json"),
+    embedder: speakerEmbedder,
+    getSettings: () => VoiceSettings.current(),
+    fs,
+    path,
+  });
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
   const recorder = makeCallAudioRecorder({
     dir: path.join(config.stateDir, "personal", "voice-lab"),
@@ -404,6 +416,7 @@ const make = Effect.gen(function* () {
     }).pipe(Effect.catchCause(() => Effect.succeed(null))),
     brainBreaker: sharedVoiceBrainBreaker,
     reactionsEnabled: Effect.sync(() => VoiceSettings.current().voiceReactions),
+    verifySpeaker: (pcm) => voiceprint.verify(pcm),
   });
 
   const broker = makeVoiceBroker({
@@ -469,7 +482,14 @@ const make = Effect.gen(function* () {
         ),
       ),
   });
-  return { broker, localSession: local.session, recorder, listSwitchCandidates };
+  return {
+    broker,
+    localSession: local.session,
+    recorder,
+    listSwitchCandidates,
+    voiceprint,
+    disposeSpeakerEmbedder: () => Effect.promise(() => speakerEmbedder.dispose()),
+  };
 });
 
 const failure = (error: VoiceCallError) => {
@@ -892,14 +912,24 @@ const routes = (broker: VoiceBroker, phoneCalls: PhoneCalls) =>
 /** The broker and its routes; a server shutdown hangs up a running call. */
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
-    const { broker, localSession, recorder, listSwitchCandidates } = yield* make;
+    const {
+      broker,
+      localSession,
+      recorder,
+      listSwitchCandidates,
+      voiceprint,
+      disposeSpeakerEmbedder,
+    } = yield* make;
     setVoiceSwitchRuntime({
       activeCall: broker.activeCall,
       listCandidates: listSwitchCandidates,
       switchThread: (callId, toThreadId, by) => broker.switchThread(callId, toThreadId, by),
     });
     yield* Effect.addFinalizer(() =>
-      Effect.sync(() => setVoiceSwitchRuntime(undefined)).pipe(Effect.andThen(broker.hangupAll)),
+      Effect.sync(() => setVoiceSwitchRuntime(undefined)).pipe(
+        Effect.andThen(broker.hangupAll),
+        Effect.andThen(disposeSpeakerEmbedder()),
+      ),
     );
     const phoneCalls = yield* PhoneCallsHttp.make;
     return Layer.mergeAll(
@@ -910,6 +940,7 @@ export const layer = Layer.unwrap(
       ),
       PhoneCallsHttp.routes(phoneCalls),
       VoiceSettings.routes,
+      voiceprintRoutes(voiceprint),
     );
   }),
 ).pipe(Layer.provide(Layer.mergeAll(ProjectionStore.layer, ProjectStore.layer)));
