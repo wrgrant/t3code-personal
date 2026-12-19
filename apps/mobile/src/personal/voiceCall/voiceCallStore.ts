@@ -12,6 +12,13 @@ import {
   type VoiceCallState,
 } from "@t3tools/shared/personal/voiceCall";
 import { createLocalVoiceLoop } from "@t3tools/shared/personal/voiceCall/localVoiceLoop";
+import {
+  DEFAULT_WAITING_FEEDBACK,
+  resolveWaitingFeedback,
+  WAITING_FEEDBACK_MODES,
+  waitingFeedbackToFlags,
+  type WaitingFeedbackMode,
+} from "@t3tools/shared/personal/voiceSettings";
 import { AudioModule } from "expo-audio";
 import { useSyncExternalStore } from "react";
 import { Settings } from "react-native";
@@ -41,16 +48,29 @@ export type PhoneCallState = VoiceCallState<ScopedThreadRef> & {
   readonly dynamicTurn: boolean;
   /** Spoken turns run at low effort and answer first (the shared setting); off by default. */
   readonly fastAnswers: boolean;
+  /** Long or code-heavy replies are spoken as a short summary (the shared setting); on by default. */
+  readonly summarizeLongReplies: boolean;
+  /** Waiting feedback on a local call (`"off" | "cues" | "reactions"`, the shared setting). */
+  readonly waitingFeedback: WaitingFeedbackMode;
 };
 
 const ENGINE_KEY = "t3personal.voiceCallEngine";
 const DYNAMIC_TURN_KEY = "t3personal.voiceCallDynamicTurn";
 const FAST_ANSWERS_KEY = "t3personal.voiceCallFastAnswers";
+const SUMMARIZE_LONG_REPLIES_KEY = "t3personal.voiceCallSummarizeLongReplies";
+const WAITING_FEEDBACK_KEY = "t3personal.voiceCallWaitingFeedback";
 
 /** Saved on the phone too, so a server without the shared settings keeps the choice; on by default. */
 const savedDynamicTurn = () => Settings.get(DYNAMIC_TURN_KEY) !== false;
 /** Opt-in: off until turned on here or on the desktop. */
 const savedFastAnswers = () => Settings.get(FAST_ANSWERS_KEY) === true;
+/** On by default until turned off here or on the desktop. */
+const savedSummarizeLongReplies = () => Settings.get(SUMMARIZE_LONG_REPLIES_KEY) !== false;
+
+function savedWaitingFeedback(): WaitingFeedbackMode {
+  const saved: unknown = Settings.get(WAITING_FEEDBACK_KEY);
+  return WAITING_FEEDBACK_MODES.find((mode) => mode === saved) ?? DEFAULT_WAITING_FEEDBACK;
+}
 
 function savedEngine(): VoiceCallEngine {
   const saved: unknown = Settings.get(ENGINE_KEY);
@@ -78,6 +98,8 @@ let state: PhoneCallState = {
   pauseMs: pauseSetting.read(),
   dynamicTurn: savedDynamicTurn(),
   fastAnswers: savedFastAnswers(),
+  summarizeLongReplies: savedSummarizeLongReplies(),
+  waitingFeedback: savedWaitingFeedback(),
 };
 const listeners = new Set<() => void>();
 
@@ -125,9 +147,31 @@ export function setVoiceCallFastAnswers(enabled: boolean) {
   pushVoiceSettings();
 }
 
+/** Turns spoken summaries for long replies on or off; the server applies it from the next call. */
+export function setVoiceCallSummarizeLongReplies(enabled: boolean) {
+  saveSummarizeLongReplies(enabled);
+  pushVoiceSettings();
+}
+
+/** Sets waiting feedback mode on local calls (`"off" | "cues" | "reactions"`). */
+export function setVoiceCallWaitingFeedback(mode: WaitingFeedbackMode) {
+  saveWaitingFeedback(mode);
+  pushVoiceSettings();
+}
+
 function saveFastAnswers(enabled: boolean) {
   Settings.set({ [FAST_ANSWERS_KEY]: enabled });
   store.setState({ fastAnswers: enabled } as Partial<PhoneCallState>);
+}
+
+function saveSummarizeLongReplies(enabled: boolean) {
+  Settings.set({ [SUMMARIZE_LONG_REPLIES_KEY]: enabled });
+  store.setState({ summarizeLongReplies: enabled } as Partial<PhoneCallState>);
+}
+
+function saveWaitingFeedback(mode: WaitingFeedbackMode) {
+  Settings.set({ [WAITING_FEEDBACK_KEY]: mode });
+  store.setState({ waitingFeedback: mode } as Partial<PhoneCallState>);
 }
 
 function saveDynamicTurn(enabled: boolean) {
@@ -145,33 +189,42 @@ function saveEngine(engine: VoiceCallEngine) {
   store.setState({ engine } as Partial<PhoneCallState>);
 }
 
-/** The engine, pause, dynamic and fast switches, as the shared voice settings carry them. */
+/** The voice call settings, as the shared voice settings route carries them. */
 export const voiceSettingsNow = () => ({
   engine: state.engine,
   endOfTurnMs: state.pauseMs,
   dynamicTurn: state.dynamicTurn,
   fastAnswers: state.fastAnswers,
+  summarizeLongReplies: state.summarizeLongReplies,
+  waitingFeedback: state.waitingFeedback,
+  ...waitingFeedbackToFlags(state.waitingFeedback),
 });
-
-/**
- * Turn cues on a local call: the desktop's switch, read from the server's shared settings. The
- * phone never sends it back, so the desktop's choice stands.
- */
-let turnCues = true;
 
 /** Takes the server's shared copy without sending it back. */
 export function applyVoiceSettings(settings: {
   readonly engine: VoiceCallEngine;
   readonly endOfTurnMs: number;
+  readonly waitingFeedback?: WaitingFeedbackMode;
   readonly turnCues?: boolean;
+  readonly voiceReactions?: boolean;
   readonly dynamicTurn?: boolean;
   readonly fastAnswers?: boolean;
+  readonly summarizeLongReplies?: boolean;
 }) {
-  if (settings.turnCues !== undefined) turnCues = settings.turnCues;
+  const feedback = resolveWaitingFeedback(settings, {
+    waitingFeedback: state.waitingFeedback,
+    ...waitingFeedbackToFlags(state.waitingFeedback),
+  });
+  if (feedback !== state.waitingFeedback) saveWaitingFeedback(feedback);
   if (settings.dynamicTurn !== undefined && settings.dynamicTurn !== state.dynamicTurn)
     saveDynamicTurn(settings.dynamicTurn);
   if (settings.fastAnswers !== undefined && settings.fastAnswers !== state.fastAnswers)
     saveFastAnswers(settings.fastAnswers);
+  if (
+    settings.summarizeLongReplies !== undefined &&
+    settings.summarizeLongReplies !== state.summarizeLongReplies
+  )
+    saveSummarizeLongReplies(settings.summarizeLongReplies);
   if (settings.engine !== state.engine) saveEngine(settings.engine);
   if (settings.endOfTurnMs !== state.pauseMs) pauseSetting.set(settings.endOfTurnMs);
 }
@@ -310,7 +363,7 @@ const controller = createVoiceCallController({
   platform: () => phonePlatform(state.callEngine ?? state.engine, callTitle, callRingId),
   engine: () => state.engine,
   endOfTurnMs: () => state.pauseMs,
-  turnCues: () => turnCues,
+  turnCues: () => state.waitingFeedback === "cues",
   dynamicTurn: () => state.dynamicTurn,
   onLive: () => {
     void nativeCall?.connected();

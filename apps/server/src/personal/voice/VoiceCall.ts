@@ -399,11 +399,11 @@ const make = Effect.gen(function* () {
     // Multi-provider fast brain pool reacts to turns and summarizes long replies (W126).
     brain: Effect.gen(function* () {
       const current = VoiceSettings.current();
-      if (!current.voiceReactions && !current.summarizeLongReplies) return null;
+      if (current.waitingFeedback !== "reactions" && !current.summarizeLongReplies) return null;
       return yield* startVoiceBrainPool;
     }).pipe(Effect.catchCause(() => Effect.succeed(null))),
     brainBreaker: sharedVoiceBrainBreaker,
-    reactionsEnabled: Effect.sync(() => VoiceSettings.current().voiceReactions),
+    reactionsEnabled: Effect.sync(() => VoiceSettings.current().waitingFeedback === "reactions"),
   });
 
   const broker = makeVoiceBroker({

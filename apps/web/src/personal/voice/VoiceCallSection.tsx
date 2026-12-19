@@ -12,6 +12,7 @@ import {
   SelectValue,
 } from "~/components/ui/select";
 import { Switch } from "~/components/ui/switch";
+import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
 import { useClientSettings } from "~/hooks/useSettings";
 import { readAloudController } from "~/speech/readAloud";
 import {
@@ -28,11 +29,13 @@ import {
   DEFAULT_FAST_ANSWERS,
   DEFAULT_KEEP_CALL_AUDIO,
   DEFAULT_SUMMARIZE_LONG_REPLIES,
-  DEFAULT_TURN_CUES,
-  DEFAULT_VOICE_REACTIONS,
   END_OF_TURN_CHOICES_MS,
+  selectWaitingFeedback,
+  setWaitingFeedback,
   type VoiceCallEngine,
   VOICE_CALL_ENGINES,
+  WAITING_FEEDBACK_MODES,
+  type WaitingFeedbackMode,
   useVoiceCallSettings,
 } from "./voiceCallSettings";
 import { setCallPause } from "./voiceCallStore";
@@ -46,7 +49,7 @@ export function VoiceCallSection() {
   const endOfTurnMs = useVoiceCallSettings(
     (settings) => settings.endOfTurnMs ?? DEFAULT_END_OF_TURN_MS,
   );
-  const turnCues = useVoiceCallSettings((settings) => settings.turnCues ?? DEFAULT_TURN_CUES);
+  const waitingFeedback = useVoiceCallSettings(selectWaitingFeedback);
   const dynamicTurn = useVoiceCallSettings(
     (settings) => settings.dynamicTurn ?? DEFAULT_DYNAMIC_TURN,
   );
@@ -55,9 +58,6 @@ export function VoiceCallSection() {
   );
   const keepCallAudio = useVoiceCallSettings(
     (settings) => settings.keepCallAudio ?? DEFAULT_KEEP_CALL_AUDIO,
-  );
-  const voiceReactions = useVoiceCallSettings(
-    (settings) => settings.voiceReactions ?? DEFAULT_VOICE_REACTIONS,
   );
   const summarizeLongReplies = useVoiceCallSettings(
     (settings) => settings.summarizeLongReplies ?? DEFAULT_SUMMARIZE_LONG_REPLIES,
@@ -134,6 +134,16 @@ export function VoiceCallSection() {
     codex: gt`Codex subscription`,
     local: gt`On this computer`,
     openai: gt`OpenAI API key`,
+  };
+  const waitingFeedbackLabels: Record<WaitingFeedbackMode, string> = {
+    off: gt`Off`,
+    cues: gt`Quick cues`,
+    reactions: gt`Smart replies`,
+  };
+  const waitingFeedbackDescriptions: Record<WaitingFeedbackMode, string> = {
+    off: gt`Local voice only. Stay silent while waiting for the real reply. Shared with the phone.`,
+    cues: gt`Local voice only. Plays short cached cues ("Got it", "Still working") while waiting, cut off as soon as the real reply starts. Shared with the phone.`,
+    reactions: gt`Local voice only. Speaks one fast reaction only when a reply takes over 2 seconds, with no overlapping cues. Quick answers play directly. Applies from your next call. Shared with the phone.`,
   };
   return (
     <SettingsSection id="personal-voice-call" title={gt`Voice calls`}>
@@ -288,29 +298,26 @@ export function VoiceCallSection() {
         }
       />
       <SettingsRow
-        id="personal-voice-call-reactions"
-        title={gt`Voice reactions`}
-        description={gt`Local voice only. Fills long waits: when the agent hasn't started answering 2 seconds after you finish, Claude Haiku, on your Claude sign-in, says one short line showing it heard you ("Got it, asking about the build"). A quick answer plays with no reaction. It never answers or promises results, and your words still go to the agent exactly as said. Applies from your next call. Shared with the phone.`}
+        id="personal-voice-call-waiting-feedback"
+        title={gt`Waiting feedback`}
+        description={waitingFeedbackDescriptions[waitingFeedback]}
         control={
-          <Switch
-            checked={voiceReactions}
-            aria-label={gt`Voice reactions`}
-            onCheckedChange={(enabled) =>
-              useVoiceCallSettings.setState({ voiceReactions: enabled })
-            }
-          />
-        }
-      />
-      <SettingsRow
-        id="personal-voice-call-turn-cues"
-        title={gt`Turn cues`}
-        description={gt`Experimental, local voice only. A short "Got it" when your turn is taken and no reply has started, and one "One moment" after ten quiet seconds while the agent works. Real replies cut them off. Shared with the phone.`}
-        control={
-          <Switch
-            checked={turnCues}
-            aria-label={gt`Turn cues`}
-            onCheckedChange={(enabled) => useVoiceCallSettings.setState({ turnCues: enabled })}
-          />
+          <ToggleGroup
+            aria-label={gt`Waiting feedback`}
+            variant="segmented"
+            className="shrink-0"
+            value={[waitingFeedback]}
+            onValueChange={(next) => {
+              const selected = WAITING_FEEDBACK_MODES.find((mode) => mode === next[0]);
+              if (selected !== undefined) setWaitingFeedback(selected);
+            }}
+          >
+            {WAITING_FEEDBACK_MODES.map((mode) => (
+              <Toggle key={mode} value={mode}>
+                {waitingFeedbackLabels[mode]}
+              </Toggle>
+            ))}
+          </ToggleGroup>
         }
       />
       <SettingsRow

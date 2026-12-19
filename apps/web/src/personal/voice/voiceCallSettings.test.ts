@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "@effect/vitest";
 
-import { localCallVoice } from "./voiceCallSettings";
+import { localCallVoice, selectWaitingFeedback } from "./voiceCallSettings";
 
 describe("local call voice", () => {
   it("is Read aloud's model, voice and speed when it reads with a local model", () => {
@@ -16,5 +16,27 @@ describe("local call voice", () => {
     expect(
       localCallVoice({ provider: "elevenlabs", model: "v3", voice: "x", speed: 1 }),
     ).toBeNull();
+  });
+});
+
+describe("waiting feedback settings", () => {
+  it("migrates legacy booleans cleanly", () => {
+    expect(selectWaitingFeedback({ engine: "local", turnCues: true, voiceReactions: false })).toBe(
+      "cues",
+    );
+    expect(selectWaitingFeedback({ engine: "local", turnCues: false, voiceReactions: false })).toBe(
+      "off",
+    );
+    expect(selectWaitingFeedback({ engine: "local", turnCues: true, voiceReactions: true })).toBe(
+      "reactions",
+    );
+    expect(
+      selectWaitingFeedback({
+        engine: "local",
+        waitingFeedback: "off",
+        turnCues: true,
+        voiceReactions: true,
+      }),
+    ).toBe("off");
   });
 });

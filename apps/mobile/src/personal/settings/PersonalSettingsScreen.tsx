@@ -6,6 +6,10 @@ import {
   VOICE_CALL_ENGINES,
   type VoiceCallEngine,
 } from "@t3tools/shared/personal/voiceCall";
+import {
+  WAITING_FEEDBACK_MODES,
+  type WaitingFeedbackMode,
+} from "@t3tools/shared/personal/voiceSettings";
 import { useGT } from "gt-react-native";
 import { useEffect, useState } from "react";
 import { View } from "react-native";
@@ -22,9 +26,11 @@ import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { requestEnvironmentRoute } from "../environmentRoute";
 import {
   setVoiceCallDynamicTurn,
-  setVoiceCallFastAnswers,
   setVoiceCallEngine,
+  setVoiceCallFastAnswers,
   setVoiceCallPause,
+  setVoiceCallSummarizeLongReplies,
+  setVoiceCallWaitingFeedback,
   useVoiceCall,
 } from "../voiceCall/voiceCallStore";
 import { useVoiceSettingsShared, useVoiceSettingsSync } from "./voiceSettingsSync";
@@ -72,6 +78,8 @@ function VoiceCallSection() {
   const pauseMs = useVoiceCall((state) => state.pauseMs);
   const dynamicTurn = useVoiceCall((state) => state.dynamicTurn);
   const fastAnswers = useVoiceCall((state) => state.fastAnswers);
+  const summarizeLongReplies = useVoiceCall((state) => state.summarizeLongReplies);
+  const waitingFeedback = useVoiceCall((state) => state.waitingFeedback);
   const shared = useVoiceSettingsShared();
   const labels: Record<VoiceCallEngine, string> = {
     codex: gt`Codex subscription`,
@@ -82,6 +90,16 @@ function VoiceCallSection() {
     codex: gt`Cloud · Codex sign-in, no key`,
     local: gt`Local · on the Mac, free and private`,
     openai: gt`Cloud · OpenAI key, billed`,
+  };
+  const waitingFeedbackLabels: Record<WaitingFeedbackMode, string> = {
+    off: gt`Off`,
+    cues: gt`Quick cues`,
+    reactions: gt`Smart replies`,
+  };
+  const waitingFeedbackDetails: Record<WaitingFeedbackMode, string> = {
+    off: gt`Stay silent while waiting for the real reply`,
+    cues: gt`Short cached cues ("Got it", "Still working") on local calls`,
+    reactions: gt`Fast spoken reaction only when a reply takes over 2 s`,
   };
   const place = ENGINE_PLACE[engine] === "cloud" ? gt`Cloud` : gt`Local`;
   return (
@@ -133,14 +151,34 @@ function VoiceCallSection() {
         />
       </SettingsSection>
       <SettingsSection
-        title={gt`Fast answers`}
-        footer={gt`On a call, your turns run at low reasoning effort and the answer comes first. Bigger work carries on at the thread's usual effort and is read out when ready. Applies from your next call.`}
+        title={gt`Replies`}
+        footer={gt`Fast answers run spoken turns at low reasoning effort first while bigger work continues at normal effort. Summarize long replies reads a 2–4 sentence summary of long or code-heavy replies. Applies from your next call.`}
       >
         <SettingsSwitchRow
           label={gt`Fast answers`}
           value={fastAnswers}
           onValueChange={setVoiceCallFastAnswers}
         />
+        <SettingsSwitchRow
+          label={gt`Summarize long replies`}
+          value={summarizeLongReplies}
+          onValueChange={setVoiceCallSummarizeLongReplies}
+        />
+      </SettingsSection>
+      <SettingsSection
+        title={gt`Waiting feedback`}
+        footer={gt`Local voice only. Applies from your next call. Shared with the desktop.`}
+      >
+        {WAITING_FEEDBACK_MODES.map((mode, index) => (
+          <ListChoiceRow
+            key={mode}
+            label={waitingFeedbackLabels[mode]}
+            description={waitingFeedbackDetails[mode]}
+            selected={waitingFeedback === mode}
+            separated={index > 0}
+            onPress={() => setVoiceCallWaitingFeedback(mode)}
+          />
+        ))}
       </SettingsSection>
     </>
   );

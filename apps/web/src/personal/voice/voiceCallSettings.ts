@@ -4,6 +4,13 @@ import {
   VOICE_CALL_ENGINES,
   type VoiceCallEngine,
 } from "@t3tools/shared/personal/voiceCall";
+import {
+  DEFAULT_WAITING_FEEDBACK,
+  resolveWaitingFeedback,
+  WAITING_FEEDBACK_MODES,
+  waitingFeedbackToFlags,
+  type WaitingFeedbackMode,
+} from "@t3tools/shared/personal/voiceSettings";
 import type { ReadAloudSettings } from "@t3tools/contracts";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
@@ -13,21 +20,23 @@ import { createJSONStorage, persist } from "zustand/middleware";
  * subscription (no key), fully local, then the OpenAI API key. Kept on the fork server and shared
  * with the phone (`VoiceSettingsSync`); this window's copy stands in when the server lacks the route.
  */
-export { VOICE_CALL_ENGINES, type VoiceCallEngine };
+export {
+  DEFAULT_WAITING_FEEDBACK,
+  VOICE_CALL_ENGINES,
+  WAITING_FEEDBACK_MODES,
+  type VoiceCallEngine,
+  type WaitingFeedbackMode,
+};
 
 /** How long a silence ends William's turn: the choices Settings offers, and the default. */
 export const END_OF_TURN_CHOICES_MS = PAUSE_CHOICES_MS;
 export const DEFAULT_END_OF_TURN_MS = DEFAULT_PAUSE_MS;
-/** Turn cues on a local call ("Got it", "One moment"), an experiment that starts on. */
-export const DEFAULT_TURN_CUES = true;
 /** Dynamic end of turn: finished sentences go sooner than the pause. On by default. */
 export const DEFAULT_DYNAMIC_TURN = true;
 /** Fast answers: spoken turns run at low effort and answer first. Opt-in. */
 export const DEFAULT_FAST_ANSWERS = false;
 /** Keep call audio for tuning the turn judge (the voice turn lab). On by default. */
 export const DEFAULT_KEEP_CALL_AUDIO = true;
-/** Voice reactions: on a local call, a fast model fills a long wait for the agent. On by default. */
-export const DEFAULT_VOICE_REACTIONS = true;
 /** Summarize long replies: speak a short summary of long or code-heavy replies. On by default. */
 export const DEFAULT_SUMMARIZE_LONG_REPLIES = true;
 
@@ -35,7 +44,9 @@ export interface VoiceCallSettings {
   readonly engine: VoiceCallEngine;
   /** Silence that ends his turn, for every engine; older saved settings lack it. */
   readonly endOfTurnMs?: number;
-  /** Short spoken cues on a local call; older saved settings lack it. */
+  /** Waiting feedback mode on a local call (`"off" | "cues" | "reactions"`); older saved settings migrate from `turnCues`/`voiceReactions`. */
+  readonly waitingFeedback?: WaitingFeedbackMode;
+  /** Derived from `waitingFeedback === "cues"` for backwards compatibility. */
   readonly turnCues?: boolean;
   /** The words judge the wait: short answers sooner than the pause, trailing thoughts longer; older settings lack it. */
   readonly dynamicTurn?: boolean;
@@ -43,10 +54,23 @@ export interface VoiceCallSettings {
   readonly fastAnswers?: boolean;
   /** His mic audio is kept on the server for the voice turn lab; older saved settings lack it. */
   readonly keepCallAudio?: boolean;
-  /** A fast model fills a long wait on a local call; older saved settings lack it. */
+  /** Derived from `waitingFeedback === "reactions"` for backwards compatibility. */
   readonly voiceReactions?: boolean;
   /** Long or code-heavy replies are spoken as a short summary; older saved settings lack it. */
   readonly summarizeLongReplies?: boolean;
+}
+
+/** Reads the effective waiting feedback mode, migrating legacy `turnCues`/`voiceReactions` if needed. */
+export function selectWaitingFeedback(settings: VoiceCallSettings): WaitingFeedbackMode {
+  return resolveWaitingFeedback(settings);
+}
+
+/** Updates waiting feedback mode and keeps derived legacy booleans in sync. */
+export function setWaitingFeedback(mode: WaitingFeedbackMode): void {
+  useVoiceCallSettings.setState({
+    waitingFeedback: mode,
+    ...waitingFeedbackToFlags(mode),
+  });
 }
 
 export const useVoiceCallSettings = create<VoiceCallSettings>()(
@@ -54,16 +78,26 @@ export const useVoiceCallSettings = create<VoiceCallSettings>()(
     (): VoiceCallSettings => ({
       engine: "codex",
       endOfTurnMs: DEFAULT_END_OF_TURN_MS,
-      turnCues: DEFAULT_TURN_CUES,
+      waitingFeedback: DEFAULT_WAITING_FEEDBACK,
+      ...waitingFeedbackToFlags(DEFAULT_WAITING_FEEDBACK),
       dynamicTurn: DEFAULT_DYNAMIC_TURN,
       fastAnswers: DEFAULT_FAST_ANSWERS,
       keepCallAudio: DEFAULT_KEEP_CALL_AUDIO,
-      voiceReactions: DEFAULT_VOICE_REACTIONS,
       summarizeLongReplies: DEFAULT_SUMMARIZE_LONG_REPLIES,
     }),
     {
       name: "t3-personal:voice-call-settings",
       storage: createJSONStorage(() => localStorage),
+      merge: (persisted, current) => {
+        const stored = (persisted ?? {}) as Partial<VoiceCallSettings>;
+        const waitingFeedback = resolveWaitingFeedback(stored);
+        return {
+          ...current,
+          ...stored,
+          waitingFeedback,
+          ...waitingFeedbackToFlags(waitingFeedback),
+        };
+      },
     },
   ),
 );
