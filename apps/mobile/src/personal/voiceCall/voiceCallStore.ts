@@ -5,11 +5,14 @@ import {
   type CallStore,
   createVoiceCallController,
   cutOffEngine,
+  DEFAULT_MIC_MODE,
   idleVoiceCall,
   VOICE_CALL_ENGINES,
   VOICE_CALL_REFRESH_MS,
+  VOICE_MIC_MODES,
   type VoiceCallEngine,
   type VoiceCallState,
+  type VoiceMicMode,
 } from "@t3tools/shared/personal/voiceCall";
 import { createLocalVoiceLoop } from "@t3tools/shared/personal/voiceCall/localVoiceLoop";
 import { AudioModule } from "expo-audio";
@@ -35,6 +38,8 @@ export type PhoneCallState = VoiceCallState<ScopedThreadRef> & {
   readonly callKitError: string | null;
   readonly route: AudioRoute | null;
   readonly engine: VoiceCallEngine;
+  /** How the mic behaves on a call: open mic or push-to-talk (the shared setting). */
+  readonly micMode: VoiceMicMode;
   /** The pause before sending, in ms (0.5–3 s). */
   readonly pauseMs: number;
   /** The words judge the wait: short answers sooner than the pause, trailing thoughts longer (the shared setting). */
@@ -44,6 +49,7 @@ export type PhoneCallState = VoiceCallState<ScopedThreadRef> & {
 };
 
 const ENGINE_KEY = "t3personal.voiceCallEngine";
+const MIC_MODE_KEY = "t3personal.voiceCallMicMode";
 const DYNAMIC_TURN_KEY = "t3personal.voiceCallDynamicTurn";
 const FAST_ANSWERS_KEY = "t3personal.voiceCallFastAnswers";
 
@@ -55,6 +61,11 @@ const savedFastAnswers = () => Settings.get(FAST_ANSWERS_KEY) === true;
 function savedEngine(): VoiceCallEngine {
   const saved: unknown = Settings.get(ENGINE_KEY);
   return VOICE_CALL_ENGINES.find((engine) => engine === saved) ?? "codex";
+}
+
+function savedMicMode(): VoiceMicMode {
+  const saved: unknown = Settings.get(MIC_MODE_KEY);
+  return VOICE_MIC_MODES.find((mode) => mode === saved) ?? DEFAULT_MIC_MODE;
 }
 
 const pauseSetting = createPauseSetting({
@@ -75,6 +86,7 @@ let state: PhoneCallState = {
   callKitError: null,
   route: null,
   engine: savedEngine(),
+  micMode: savedMicMode(),
   pauseMs: pauseSetting.read(),
   dynamicTurn: savedDynamicTurn(),
   fastAnswers: savedFastAnswers(),
@@ -145,9 +157,27 @@ function saveEngine(engine: VoiceCallEngine) {
   store.setState({ engine } as Partial<PhoneCallState>);
 }
 
-/** The engine, pause, dynamic and fast switches, as the shared voice settings carry them. */
+/** Switches between Open mic and Push-to-talk; applies immediately to a live call. */
+export function setVoiceCallMicMode(mode: VoiceMicMode) {
+  saveMicMode(mode);
+  pushVoiceSettings();
+  if (state.phase !== "live") return;
+  if (mode === "push-to-talk") {
+    if (!state.muted) void flushAndMute();
+  } else if (state.muted) {
+    setMuted(false);
+  }
+}
+
+function saveMicMode(mode: VoiceMicMode) {
+  Settings.set({ [MIC_MODE_KEY]: mode });
+  store.setState({ micMode: mode } as Partial<PhoneCallState>);
+}
+
+/** The engine, mic mode, pause, dynamic and fast switches, as the shared voice settings carry them. */
 export const voiceSettingsNow = () => ({
   engine: state.engine,
+  micMode: state.micMode,
   endOfTurnMs: state.pauseMs,
   dynamicTurn: state.dynamicTurn,
   fastAnswers: state.fastAnswers,
@@ -162,6 +192,7 @@ let turnCues = true;
 /** Takes the server's shared copy without sending it back. */
 export function applyVoiceSettings(settings: {
   readonly engine: VoiceCallEngine;
+  readonly micMode?: VoiceMicMode;
   readonly endOfTurnMs: number;
   readonly turnCues?: boolean;
   readonly dynamicTurn?: boolean;
@@ -172,6 +203,8 @@ export function applyVoiceSettings(settings: {
     saveDynamicTurn(settings.dynamicTurn);
   if (settings.fastAnswers !== undefined && settings.fastAnswers !== state.fastAnswers)
     saveFastAnswers(settings.fastAnswers);
+  if (settings.micMode !== undefined && settings.micMode !== state.micMode)
+    saveMicMode(settings.micMode);
   if (settings.engine !== state.engine) saveEngine(settings.engine);
   if (settings.endOfTurnMs !== state.pauseMs) pauseSetting.set(settings.endOfTurnMs);
 }
@@ -255,6 +288,9 @@ function phonePlatform(
           peer.connectionState === "connected"
             ? Promise.resolve()
             : new Promise<void>((resolve) => linkUp.add(resolve)),
+        send: (event) => {
+          if (channel.readyState === "open") channel.send(JSON.stringify(event));
+        },
         stop: () => peer.close(),
       };
     },
@@ -306,8 +342,10 @@ const controller = createVoiceCallController({
   endOfTurnMs: () => state.pauseMs,
   turnCues: () => turnCues,
   dynamicTurn: () => state.dynamicTurn,
+  micMode: () => state.micMode,
   onLive: () => {
     void nativeCall?.connected();
+    if (state.muted) void nativeCall?.setMuted(true);
     store.setState({ route: nativeCall?.route() ?? null } as Partial<PhoneCallState>);
   },
   onEnd: () => void nativeCall?.finish(),
@@ -357,10 +395,19 @@ export const {
 export const voiceCallPhase = () => state.phase;
 
 /** Mute from the app; CallKit is told so the car and lock screen agree. */
-export function toggleMute() {
-  const muted = !state.muted;
+export function setMuted(muted: boolean) {
   controller.setMuted(muted);
   void nativeCall?.setMuted(muted);
+}
+
+/** Flush/send any buffered turn and mute immediately; keeps CallKit in sync. */
+export async function flushAndMute() {
+  void nativeCall?.setMuted(true);
+  await controller.flushAndMute();
+}
+
+export function toggleMute() {
+  setMuted(!state.muted);
 }
 
 // While a call is live, read the server's view of it (agent at work, transcript, the idle

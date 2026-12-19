@@ -15,7 +15,9 @@ import { startLocalVoice, watchSpeech } from "./localVoice";
 import {
   DEFAULT_DYNAMIC_TURN,
   DEFAULT_KEEP_CALL_AUDIO,
+  DEFAULT_MIC_MODE,
   DEFAULT_TURN_CUES,
+  type VoiceMicMode,
   useVoiceCallSettings,
 } from "./voiceCallSettings";
 
@@ -154,6 +156,9 @@ function browserPlatform(): CallPlatform<MediaStream, ScopedThreadRef["environme
                 };
                 peer.addEventListener("connectionstatechange", onChange);
               }),
+        send: (event) => {
+          if (channel.readyState === "open") channel.send(JSON.stringify(event));
+        },
         stop: () => {
           peer.close();
           audio.srcObject = null;
@@ -187,6 +192,7 @@ const controller = createVoiceCallController({
   endOfTurnMs: () => useVoiceCallSettings.getState().endOfTurnMs,
   turnCues: () => useVoiceCallSettings.getState().turnCues ?? DEFAULT_TURN_CUES,
   dynamicTurn: () => useVoiceCallSettings.getState().dynamicTurn ?? DEFAULT_DYNAMIC_TURN,
+  micMode: () => useVoiceCallSettings.getState().micMode ?? DEFAULT_MIC_MODE,
   onThreadSwitched: (threadRef) => {
     for (const listener of threadSwitchListeners) listener(threadRef);
   },
@@ -197,7 +203,9 @@ export const {
   continueOnLocal,
   reconnect,
   hangUp,
+  setMuted,
   toggleMute,
+  flushAndMute,
   dismissCall,
   dismissHangupError,
   refreshCall,
@@ -207,6 +215,32 @@ export const {
   endTurn,
   skipSpeech,
 } = controller;
+
+/**
+ * Global "Send & Mute" action: if live and unmuted, flushes/sends any buffered utterance and mutes;
+ * if live and muted, unmutes (or starts talking in push-to-talk mode).
+ */
+export async function sendAndMute(): Promise<void> {
+  const state = useVoiceCallStore.getState();
+  if (state.phase !== "live") return;
+  if (state.muted) setMuted(false);
+  else await flushAndMute();
+}
+
+/**
+ * Switches between Open mic and Push-to-talk: saved to shared voice settings and applied immediately
+ * to any live call (push-to-talk mutes right away; open mic unmutes).
+ */
+export function setMicMode(mode: VoiceMicMode): void {
+  useVoiceCallSettings.setState({ micMode: mode });
+  const state = useVoiceCallStore.getState();
+  if (state.phase !== "live") return;
+  if (mode === "push-to-talk") {
+    if (!state.muted) void flushAndMute();
+  } else if (state.muted) {
+    setMuted(false);
+  }
+}
 
 /**
  * Sets the pause before sending: saved as the setting, and applied to a live call from William's

@@ -15,6 +15,7 @@ import {
   DEFAULT_END_OF_TURN_MS,
   DEFAULT_FAST_ANSWERS,
   DEFAULT_KEEP_CALL_AUDIO,
+  DEFAULT_MIC_MODE,
   DEFAULT_SUMMARIZE_LONG_REPLIES,
   DEFAULT_TURN_CUES,
   DEFAULT_VOICE_REACTIONS,
@@ -51,6 +52,7 @@ function apply(body: unknown) {
   const current = useVoiceCallSettings.getState();
   if (
     current.engine === settings.engine &&
+    (current.micMode ?? DEFAULT_MIC_MODE) === settings.micMode &&
     current.endOfTurnMs === settings.endOfTurnMs &&
     current.turnCues === settings.turnCues &&
     current.dynamicTurn === settings.dynamicTurn &&
@@ -63,6 +65,7 @@ function apply(body: unknown) {
   applying = true;
   useVoiceCallSettings.setState({
     engine: settings.engine,
+    micMode: settings.micMode,
     endOfTurnMs: settings.endOfTurnMs,
     turnCues: settings.turnCues,
     dynamicTurn: settings.dynamicTurn,
@@ -117,6 +120,7 @@ export function VoiceSettingsSync() {
       if (applying || server === null) return;
       if (
         next.engine === previous.engine &&
+        (next.micMode ?? DEFAULT_MIC_MODE) === (previous.micMode ?? DEFAULT_MIC_MODE) &&
         next.endOfTurnMs === previous.endOfTurnMs &&
         next.turnCues === previous.turnCues &&
         next.dynamicTurn === previous.dynamicTurn &&
@@ -130,6 +134,7 @@ export function VoiceSettingsSync() {
         method: "POST",
         body: JSON.stringify({
           engine: next.engine,
+          micMode: next.micMode ?? DEFAULT_MIC_MODE,
           endOfTurnMs: next.endOfTurnMs ?? DEFAULT_END_OF_TURN_MS,
           turnCues: next.turnCues ?? DEFAULT_TURN_CUES,
           dynamicTurn: next.dynamicTurn ?? DEFAULT_DYNAMIC_TURN,

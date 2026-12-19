@@ -1,8 +1,11 @@
 import {
+  DEFAULT_MIC_MODE,
   DEFAULT_PAUSE_MS,
   PAUSE_CHOICES_MS,
   VOICE_CALL_ENGINES,
+  VOICE_MIC_MODES,
   type VoiceCallEngine,
+  type VoiceMicMode,
 } from "@t3tools/shared/personal/voiceCall";
 import type { ReadAloudSettings } from "@t3tools/contracts";
 import { create } from "zustand";
@@ -13,7 +16,13 @@ import { createJSONStorage, persist } from "zustand/middleware";
  * subscription (no key), fully local, then the OpenAI API key. Kept on the fork server and shared
  * with the phone (`VoiceSettingsSync`); this window's copy stands in when the server lacks the route.
  */
-export { VOICE_CALL_ENGINES, type VoiceCallEngine };
+export {
+  DEFAULT_MIC_MODE,
+  VOICE_CALL_ENGINES,
+  VOICE_MIC_MODES,
+  type VoiceCallEngine,
+  type VoiceMicMode,
+};
 
 /** How long a silence ends William's turn: the choices Settings offers, and the default. */
 export const END_OF_TURN_CHOICES_MS = PAUSE_CHOICES_MS;
@@ -33,6 +42,8 @@ export const DEFAULT_SUMMARIZE_LONG_REPLIES = true;
 
 export interface VoiceCallSettings {
   readonly engine: VoiceCallEngine;
+  /** How the mic behaves on a call: open mic or push-to-talk; older saved settings lack it. */
+  readonly micMode?: VoiceMicMode;
   /** Silence that ends his turn, for every engine; older saved settings lack it. */
   readonly endOfTurnMs?: number;
   /** Short spoken cues on a local call; older saved settings lack it. */
@@ -53,6 +64,7 @@ export const useVoiceCallSettings = create<VoiceCallSettings>()(
   persist(
     (): VoiceCallSettings => ({
       engine: "codex",
+      micMode: DEFAULT_MIC_MODE,
       endOfTurnMs: DEFAULT_END_OF_TURN_MS,
       turnCues: DEFAULT_TURN_CUES,
       dynamicTurn: DEFAULT_DYNAMIC_TURN,

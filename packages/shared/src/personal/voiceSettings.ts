@@ -5,15 +5,20 @@
  */
 import {
   clampPause,
+  DEFAULT_MIC_MODE,
   DEFAULT_PAUSE_MS,
   VOICE_CALL_ENGINES,
+  VOICE_MIC_MODES,
   type VoiceCallEngine,
+  type VoiceMicMode,
 } from "./voiceCall/voiceCall.ts";
 
 export const VOICE_SETTINGS_ROUTE = "/api/personal/voice/settings";
 
 export interface VoiceSettings {
   readonly engine: VoiceCallEngine;
+  /** How the mic behaves on a call: open mic or push-to-talk (muted until held). */
+  readonly micMode: VoiceMicMode;
   readonly endOfTurnMs: number;
   /**
    * Short spoken turn cues on a local call ("Got it" once a turn is accepted, "One moment" after a
@@ -67,6 +72,7 @@ export interface VoiceSettings {
 
 export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   engine: "codex",
+  micMode: DEFAULT_MIC_MODE,
   endOfTurnMs: DEFAULT_PAUSE_MS,
   turnCues: true,
   dynamicTurn: true,
@@ -91,6 +97,7 @@ export function readVoiceSettings(raw: unknown, base: VoiceSettings = DEFAULT_VO
   const value = (raw ?? {}) as Partial<Record<keyof VoiceSettings, unknown>>;
   return {
     engine: VOICE_CALL_ENGINES.find((engine) => engine === value.engine) ?? base.engine,
+    micMode: VOICE_MIC_MODES.find((mode) => mode === value.micMode) ?? base.micMode,
     endOfTurnMs: value.endOfTurnMs === undefined ? base.endOfTurnMs : clampPause(value.endOfTurnMs),
     turnCues: typeof value.turnCues === "boolean" ? value.turnCues : base.turnCues,
     dynamicTurn: typeof value.dynamicTurn === "boolean" ? value.dynamicTurn : base.dynamicTurn,

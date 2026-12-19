@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  CALL_SEND_MUTE_ACCELERATOR,
   type CallAnywhereAction,
   type CallAnywhereHost,
   type CallAnywhereSettings,
@@ -277,5 +278,39 @@ describe("createCallAnywhere", () => {
     controls.update(NO_CALL);
     desktop.pill.act("hang-up");
     expect(desktop.actions).toEqual([]);
+  });
+
+  it("registers the global Send & Mute shortcut only while a call is live", () => {
+    const desktop = fakeDesktop();
+    const active = new Map<string, () => void>();
+    const registered: string[] = [];
+    const unregistered: string[] = [];
+    const controls = createCallAnywhere({
+      ...desktop.host,
+      registerShortcut: (accelerator, onTrigger) => {
+        registered.push(accelerator);
+        active.set(accelerator, onTrigger);
+        return () => {
+          unregistered.push(accelerator);
+          active.delete(accelerator);
+        };
+      },
+    });
+
+    // Idle: never steals keys.
+    expect(registered).toEqual([]);
+    expect(active.size).toBe(0);
+
+    // Call goes live: registers once, triggers send-and-mute.
+    controls.update(liveCall());
+    controls.update(liveCall({ muted: true }));
+    expect(registered).toEqual([CALL_SEND_MUTE_ACCELERATOR]);
+    active.get(CALL_SEND_MUTE_ACCELERATOR)?.();
+    expect(desktop.actions).toEqual(["send-and-mute"]);
+
+    // Call ends: unregisters immediately.
+    controls.update(NO_CALL);
+    expect(unregistered).toEqual([CALL_SEND_MUTE_ACCELERATOR]);
+    expect(active.size).toBe(0);
   });
 });

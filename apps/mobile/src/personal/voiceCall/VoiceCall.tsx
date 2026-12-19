@@ -28,11 +28,14 @@ import {
   continueOnLocal,
   dismissCall,
   endTurn,
+  flushAndMute,
   hangUp,
   reconnect,
   type PhoneCallState,
   setLabelTurns,
+  setMuted,
   setVoiceCallEngine,
+  setVoiceCallMicMode,
   skipSpeech,
   startCall,
   toggleMute,
@@ -404,6 +407,8 @@ export function VoiceCallBar(props: {
   const status = callStatus(state, now);
   const elapsed = state.startedAt === null ? 0 : now - state.startedAt;
   const route = routeOf(state);
+  const isPtt = state.micMode === "push-to-talk";
+  const pttTalking = isPtt && state.phase === "live" && !state.muted;
   const bar = (
     <View
       className="mb-2 flex-row items-center gap-1 self-center rounded-full bg-subtle-strong py-1 pl-2 pr-1"
@@ -481,16 +486,33 @@ export function VoiceCallBar(props: {
       ) : null}
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={state.muted ? gt`Unmute` : gt`Mute`}
-        accessibilityState={{ selected: state.muted, disabled: state.phase !== "live" }}
+        accessibilityLabel={
+          isPtt
+            ? state.muted
+              ? gt`Hold to talk`
+              : gt`Talking, release to send`
+            : state.muted
+              ? gt`Unmute`
+              : gt`Mute`
+        }
+        accessibilityState={{
+          selected: isPtt ? !state.muted : state.muted,
+          disabled: state.phase !== "live",
+        }}
         disabled={state.phase !== "live"}
-        className="size-[40px] items-center justify-center active:opacity-70"
-        onPress={toggleMute}
+        className={cn(
+          "size-[40px] items-center justify-center rounded-full active:opacity-70",
+          pttTalking && "bg-emerald-500/20",
+        )}
+        onPress={isPtt ? undefined : toggleMute}
+        onPressIn={isPtt ? () => setMuted(false) : undefined}
+        onPressOut={isPtt ? () => void flushAndMute() : undefined}
+        testID={isPtt ? "voice-call-ptt-mic" : "voice-call-mute"}
       >
         <SymbolView
           name={state.muted ? { ios: "mic.slash.fill", android: "remove" } : "mic"}
           size={18}
-          tintColorClassName="accent-icon"
+          tintColorClassName={pttTalking ? "accent-emerald-500" : "accent-icon"}
           type="monochrome"
         />
       </Pressable>
@@ -536,15 +558,26 @@ export function VoiceCallBar(props: {
             {state.route === null ? "" : ` · ${state.route.output}`}
           </Text>
           {state.phase === "live" ? (
-            <View className="mb-3 flex-row items-center justify-between">
-              <Text className="text-sm text-foreground">{gt`Label my turns`}</Text>
-              <Switch
-                accessibilityLabel={gt`Label my turns`}
-                value={state.labelTurns}
-                onValueChange={(on) => void setLabelTurns(on)}
-                testID="voice-call-label-turns"
-              />
-            </View>
+            <>
+              <View className="mb-3 flex-row items-center justify-between">
+                <Text className="text-sm text-foreground">{gt`Push-to-talk`}</Text>
+                <Switch
+                  accessibilityLabel={gt`Push-to-talk`}
+                  value={isPtt}
+                  onValueChange={(on) => setVoiceCallMicMode(on ? "push-to-talk" : "open")}
+                  testID="voice-call-ptt-mode"
+                />
+              </View>
+              <View className="mb-3 flex-row items-center justify-between">
+                <Text className="text-sm text-foreground">{gt`Label my turns`}</Text>
+                <Switch
+                  accessibilityLabel={gt`Label my turns`}
+                  value={state.labelTurns}
+                  onValueChange={(on) => void setLabelTurns(on)}
+                  testID="voice-call-label-turns"
+                />
+              </View>
+            </>
           ) : null}
           <ScrollView contentContainerClassName="gap-2 pb-10">
             {state.transcript.filter((line) => line.text.trim() !== "").length === 0 ? (

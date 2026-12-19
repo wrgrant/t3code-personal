@@ -211,6 +211,20 @@ function install() {
       window.focus();
       Electron.app.focus({ steal: true });
     },
+    registerShortcut: (accelerator, onTrigger) => {
+      try {
+        if (!Electron.globalShortcut.register(accelerator, onTrigger)) return () => undefined;
+      } catch {
+        return () => undefined;
+      }
+      return () => {
+        try {
+          Electron.globalShortcut.unregister(accelerator);
+        } catch {
+          // App may already be shutting down.
+        }
+      };
+    },
     loadSettings,
     saveSettings,
     now: Date.now,

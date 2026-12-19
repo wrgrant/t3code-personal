@@ -10,6 +10,11 @@ import { type TurnTap, VOICE_TURN_TAP_ROUTE } from "./turnLabels.ts";
 export const VOICE_CALL_ENGINES = ["codex", "local", "openai"] as const;
 export type VoiceCallEngine = (typeof VOICE_CALL_ENGINES)[number];
 
+/** How the mic behaves on a call: always open, or muted until William holds to talk. */
+export const VOICE_MIC_MODES = ["open", "push-to-talk"] as const;
+export type VoiceMicMode = (typeof VOICE_MIC_MODES)[number];
+export const DEFAULT_MIC_MODE: VoiceMicMode = "open";
+
 export const VOICE_CALL_ROUTE = "/api/personal/voice/call";
 export const VOICE_HANGUP_ROUTE = "/api/personal/voice/hangup";
 /** Moves a live call to another thread without reconnecting the voice engine. */
@@ -273,6 +278,8 @@ export interface PeerLink {
   readonly accept: (answerSdp: string) => Promise<void>;
   /** Resolves once the audio link is connected (ICE and DTLS); omitted, the answer counts. */
   readonly connected?: () => Promise<void>;
+  /** Sends a client event over the `oai-events` data channel (e.g. `input_audio_buffer.commit`). */
+  readonly send?: (event: Record<string, unknown>) => void;
   readonly stop: () => void;
 }
 
@@ -533,6 +540,11 @@ export interface VoiceCallController<Ref extends CallThreadRef> {
   readonly setMuted: (muted: boolean) => void;
   readonly toggleMute: () => void;
   /**
+   * Flushes and sends any buffered speech (local `endTurn()` or Codex/OpenAI
+   * `input_audio_buffer.commit` when speech was captured) and immediately mutes the mic.
+   */
+  readonly flushAndMute: () => Promise<void>;
+  /**
    * Changes the pause before sending on the live call, from William's next turn: the local
    * engine's detector here, and the server's end-of-turn wait. No call, nothing to do.
    */
@@ -573,6 +585,8 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
   readonly turnCues?: () => boolean;
   /** Dynamic end of turn (the shared `dynamicTurn` setting); omitted, on. */
   readonly dynamicTurn?: () => boolean;
+  /** Mic mode (the shared `micMode` setting); in `"push-to-talk"`, calls start muted. */
+  readonly micMode?: () => VoiceMicMode;
   /** The wall clock, for the call bar's times. */
   readonly now: () => number;
   /** Where a problem that doesn't stop the call is logged (the client's console); omitted, nowhere. */
@@ -592,6 +606,12 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     quietCues?: (() => void) | undefined;
     /** The local engine's flush of the utterance in progress (`LocalVoiceHandle.endTurn`). */
     endTurn?: (() => Promise<void>) | undefined;
+    /** Sends a client event on the peer's `oai-events` data channel (Codex / OpenAI). */
+    sendPeer?: ((event: Record<string, unknown>) => void) | undefined;
+    /** True while `flushAndMute` is flushing the local buffer after cutting the mic. */
+    flushing: boolean;
+    /** Whether speech was captured since the mic was last unmuted (for peer `input_audio_buffer.commit`). */
+    speechSinceUnmute: boolean;
     /** The local engine's skip of the reply currently playing (`LocalVoiceHandle.skip`). */
     skip?: (() => void) | undefined;
     /** Label-mode changes still on their way to the server; a refresh doesn't undo them. */
@@ -705,6 +725,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     const report = (next: boolean) => {
       const { callId, muted } = store.getState();
       const now = next && !muted;
+      if (now) current.speechSinceUnmute = true;
       if (callId === null || (!now && !speaking)) return;
       speaking = now;
       void current.platform
@@ -783,16 +804,20 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         if (!open) return;
         const kind = classifyVoiceEvent(event);
         if (kind === "voice") store.setState({ voiceAt: input.now() });
-        else if (kind === "heard") store.setState({ heardAt: input.now() });
-        else if (kind === "closed") void endFromServer(current, event.reason ?? "closed");
+        else if (kind === "heard") {
+          if (!store.getState().muted) current.speechSinceUnmute = true;
+          store.setState({ heardAt: input.now() });
+        } else if (kind === "closed") void endFromServer(current, event.reason ?? "closed");
       },
       onFailed: () => {
         if (open) void endFromServer(current, "connection-lost");
       },
     });
+    current.sendPeer = link.send;
     // A replaced link's late close isn't the call's.
     current.stop = () => {
       open = false;
+      if (current.sendPeer === link.send) current.sendPeer = undefined;
       link.stop();
     };
     return link;
@@ -829,7 +854,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
       current.microphone,
       {
         hear: async (pcm, continues, alsoSaid) => {
-          if (store.getState().muted) return { turn: false };
+          if (store.getState().muted && !current.flushing) return { turn: false };
           const heard = (await platform.request(
             environmentId,
             `${VOICE_LOCAL_ROUTE}/hear?${call}`,
@@ -1026,6 +1051,8 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         environmentId: threadRef.environmentId,
         stop: () => undefined,
         setEndSilenceMs: () => undefined,
+        flushing: false,
+        speechSinceUnmute: false,
         pauseSent: Promise.resolve(),
         labelSending: 0,
         switching: 0,
@@ -1036,6 +1063,10 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         playbackProblem: null,
       };
       connection = current;
+      if (input.micMode?.() === "push-to-talk") {
+        platform.setMicrophoneEnabled(microphone, false);
+        store.setState({ muted: true });
+      }
       if (engine === "local") await startLocalCall(current, threadRef, options?.continues);
       else await startPeerCall(current, threadRef, engine);
     } catch (error) {
@@ -1055,8 +1086,47 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     if (connection !== null) {
       connection.platform.setMicrophoneEnabled(connection.microphone, !muted);
       if (muted) connection.quietCues?.();
+      else connection.speechSinceUnmute = false;
     }
     store.setState({ muted });
+  };
+
+  const flushAndMute = async () => {
+    const { callId, phase, muted } = store.getState();
+    const current = connection;
+    if (phase !== "live" || muted) return;
+    if (current === null) {
+      store.setState({ muted: true });
+      return;
+    }
+    // Cut the mic and update UI immediately so room noise stops the instant William releases or mutes.
+    current.platform.setMicrophoneEnabled(current.microphone, false);
+    current.quietCues?.();
+    store.setState({ muted: true });
+    if (current.endTurn !== undefined) {
+      current.flushing = true;
+      try {
+        await current.endTurn().catch(() => undefined);
+        if (connection === current && callId !== null) {
+          await current.platform
+            .request(current.environmentId, VOICE_END_TURN_ROUTE, {
+              method: "POST",
+              body: JSON.stringify({ callId }),
+            })
+            .then(
+              () => undefined,
+              () => undefined,
+            );
+        }
+      } finally {
+        current.flushing = false;
+      }
+      return;
+    }
+    if (current.speechSinceUnmute) {
+      current.speechSinceUnmute = false;
+      current.sendPeer?.({ type: "input_audio_buffer.commit" });
+    }
   };
 
   const reconnect = async () => {
@@ -1207,6 +1277,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     hangUp,
     setMuted,
     toggleMute: () => setMuted(!store.getState().muted),
+    flushAndMute,
     dismissCall: () => {
       release();
       store.setState((state) => ({ ...idle, inlineBars: state.inlineBars }));
