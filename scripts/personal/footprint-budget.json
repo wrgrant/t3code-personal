@@ -36,9 +36,9 @@
       "why": "t3_thread_send's runId is optional for a held note; a remote follow-up is recorded only for a send that names a run."
     },
     "apps/server/src/mcp/OrchestratorMcpService.ts": {
-      "lines": 17,
-      "feature": ["crossProjectDelegate", "agentDelivery"],
-      "why": "delegate_task replaces upstream's same-project refusal with placeDelegation (personal/crossProjectDelegate.ts), which hands the rest of delegateTask the caller placed in the target project, and passes that projectId on the command; sendToThread asks holdSend (personal/agentDelivery) whether a note is routine or FYI before it starts a turn, the one point that has the caller, its run and the stable message id."
+      "lines": 48,
+      "feature": ["crossProjectDelegate", "agentDelivery", "workerModelClasses"],
+      "why": "delegate_task replaces upstream's same-project refusal with placeDelegation (personal/crossProjectDelegate.ts), resolves optional modelClass via resolveDelegateTargetClass (personal/workerModelClasses), and passes that projectId on the command; capabilities exposes summarizeWorkerModelClasses; sendToThread asks holdSend (personal/agentDelivery) whether a note is routine or FYI before it starts a turn, the one point that has the caller, its run and the stable message id."
     },
     "apps/server/src/mcp/OrchestratorMcpService.test.ts": {
       "lines": 104,
@@ -46,9 +46,9 @@
       "why": "The delegate_task wiring test needs this file's private fixtures (layerOrchestratorMcp, parentProjection, makeSubagent), which upstream doesn't export."
     },
     "packages/contracts/src/orchestratorMcp.ts": {
-      "lines": 12,
-      "feature": ["crossProjectDelegate", "agentDelivery"],
-      "why": "delegate_task's target.projectId description tells agents it now names a local project too; t3_thread_send's input and result schemas live here, so its optional `delivery` field, the `batched`/`filed` results and the optional runId and status of a held note (which has no run) can only be declared here."
+      "lines": 39,
+      "feature": ["crossProjectDelegate", "agentDelivery", "workerModelClasses"],
+      "why": "delegate_task's target.projectId description tells agents it now names a local project too; t3_thread_send's input and result schemas live here, so its optional `delivery` field, the `batched`/`filed` results and the optional runId and status of a held note (which has no run) can only be declared here; delegate_task's optional `modelClass` (top-level and on target) and orchestrator_capabilities' `modelClasses` summary must be declared on these MCP schemas."
     },
     "apps/server/src/storageCleanup.ts": {
       "lines": 1,
@@ -251,9 +251,9 @@
       "why": "Newest-first has to be applied in the search query before its limit cuts results, which only ThreadSearch can do."
     },
     "apps/server/src/provider/agentContextBudget.json": {
-      "lines": 2,
-      "feature": "threadTools",
-      "why": "Upstream budgets the agent tool context; the thread_tools tool (with sets and self-service) has to be counted or the budget test fails."
+      "lines": 6,
+      "feature": ["threadTools", "workerModelClasses"],
+      "why": "Upstream budgets the agent tool context; the thread_tools tool and the worker model class guidance + delegate_task modelClass schema have to be counted or the budget test fails."
     },
     "apps/server/src/relay/AgentAwarenessRelay.ts": {
       "lines": 3,
@@ -291,7 +291,7 @@
       "why": "Upstream's stopped-subagents handoff test races its own completion wake and currently fails every run on William's Mac, upstream main included; hostSkips skips it with that reason. Upstream candidate."
     },
     "apps/server/src/server.ts": {
-      "lines": 27,
+      "lines": 29,
       "feature": [
         "workItems",
         "settleWhenDone",
@@ -303,7 +303,8 @@
         "memoryRecall",
         "voiceCall",
         "phoneBuild",
-        "deviceSweep"
+        "deviceSweep",
+        "workerModelClasses"
       ],
       "why": "server.ts composes every route and core layer, so each fork server feature adds its Layer here with one line, and the restart drain taps the served routes' scope."
     },
@@ -467,8 +468,13 @@
       "feature": ["threadTools", "memoryRecall"],
       "why": "McpProviderSessionTools is the one value the server hands each adapter, so the optional nativeBlocks field carries the per-thread blocks to it; CODEX_DIRECT_ONLY_T3_TOOLS is the one list that puts a T3 tool on Codex's direct registration, which is how thread_tools (and its off line) and vault_search reach a Codex model that defers MCP tools."
     },
+    "packages/provider-core/src/server/orchestrationInstructions.ts": {
+      "lines": 2,
+      "feature": "workerModelClasses",
+      "why": "Every provider builds its orchestration prompt from t3CodeOrchestrationSections, so appending WORKER_MODEL_CLASS_GUIDANCE here delivers routing guidance to Claude, Codex, ACP/Antigravity, Cursor, OpenCode, and Pi with a single two-line hook."
+    },
     "packages/shared/package.json": {
-      "lines": 52,
+      "lines": 56,
       "feature": [
         "agentDelivery",
         "messageSearch",
@@ -481,7 +487,8 @@
         "rowParts",
         "mobilePersonalSettings",
         "questionDrafts",
-        "voiceCall"
+        "voiceCall",
+        "workerModelClasses"
       ],
       "why": "Exports the shared personal modules so web, server and phone import one ranking, one agent-row model, one decision-card rule, one fork attribution, one voice-call controller for desktop and phone, and one desktop call-controls model, and one work-item search for the web Work page and the phone Work tab, one row-part list and quiet preset for desktop and phone, and one voice-settings shape for both, and one question-draft keeper for both, and one agent-notes model for both."
     },

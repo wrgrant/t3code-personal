@@ -117,7 +117,16 @@ export const OrchestratorMcpModelSelection = Schema.Any.check(
   Schema.makeFilter(() => true, { toJsonSchema: () => OrchestratorMcpModelSelectionJsonSchema }),
 ).pipe(Schema.decodeTo(ModelSelection, SchemaTransformation.passthrough({ strict: false })));
 
+export const OrchestratorMcpModelClass = Schema.Literals(["fast", "standard", "heavy"]);
+export type OrchestratorMcpModelClass = typeof OrchestratorMcpModelClass.Type;
+
 export const OrchestratorMcpTarget = Schema.Struct({
+  modelClass: Schema.optional(
+    OrchestratorMcpModelClass.annotate({
+      description:
+        "Worker model class ('fast', 'standard', 'heavy'). Overridden by explicit providerInstanceId/driverKind/model.",
+    }),
+  ),
   providerInstanceId: Schema.optional(
     ProviderInstanceId.annotate({
       description: "Provider instance id from `orchestrator_capabilities`.",
@@ -192,6 +201,12 @@ export type OrchestratorMcpTerminalDelegatedTaskStatus =
 
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   task: OrchestratorMcpPrompt,
+  modelClass: Schema.optional(
+    OrchestratorMcpModelClass.annotate({
+      description:
+        "Worker model class ('fast', 'standard', 'heavy'); see `modelClasses` in `orchestrator_capabilities`. Overridden by explicit `target` provider/model.",
+    }),
+  ),
   // Some providers send the whole target object as JSON text.
   target: Schema.optional(
     Schema.Union([OrchestratorMcpTarget, Schema.fromJsonString(OrchestratorMcpTarget)]),
@@ -896,6 +911,17 @@ export const OrchestratorMcpEnvironmentLinksResult = Schema.Struct({
 export type OrchestratorMcpEnvironmentLinksResult =
   typeof OrchestratorMcpEnvironmentLinksResult.Type;
 
+export const OrchestratorMcpModelClassSummary = Schema.Struct({
+  modelClass: OrchestratorMcpModelClass,
+  description: Schema.String,
+  available: Schema.Boolean,
+  providerInstanceId: Schema.NullOr(ProviderInstanceId),
+  model: Schema.NullOr(Schema.String),
+  effort: Schema.NullOr(Schema.String),
+  options: Schema.optional(Schema.Array(ProviderOptionSelection)),
+});
+export type OrchestratorMcpModelClassSummary = typeof OrchestratorMcpModelClassSummary.Type;
+
 export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
   parentThreadId: Schema.NullOr(ThreadId),
   inheritedProviderInstanceId: Schema.NullOr(ProviderInstanceId),
@@ -904,6 +930,7 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   providers: Schema.Array(OrchestratorMcpProviderCapability),
+  modelClasses: Schema.optional(Schema.Array(OrchestratorMcpModelClassSummary)),
   features: Schema.Struct({
     appOwnedSubagents: Schema.Boolean,
     asyncPolling: Schema.Boolean,

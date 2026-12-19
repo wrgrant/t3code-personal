@@ -132,6 +132,10 @@ import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingEr
 import * as ProjectService from "../project/ProjectService.ts";
 import { placeDelegation } from "../personal/crossProjectDelegate.ts";
 import { holdSend } from "../personal/agentDelivery/AgentDelivery.ts";
+import {
+  resolveDelegateTargetClass,
+  summarizeWorkerModelClasses,
+} from "../personal/workerModelClasses/resolveModelClass.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
@@ -3251,6 +3255,14 @@ const make = Effect.gen(function* () {
             constraints: [...constraints],
           };
         }),
+        modelClasses: summarizeWorkerModelClasses({
+          providers,
+          isProviderRunnable: (provider) =>
+            providerConstraints(
+              enabledForCaller(provider) ? provider : { ...provider, enabled: false },
+              orchestrationCapableInstanceIds.has(provider.instanceId),
+            ).length === 0,
+        }),
         features: {
           appOwnedSubagents: true,
           asyncPolling: true,
@@ -3305,11 +3317,26 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
+      const cwd = yield* parentWorkspaceCwd(parent);
+      const effectiveTarget = yield* resolveDelegateTargetClass({
+        modelClass: input.modelClass,
+        target: input.target,
+        providers: withWorkspaceModels(providers, cwd),
+        skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
+        loadCapableIds: loadOrchestrationCapableInstanceIds,
+        isEnabledForProject: (instanceId) =>
+          threadManagement.isProviderInstanceEnabledForProject({
+            projectId: parent.thread.projectId,
+            instanceId,
+          }),
+        hasNoConstraints: (provider, capable) =>
+          providerConstraints(provider, capable).length === 0,
+      });
       const target = yield* resolveTargetRechecking({
         parent,
-        target: input.target,
+        target: effectiveTarget,
         providers,
-        cwd: yield* parentWorkspaceCwd(parent),
+        cwd,
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         skipAgentModeRefusal: isRetryOfAcceptedDelegation,
       });

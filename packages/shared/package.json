@@ -393,6 +393,10 @@
       "types": "./src/personal/voiceMarkers.ts",
       "import": "./src/personal/voiceMarkers.ts"
     },
+    "./personal/workerModelClasses": {
+      "types": "./src/personal/workerModelClasses.ts",
+      "import": "./src/personal/workerModelClasses.ts"
+    },
     "./threadPullRequests": {
       "types": "./src/threadPullRequests.ts",
       "import": "./src/threadPullRequests.ts"

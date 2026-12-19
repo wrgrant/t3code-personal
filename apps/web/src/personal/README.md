@@ -1753,6 +1753,32 @@ Agents shelf's wake times, watch pressure, memory recall and the voice call engi
 
 Files: `apps/web/src/personal/settings/`, `apps/web/src/routes/_chat.settings.personal.tsx`, `apps/web/src/routeTree.gen.ts`, `apps/web/src/components/settings/settingsSearch.ts`, `apps/web/src/components/settings/SettingsSidebarNav.tsx`, `apps/web/src/components/settings/SettingsScopeSentence.tsx`
 
+### `workerModelClasses`
+
+Cross-provider worker model classes (`fast`, `standard`, `heavy`) for `delegate_task` orchestration
+plus concise routing guidance injected into orchestration instructions. Each class maps to an
+ordered preference list of `(providerInstanceId, model, effort)` entries persisted in
+`<stateDir>/personal/worker-model-classes.json` and editable in Settings › Personal › Worker model
+classes (with Reset to defaults). `delegate_task` accepts `modelClass` or `target.modelClass`
+(overridden by explicit `target.providerInstanceId`, `target.driverKind`, or `target.model`), and
+`orchestrator_capabilities` returns the resolved `modelClasses` summary.
+
+- **Hooks:** `packages/shared/package.json` exports `./personal/workerModelClasses`;
+  `packages/contracts/src/orchestratorMcp.ts` declares `OrchestratorMcpModelClass`,
+  `OrchestratorMcpModelClassSummary`, `modelClass` on `OrchestratorMcpTarget` and
+  `OrchestratorMcpDelegateTaskInput`, and `modelClasses` on `OrchestratorMcpCapabilitiesResult`;
+  `packages/provider-core/src/server/orchestrationInstructions.ts` appends
+  `WORKER_MODEL_CLASS_GUIDANCE` into the first orchestration section so every provider receives it;
+  `apps/server/src/mcp/OrchestratorMcpService.ts` calls `summarizeWorkerModelClasses` in
+  `capabilities` and `resolveDelegateTargetClass` in `delegateTask`; `apps/server/src/server.ts`
+  mounts `PersonalWorkerModelClasses.routes`; `apps/server/src/provider/agentContextBudget.json`
+  updates the measured prompt and MCP tool schema byte counts.
+- **Why there:** `delegate_task` and `orchestrator_capabilities` schemas are closed Effect schemas
+  in `packages/contracts`, orchestration instructions are assembled in `orchestrationInstructions.ts`
+  for every provider, and `OrchestratorMcpService` is the sole dispatch point for local delegation.
+
+Files: `packages/shared/src/personal/workerModelClasses.ts`, `packages/shared/package.json`, `packages/contracts/src/orchestratorMcp.ts`, `packages/provider-core/src/server/orchestrationInstructions.ts`, `apps/server/src/personal/workerModelClasses/`, `apps/server/src/mcp/OrchestratorMcpService.ts`, `apps/server/src/server.ts`, `apps/server/src/provider/agentContextBudget.json`, `apps/web/src/personal/workerModelClasses/`, `apps/web/src/personal/settings/PersonalSettingsPanel.tsx`
+
 ### `updateSwap`
 
 An "Update ready" banner swaps in the staged fork build with one click. Its "N agents running"
