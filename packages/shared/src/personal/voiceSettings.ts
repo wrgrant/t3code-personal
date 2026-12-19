@@ -5,9 +5,12 @@
  */
 import {
   clampPause,
+  DEFAULT_MIC_MODE,
   DEFAULT_PAUSE_MS,
   VOICE_CALL_ENGINES,
+  VOICE_MIC_MODES,
   type VoiceCallEngine,
+  type VoiceMicMode,
 } from "./voiceCall/voiceCall.ts";
 
 export const VOICE_SETTINGS_ROUTE = "/api/personal/voice/settings";
@@ -86,6 +89,8 @@ export function resolveWaitingFeedback(
 
 export interface VoiceSettings {
   readonly engine: VoiceCallEngine;
+  /** How the mic behaves on a call: open mic or push-to-talk (muted until held). */
+  readonly micMode: VoiceMicMode;
   readonly endOfTurnMs: number;
   /**
    * Waiting feedback on a local call: `"off"` (silent), `"cues"` (short cached cues), or
@@ -144,6 +149,7 @@ export interface VoiceSettings {
 
 export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   engine: "codex",
+  micMode: DEFAULT_MIC_MODE,
   endOfTurnMs: DEFAULT_PAUSE_MS,
   waitingFeedback: DEFAULT_WAITING_FEEDBACK,
   ...waitingFeedbackToFlags(DEFAULT_WAITING_FEEDBACK),
@@ -171,6 +177,7 @@ export function readVoiceSettings(raw: unknown, base: VoiceSettings = DEFAULT_VO
   const waitingFeedback = resolveWaitingFeedback(value, base);
   return {
     engine: VOICE_CALL_ENGINES.find((engine) => engine === value.engine) ?? base.engine,
+    micMode: VOICE_MIC_MODES.find((mode) => mode === value.micMode) ?? base.micMode,
     endOfTurnMs: value.endOfTurnMs === undefined ? base.endOfTurnMs : clampPause(value.endOfTurnMs),
     waitingFeedback,
     ...waitingFeedbackToFlags(waitingFeedback),

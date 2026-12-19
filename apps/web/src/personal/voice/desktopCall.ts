@@ -7,7 +7,7 @@ import {
   sameCallAnywhereSnapshot,
 } from "@t3tools/shared/personal/callAnywhere";
 
-import { hangUp, toggleMute, useVoiceCallStore } from "./voiceCallStore";
+import { hangUp, sendAndMute, toggleMute, useVoiceCallStore } from "./voiceCallStore";
 
 /**
  * The web side of the desktop's call controls (README: callAnywhere): the menu bar items and the
@@ -52,6 +52,7 @@ export function connectCallAnywhere(
     const state = useVoiceCallStore.getState();
     if (state.phase !== "live") return;
     if (action === "toggle-mute") toggleMute();
+    else if (action === "send-and-mute") void sendAndMute();
     else if (action === "hang-up") void hangUp();
     else if (state.threadRef !== null) deps.openThread(state.threadRef);
   });

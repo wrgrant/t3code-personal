@@ -19,6 +19,7 @@ import {
   DEFAULT_END_OF_TURN_MS,
   DEFAULT_FAST_ANSWERS,
   DEFAULT_KEEP_CALL_AUDIO,
+  DEFAULT_MIC_MODE,
   DEFAULT_SPEAKER_LOCK,
   DEFAULT_SPEAKER_LOCK_SENSITIVITY,
   DEFAULT_SUMMARIZE_LONG_REPLIES,
@@ -57,6 +58,7 @@ function apply(body: unknown) {
   const currentFeedback = selectWaitingFeedback(current);
   if (
     current.engine === settings.engine &&
+    (current.micMode ?? DEFAULT_MIC_MODE) === settings.micMode &&
     current.endOfTurnMs === settings.endOfTurnMs &&
     currentFeedback === settings.waitingFeedback &&
     current.turnCues === settings.turnCues &&
@@ -72,6 +74,7 @@ function apply(body: unknown) {
   applying = true;
   useVoiceCallSettings.setState({
     engine: settings.engine,
+    micMode: settings.micMode,
     endOfTurnMs: settings.endOfTurnMs,
     waitingFeedback: settings.waitingFeedback,
     turnCues: settings.turnCues,
@@ -131,6 +134,7 @@ export function VoiceSettingsSync() {
       const previousFeedback = selectWaitingFeedback(previous);
       if (
         next.engine === previous.engine &&
+        (next.micMode ?? DEFAULT_MIC_MODE) === (previous.micMode ?? DEFAULT_MIC_MODE) &&
         next.endOfTurnMs === previous.endOfTurnMs &&
         nextFeedback === previousFeedback &&
         next.dynamicTurn === previous.dynamicTurn &&
@@ -145,6 +149,7 @@ export function VoiceSettingsSync() {
         method: "POST",
         body: JSON.stringify({
           engine: next.engine,
+          micMode: next.micMode ?? DEFAULT_MIC_MODE,
           endOfTurnMs: next.endOfTurnMs ?? DEFAULT_END_OF_TURN_MS,
           waitingFeedback: nextFeedback,
           ...waitingFeedbackToFlags(nextFeedback),

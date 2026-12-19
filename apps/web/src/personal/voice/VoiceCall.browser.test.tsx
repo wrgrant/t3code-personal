@@ -29,7 +29,13 @@ import { useVoiceCallSettings } from "./voiceCallSettings";
 
 /** Stands in for the browser's RTCPeerConnection; `emit` plays GPT-Live's data channel. */
 class FakePeer extends EventTarget {
-  channel = new EventTarget();
+  sent: Array<Record<string, unknown>> = [];
+  channel = Object.assign(new EventTarget(), {
+    readyState: "open",
+    send: (data: string) => {
+      this.sent.push(JSON.parse(data) as Record<string, unknown>);
+    },
+  });
   localDescription: { type: string; sdp: string } | null = null;
   iceGatheringState = "complete";
   connectionState = "connected";
@@ -109,6 +115,7 @@ function fakeCall(options: { failPeer?: boolean } = {}) {
     calls,
     server,
     control,
+    peerSent: () => peer?.sent ?? [],
     emit: (event: Record<string, unknown>) => peer?.emit(event),
     [Symbol.dispose]: () => {
       transport[Symbol.dispose]();
@@ -722,4 +729,133 @@ it("shows Skip in the status dot slot only while speaking, keeps width fixed, an
   expect(screen.getByRole("button", { name: "Skip" }).all()).toHaveLength(0);
 
   await userEvent.click(screen.getByRole("button", { name: "Hang up" }));
+});
+
+it("supports Push-to-talk mode without changing bar width, via Space and holding the Mic button", async () => {
+  useVoiceCallSettings.setState({ micMode: "open" });
+  using call = fakeCall();
+  try {
+    await using screen = await render(
+      <div>
+        <input aria-label="Draft message" />
+        <Composer />
+      </div>,
+      { router: false },
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Call this thread" }));
+    await expect.element(screen.getByRole("button", { name: "Hang up" })).toBeVisible();
+
+    const unit = () =>
+      screen
+        .getByTestId("composer")
+        .element()
+        .querySelector<HTMLElement>("[data-voice-call-unit]")!;
+    const openWidth = Math.round(unit().getBoundingClientRect().width);
+
+    // Right-click on the Mute button opens the mode menu; switching to Push-to-talk mutes and keeps width fixed.
+    const muteBtn = screen.getByRole("button", { name: "Mute" });
+    muteBtn
+      .element()
+      .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    const pttItem = screen.getByRole("menuitemradio", { name: "Push-to-talk" });
+    await expect.element(pttItem).toBeVisible();
+    await userEvent.click(pttItem);
+
+    const pttBtn = screen.getByRole("button", { name: "Hold to talk" });
+    await expect.element(pttBtn).toBeVisible();
+    expect(useVoiceCallStore.getState().muted).toBe(true);
+    expect(Math.round(unit().getBoundingClientRect().width)).toBe(openWidth);
+
+    if (import.meta.env.VITE_VOICE_CALL_SHOTS === "1") {
+      const composer = screen.getByTestId("composer");
+      for (const theme of ["light", "dark"] as const) {
+        document.documentElement.classList.toggle("dark", theme === "dark");
+        document.body.style.background = theme === "dark" ? "#0b0b0c" : "#ffffff";
+        await composer.screenshot({ path: `__screenshots__/call-bar-ptt-idle-${theme}.png` });
+      }
+      document.documentElement.classList.remove("dark");
+      document.body.style.background = "";
+    }
+
+    // Space inside a text field does NOT trigger PTT.
+    const input = screen.getByRole("textbox", { name: "Draft message" });
+    input.element().focus();
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }),
+    );
+    expect(useVoiceCallStore.getState().muted).toBe(true);
+    window.dispatchEvent(new KeyboardEvent("keyup", { key: " ", bubbles: true, cancelable: true }));
+
+    // Space outside a text field unmutes while held, and releasing commits speech and re-mutes.
+    (document.activeElement as HTMLElement | null)?.blur();
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }),
+    );
+    await expect
+      .element(screen.getByRole("button", { name: "Talking, release to send" }))
+      .toBeVisible();
+    expect(useVoiceCallStore.getState().muted).toBe(false);
+    expect(Math.round(unit().getBoundingClientRect().width)).toBe(openWidth);
+
+    if (import.meta.env.VITE_VOICE_CALL_SHOTS === "1") {
+      const composer = screen.getByTestId("composer");
+      for (const theme of ["light", "dark"] as const) {
+        document.documentElement.classList.toggle("dark", theme === "dark");
+        document.body.style.background = theme === "dark" ? "#0b0b0c" : "#ffffff";
+        await composer.screenshot({ path: `__screenshots__/call-bar-ptt-holding-${theme}.png` });
+      }
+      document.documentElement.classList.remove("dark");
+      document.body.style.background = "";
+    }
+
+    // Simulate captured speech before releasing Space.
+    call.emit({ type: "session.input_transcript.delta", delta: "Ship it" });
+    window.dispatchEvent(new KeyboardEvent("keyup", { key: " ", bubbles: true, cancelable: true }));
+    await expect.element(screen.getByRole("button", { name: "Hold to talk" })).toBeVisible();
+    expect(useVoiceCallStore.getState().muted).toBe(true);
+    expect(call.peerSent()).toEqual([{ type: "input_audio_buffer.commit" }]);
+
+    // Holding and releasing the Mic button in PTT mode unmutes and re-mutes.
+    const pttEl = screen.getByRole("button", { name: "Hold to talk" }).element();
+    pttEl.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 1 }),
+    );
+    await expect
+      .element(screen.getByRole("button", { name: "Talking, release to send" }))
+      .toBeVisible();
+    expect(useVoiceCallStore.getState().muted).toBe(false);
+    call.emit({ type: "session.input_transcript.delta", delta: "Second turn" });
+    pttEl.dispatchEvent(
+      new PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0, pointerId: 1 }),
+    );
+    await expect.element(screen.getByRole("button", { name: "Hold to talk" })).toBeVisible();
+    expect(useVoiceCallStore.getState().muted).toBe(true);
+    expect(call.peerSent()).toEqual([
+      { type: "input_audio_buffer.commit" },
+      { type: "input_audio_buffer.commit" },
+    ]);
+
+    // Switching back to Open mic via status popover unmutes and keeps bar width fixed.
+    await userEvent.click(screen.getByRole("button", { name: "Muted. Call transcript" }));
+    const pttSwitch = page.getByRole("switch", { name: "Push-to-talk" });
+    await expect.element(pttSwitch).toBeVisible();
+    await userEvent.click(pttSwitch);
+    await userEvent.keyboard("{Escape}");
+    await expect.element(screen.getByRole("button", { name: "Mute" })).toBeVisible();
+    expect(useVoiceCallStore.getState().muted).toBe(false);
+    expect(Math.round(unit().getBoundingClientRect().width)).toBe(openWidth);
+
+    // Starting a new call while already in Push-to-talk mode starts muted.
+    await userEvent.click(screen.getByRole("button", { name: "Hang up" }));
+    await expect.element(screen.getByRole("button", { name: "Call this thread" })).toBeVisible();
+    useVoiceCallSettings.setState({ micMode: "push-to-talk" });
+    await userEvent.click(screen.getByRole("button", { name: "Call this thread" }));
+    await expect.element(screen.getByRole("button", { name: "Hold to talk" })).toBeVisible();
+    expect(useVoiceCallStore.getState().muted).toBe(true);
+
+    await userEvent.click(screen.getByRole("button", { name: "Hang up" }));
+  } finally {
+    useVoiceCallSettings.setState({ micMode: "open" });
+  }
 });

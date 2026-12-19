@@ -4,8 +4,20 @@
  * items and the pill from it and sends clicks back as actions. Nothing here holds call state.
  */
 
-export const CALL_ANYWHERE_ACTIONS = ["toggle-mute", "hang-up", "open-thread"] as const;
+export const CALL_ANYWHERE_ACTIONS = [
+  "toggle-mute",
+  "send-and-mute",
+  "hang-up",
+  "open-thread",
+] as const;
 export type CallAnywhereAction = (typeof CALL_ANYWHERE_ACTIONS)[number];
+
+/**
+ * Global shortcut registered ONLY while a voice call is live: flushes/sends any buffered utterance
+ * and mutes (or unmutes if already muted). Uses `Alt+Shift+M` (`⌥⇧M` on macOS) so it never
+ * conflicts with T3's `Cmd+Shift+M` model picker or macOS's `Cmd+M` / `Cmd+Opt+M` minimize.
+ */
+export const CALL_SEND_MUTE_ACCELERATOR = "Alt+Shift+M";
 
 export interface CallAnywhereLine {
   readonly speaker: "you" | "voice";
@@ -192,6 +204,11 @@ export interface CallAnywhereHost {
   sendAction(action: CallAnywhereAction): void;
   /** Brings that window forward. */
   focusOwner(): void;
+  /**
+   * Registers a system-wide shortcut while a call is live and returns an unregister callback.
+   * Optional so tests and platforms without global shortcuts can omit it.
+   */
+  registerShortcut?(accelerator: string, onTrigger: () => void): () => void;
   loadSettings(): CallAnywhereSettings;
   saveSettings(settings: CallAnywhereSettings): void;
   now(): number;
@@ -215,6 +232,7 @@ export function createCallAnywhere(host: CallAnywhereHost): CallAnywhere {
   let settings = host.loadSettings();
   let trays: Trays | null = null;
   let pill: CallPill | null = null;
+  let unregisterShortcut: (() => void) | null = null;
 
   const act = (action: CallAnywhereAction) => {
     if (!snapshot.live) return;
@@ -303,19 +321,36 @@ export function createCallAnywhere(host: CallAnywhereHost): CallAnywhere {
     drawPill();
   };
 
+  const closeShortcut = () => {
+    if (unregisterShortcut === null) return;
+    unregisterShortcut();
+    unregisterShortcut = null;
+  };
+
+  const openShortcut = () => {
+    if (unregisterShortcut !== null || host.registerShortcut === undefined) return;
+    unregisterShortcut = host.registerShortcut(CALL_SEND_MUTE_ACCELERATOR, () =>
+      act("send-and-mute"),
+    );
+  };
+
   return {
     update(next) {
       snapshot = next;
-      if (!next.live) closeTrays();
-      else {
+      if (!next.live) {
+        closeTrays();
+        closeShortcut();
+      } else {
         trays ??= openTrays();
         drawTrays(trays);
+        openShortcut();
       }
       drawPill();
     },
     dispose() {
       snapshot = NO_CALL;
       closeTrays();
+      closeShortcut();
       pill?.destroy();
       pill = null;
     },

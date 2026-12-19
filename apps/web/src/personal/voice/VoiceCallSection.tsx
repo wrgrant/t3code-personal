@@ -30,6 +30,7 @@ import {
   DEFAULT_END_OF_TURN_MS,
   DEFAULT_FAST_ANSWERS,
   DEFAULT_KEEP_CALL_AUDIO,
+  DEFAULT_MIC_MODE,
   DEFAULT_SPEAKER_LOCK,
   DEFAULT_SPEAKER_LOCK_SENSITIVITY,
   DEFAULT_SUMMARIZE_LONG_REPLIES,
@@ -40,11 +41,14 @@ import {
   type SpeakerLockSensitivity,
   type VoiceCallEngine,
   VOICE_CALL_ENGINES,
+  type VoiceMicMode,
+  VOICE_MIC_MODES,
   WAITING_FEEDBACK_MODES,
   type WaitingFeedbackMode,
   useVoiceCallSettings,
 } from "./voiceCallSettings";
-import { setCallPause } from "./voiceCallStore";
+import { sendMuteShortcutLabel } from "./VoiceCall";
+import { setCallPause, setMicMode } from "./voiceCallStore";
 import {
   clearEnrolledVoiceprint,
   ENROLL_DURATION_MS,
@@ -60,6 +64,7 @@ const VOICE_PREVIEW_ID = "voice-call-preview";
 export function VoiceCallSection() {
   const gt = useGT();
   const engine = useVoiceCallSettings((settings) => settings.engine);
+  const micMode = useVoiceCallSettings((settings) => settings.micMode ?? DEFAULT_MIC_MODE);
   const endOfTurnMs = useVoiceCallSettings(
     (settings) => settings.endOfTurnMs ?? DEFAULT_END_OF_TURN_MS,
   );
@@ -249,6 +254,11 @@ export function VoiceCallSection() {
     strict: gt`Strict`,
   };
   const voiceprintEnrolled = voiceprintStatus?.enrolled === true;
+  const micModeLabels: Record<VoiceMicMode, string> = {
+    open: gt`Open mic`,
+    "push-to-talk": gt`Push-to-talk`,
+  };
+  const sendMuteShortcut = sendMuteShortcutLabel();
   return (
     <SettingsSection id="personal-voice-call" title={gt`Voice calls`}>
       <SettingsRow
@@ -270,6 +280,30 @@ export function VoiceCallSection() {
               {VOICE_CALL_ENGINES.map((option) => (
                 <SelectItem hideIndicator key={option} value={option}>
                   {labels[option]}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        }
+      />
+      <SettingsRow
+        id="personal-voice-call-mic-mode"
+        title={gt`Microphone mode`}
+        description={gt`Open mic stays live until you mute. Push-to-talk starts muted: hold Space or the mic button to talk, release to send and mute. On desktop, press ${sendMuteShortcut} from any app during a call to Send & Mute (or unmute). Shared with the phone.`}
+        control={
+          <Select
+            value={micMode}
+            onValueChange={(next) => {
+              if (VOICE_MIC_MODES.includes(next as VoiceMicMode)) setMicMode(next as VoiceMicMode);
+            }}
+          >
+            <SelectTrigger size="sm" className="w-48 shrink-0" aria-label={gt`Microphone mode`}>
+              <SelectValue>{micModeLabels[micMode]}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              {VOICE_MIC_MODES.map((option) => (
+                <SelectItem hideIndicator key={option} value={option}>
+                  {micModeLabels[option]}
                 </SelectItem>
               ))}
             </SelectPopup>

@@ -3,6 +3,7 @@ import { useNavigate, useParams, useRouter } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import {
   ArrowLeftIcon,
+  CheckIcon,
   CornerDownLeftIcon,
   MicIcon,
   MicOffIcon,
@@ -27,6 +28,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { Switch } from "~/components/ui/switch";
 import { cn } from "~/lib/utils";
 import { useThreadShell } from "~/state/entities";
+import { DEFAULT_MIC_MODE, type VoiceMicMode, useVoiceCallSettings } from "./voiceCallSettings";
 import {
   type CallStatus,
   callStatus,
@@ -35,12 +37,15 @@ import {
   dismissCall,
   dismissHangupError,
   endTurn,
+  flushAndMute,
   formatCallTime,
   hangUp,
   reconnect,
   refreshCall,
   setFollowLocked,
   setLabelTurns,
+  setMicMode,
+  setMuted,
   skipSpeech,
   startCall,
   subscribeThreadSwitch,
@@ -49,6 +54,14 @@ import {
   useVoiceCallStore,
   type VoiceCallState,
 } from "./voiceCallStore";
+
+/** Display label for the desktop global "Send & Mute" shortcut (`Alt+Shift+M`). */
+export function sendMuteShortcutLabel(): string {
+  const isMac =
+    typeof navigator !== "undefined" &&
+    /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+  return isMac ? "⌥⇧M" : "Alt+Shift+M";
+}
 
 /** How often the host reads the server's view of a live call (agent at work, transcript, end). */
 const REFRESH_MS = 1_500;
@@ -190,8 +203,30 @@ export function CallBar({
 }) {
   const gt = useGT();
   const state = useVoiceCallStore();
+  const micMode = useVoiceCallSettings((settings) => settings.micMode ?? DEFAULT_MIC_MODE);
   const label = useStatusLabel();
   const now = useNow(state.phase === "connecting" || state.phase === "live");
+  const [micMenuOpen, setMicMenuOpen] = useState(false);
+  const micMenuRef = useRef<HTMLDivElement | null>(null);
+  const buttonHeldRef = useRef(false);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes the right-click mic mode menu on outside click or Escape
+  useEffect(() => {
+    if (!micMenuOpen || state.phase !== "live") return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (micMenuRef.current?.contains(event.target as Node)) return;
+      setMicMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMicMenuOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [micMenuOpen, state.phase]);
 
   const cutOff = cutOffEngine(state);
   if (cutOff !== null) {
@@ -301,6 +336,18 @@ export function CallBar({
 
   const status = callStatus(state, now);
   const elapsed = state.startedAt === null ? 0 : now - state.startedAt;
+  const isPtt = micMode === "push-to-talk";
+  const pttTalking = isPtt && state.phase === "live" && !state.muted;
+  const shortcut = sendMuteShortcutLabel();
+  const chooseMicMode = (next: VoiceMicMode) => {
+    setMicMode(next);
+    setMicMenuOpen(false);
+  };
+  const releasePttButton = () => {
+    if (!buttonHeldRef.current) return;
+    buttonHeldRef.current = false;
+    void flushAndMute();
+  };
   return (
     <div
       className={cn(
@@ -358,6 +405,15 @@ export function CallBar({
                       checked={state.labelTurns}
                       onCheckedChange={(on) => void setLabelTurns(on)}
                       data-voice-call-label-turns
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-3 border-t pt-2 text-sm">
+                    <span>{gt`Push-to-talk`}</span>
+                    <Switch
+                      size="sm"
+                      checked={isPtt}
+                      onCheckedChange={(on) => setMicMode(on ? "push-to-talk" : "open")}
+                      data-voice-call-ptt-switch
                     />
                   </label>
                 </>
@@ -450,13 +506,98 @@ export function CallBar({
       ) : null}
       <ComposerControl
         size={size}
-        aria-label={state.muted ? gt`Unmute` : gt`Mute`}
-        aria-pressed={state.muted}
+        className={cn(
+          "relative",
+          isPtt && !pttTalking && "ring-1 ring-inset ring-border/80 dark:ring-white/20",
+          pttTalking &&
+            "bg-success/20 text-success ring-1 ring-inset ring-success/50 hover:bg-success/25 hover:text-success [&_svg:not([class*='text-'])]:text-success",
+        )}
+        aria-label={
+          isPtt
+            ? state.muted
+              ? gt`Hold to talk`
+              : gt`Talking, release to send`
+            : state.muted
+              ? gt`Unmute`
+              : gt`Mute`
+        }
+        aria-pressed={isPtt ? !state.muted : state.muted}
+        title={
+          isPtt
+            ? gt`Hold Space or button to talk (${shortcut}) · Right-click for Open mic`
+            : state.muted
+              ? gt`Unmute (${shortcut}) · Right-click for Push-to-talk`
+              : gt`Mute (${shortcut}) · Right-click for Push-to-talk`
+        }
         disabled={state.phase !== "live"}
-        onClick={toggleMute}
+        data-voice-call-mic-mode={micMode}
+        data-voice-call-ptt-talking={pttTalking ? "true" : undefined}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          if (state.phase === "live") setMicMenuOpen((open) => !open);
+        }}
+        onPointerDown={(event) => {
+          if (!isPtt || state.phase !== "live" || event.button !== 0) return;
+          event.preventDefault();
+          event.currentTarget.setPointerCapture?.(event.pointerId);
+          buttonHeldRef.current = true;
+          setMuted(false);
+        }}
+        onPointerUp={releasePttButton}
+        onPointerCancel={releasePttButton}
+        onLostPointerCapture={releasePttButton}
+        onClick={() => {
+          if (isPtt) return;
+          toggleMute();
+        }}
       >
         <ComposerControlIcon icon={state.muted ? MicOffIcon : MicIcon} size={size} />
+        {isPtt ? (
+          <span
+            aria-hidden
+            className={cn(
+              "pointer-events-none absolute top-1 end-1 size-1.5 rounded-full",
+              pttTalking
+                ? "animate-pulse bg-success motion-reduce:animate-none"
+                : "bg-muted-foreground/70",
+            )}
+            data-voice-call-ptt-badge
+          />
+        ) : null}
       </ComposerControl>
+      {micMenuOpen && state.phase === "live" ? (
+        <div
+          ref={micMenuRef}
+          role="menu"
+          aria-label={gt`Microphone mode`}
+          className={cn(
+            "absolute end-0 z-20 flex w-44 flex-col gap-0.5 rounded-lg border bg-popover p-1 text-popover-foreground text-sm shadow-md",
+            side === "top" ? "bottom-full mb-2" : "top-full mt-2",
+          )}
+          data-voice-call-mic-menu
+        >
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={!isPtt}
+            className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-start hover:bg-accent hover:text-accent-foreground"
+            onClick={() => chooseMicMode("open")}
+          >
+            <span>{gt`Open mic`}</span>
+            {!isPtt ? <CheckIcon aria-hidden className="size-3.5 shrink-0" /> : null}
+          </button>
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={isPtt}
+            className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-start hover:bg-accent hover:text-accent-foreground"
+            onClick={() => chooseMicMode("push-to-talk")}
+          >
+            <span>{gt`Push-to-talk`}</span>
+            {isPtt ? <CheckIcon aria-hidden className="size-3.5 shrink-0" /> : null}
+          </button>
+        </div>
+      ) : null}
       <ComposerControl
         size={size}
         aria-label={gt`Hang up`}
@@ -637,6 +778,47 @@ function useEndTurnKey(active: boolean) {
 const TEXT_FIELDS =
   "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role=textbox]";
 
+/**
+ * Push-to-talk: holding Space while a call is live and no text field has focus unmutes the mic;
+ * releasing immediately flushes/sends the turn and re-mutes. Takes precedence over "Label my turns".
+ */
+function usePushToTalkKey(active: boolean) {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a window key listener lives as long as push-to-talk is active, which only an effect sees
+  useEffect(() => {
+    if (!active) return;
+    let held = false;
+    const release = () => {
+      if (!held) return;
+      held = false;
+      void flushAndMute();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== " " || event.defaultPrevented) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      const focused = document.activeElement;
+      if (focused instanceof Element && focused.closest(TEXT_FIELDS) !== null) return;
+      event.preventDefault();
+      if (held || event.repeat) return;
+      held = true;
+      setMuted(false);
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key !== " " || !held) return;
+      event.preventDefault();
+      release();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", release);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", release);
+      release();
+    };
+  }, [active]);
+}
+
 /** Escape skips the voice reply currently being spoken while a call is live and no text field has focus. */
 function useSkipSpeechKey(active: boolean) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a window key listener lives as long as a call is live, which only an effect sees
@@ -710,7 +892,11 @@ export function VoiceCallHost() {
   // A failure or a cut-off stays until dismissed, so it can be read and acted on.
   const failed = useVoiceCallStore((state) => state.error !== null || cutOffEngine(state) !== null);
   const inline = useVoiceCallStore((state) => state.inlineBars);
-  const labelling = useVoiceCallStore((state) => state.phase === "live" && state.labelTurns);
+  const micMode = useVoiceCallSettings((settings) => settings.micMode ?? DEFAULT_MIC_MODE);
+  const pushToTalk = phase === "live" && micMode === "push-to-talk";
+  const labelling =
+    useVoiceCallStore((state) => state.phase === "live" && state.labelTurns) && !pushToTalk;
+  usePushToTalkKey(pushToTalk);
   useEndTurnKey(labelling);
   useSkipSpeechKey(phase === "live");
 

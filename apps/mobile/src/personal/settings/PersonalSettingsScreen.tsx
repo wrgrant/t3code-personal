@@ -28,6 +28,7 @@ import {
   setVoiceCallDynamicTurn,
   setVoiceCallEngine,
   setVoiceCallFastAnswers,
+  setVoiceCallMicMode,
   setVoiceCallPause,
   setVoiceCallSummarizeLongReplies,
   setVoiceCallWaitingFeedback,
@@ -75,6 +76,7 @@ export function PersonalSettingsScreen() {
 function VoiceCallSection() {
   const gt = useGT();
   const engine = useVoiceCall((state) => state.engine);
+  const micMode = useVoiceCall((state) => state.micMode);
   const pauseMs = useVoiceCall((state) => state.pauseMs);
   const dynamicTurn = useVoiceCall((state) => state.dynamicTurn);
   const fastAnswers = useVoiceCall((state) => state.fastAnswers);
@@ -122,6 +124,20 @@ function VoiceCallSection() {
             onPress={() => setVoiceCallEngine(option)}
           />
         ))}
+      </SettingsSection>
+      <SettingsSection
+        title={gt`Microphone`}
+        footer={
+          micMode === "push-to-talk"
+            ? gt`Calls start muted. Press and hold the mic button to talk; release to send and mute.`
+            : gt`Open mic stays live until you mute. Turn on Push-to-talk to hold the mic button while speaking.`
+        }
+      >
+        <SettingsSwitchRow
+          label={gt`Push-to-talk`}
+          value={micMode === "push-to-talk"}
+          onValueChange={(on) => setVoiceCallMicMode(on ? "push-to-talk" : "open")}
+        />
       </SettingsSection>
       <SettingsSection
         title={gt`Pause before sending`}

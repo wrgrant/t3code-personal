@@ -10,6 +10,11 @@ import { type TurnTap, VOICE_TURN_TAP_ROUTE } from "./turnLabels.ts";
 export const VOICE_CALL_ENGINES = ["codex", "local", "openai"] as const;
 export type VoiceCallEngine = (typeof VOICE_CALL_ENGINES)[number];
 
+/** How the mic behaves on a call: always open, or muted until William holds to talk. */
+export const VOICE_MIC_MODES = ["open", "push-to-talk"] as const;
+export type VoiceMicMode = (typeof VOICE_MIC_MODES)[number];
+export const DEFAULT_MIC_MODE: VoiceMicMode = "open";
+
 export const VOICE_CALL_ROUTE = "/api/personal/voice/call";
 export const VOICE_HANGUP_ROUTE = "/api/personal/voice/hangup";
 /** Moves a live call to another thread without reconnecting the voice engine. */
@@ -537,6 +542,11 @@ export interface VoiceCallController<Ref extends CallThreadRef> {
   readonly setMuted: (muted: boolean) => void;
   readonly toggleMute: () => void;
   /**
+   * Flushes and sends any buffered speech (local `endTurn()` or Codex/OpenAI
+   * `input_audio_buffer.commit` when speech was captured) and immediately mutes the mic.
+   */
+  readonly flushAndMute: () => Promise<void>;
+  /**
    * Changes the pause before sending on the live call, from William's next turn: the local
    * engine's detector here, and the server's end-of-turn wait. No call, nothing to do.
    */
@@ -577,6 +587,8 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
   readonly turnCues?: () => boolean;
   /** Dynamic end of turn (the shared `dynamicTurn` setting); omitted, on. */
   readonly dynamicTurn?: () => boolean;
+  /** Mic mode (the shared `micMode` setting); in `"push-to-talk"`, calls start muted. */
+  readonly micMode?: () => VoiceMicMode;
   /** The wall clock, for the call bar's times. */
   readonly now: () => number;
   /** Where a problem that doesn't stop the call is logged (the client's console); omitted, nowhere. */
@@ -983,6 +995,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     current.setEndSilenceMs = (ms) => voice.setEndSilenceMs?.(ms);
     current.quietCues = voice.quietCues;
     current.setLocalMuted = voice.setMuted;
+    if (store.getState().muted) voice.setMuted?.(true);
     current.endTurn = voice.endTurn;
     current.skip = voice.skip;
     live(answer.callId);
@@ -1087,6 +1100,10 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         playbackProblem: null,
       };
       connection = current;
+      if (input.micMode?.() === "push-to-talk") {
+        platform.setMicrophoneEnabled(microphone, false);
+        store.setState({ muted: true });
+      }
       if (engine === "local") await startLocalCall(current, threadRef, options?.continues);
       else await startPeerCall(current, threadRef, engine);
     } catch (error) {
@@ -1102,10 +1119,11 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     }
   };
 
-  const setMuted = (muted: boolean) => {
+  const applyMute = (muted: boolean, forceEndTurnFallback = false): Promise<void> | null => {
     const previous = store.getState();
     const mutingNow = muted && !previous.muted;
     const current = connection;
+    let pendingFlush: Promise<void> | null = null;
     if (current !== null) {
       // Cut the mic track first so no post-mute audio enters the buffer or detector.
       current.platform.setMicrophoneEnabled(current.microphone, !muted);
@@ -1114,12 +1132,34 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
           const flush = current.setLocalMuted(muted);
           if (flush !== null) {
             current.flushingHear++;
-            void flush.finally(() => {
+            pendingFlush = flush.finally(() => {
               current.flushingHear = Math.max(0, current.flushingHear - 1);
             });
           }
-        } else if (muted) {
+        } else if (mutingNow) {
           current.quietCues?.();
+          if (forceEndTurnFallback && current.endTurn !== undefined && previous.phase === "live") {
+            current.flushingHear++;
+            const { callId } = previous;
+            pendingFlush = current
+              .endTurn()
+              .catch(() => undefined)
+              .then(() => {
+                if (connection !== current || callId === null) return;
+                return current.platform
+                  .request(current.environmentId, VOICE_END_TURN_ROUTE, {
+                    method: "POST",
+                    body: JSON.stringify({ callId }),
+                  })
+                  .then(
+                    () => undefined,
+                    () => undefined,
+                  );
+              })
+              .finally(() => {
+                current.flushingHear = Math.max(0, current.flushingHear - 1);
+              });
+          }
         }
       } else if (mutingNow) {
         const wasSpeaking =
@@ -1134,17 +1174,31 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
         if (wasSpeaking && previous.phase === "live") {
           current.sendPeerEvent?.({ type: "input_audio_buffer.commit" });
           if (previous.callId !== null) {
-            void current.platform
+            pendingFlush = current.platform
               .request(current.environmentId, VOICE_END_TURN_ROUTE, {
                 method: "POST",
                 body: JSON.stringify({ callId: previous.callId }),
               })
-              .catch(() => undefined);
+              .then(
+                () => undefined,
+                () => undefined,
+              );
           }
         }
       }
     }
     store.setState({ muted });
+    return pendingFlush;
+  };
+
+  const setMuted = (muted: boolean) => {
+    void applyMute(muted, false);
+  };
+
+  const flushAndMute = async () => {
+    const { phase, muted } = store.getState();
+    if (phase !== "live" || muted) return;
+    await applyMute(true, true);
   };
 
   const reconnect = async () => {
@@ -1295,6 +1349,7 @@ export function createVoiceCallController<Ref extends CallThreadRef, Microphone>
     hangUp,
     setMuted,
     toggleMute: () => setMuted(!store.getState().muted),
+    flushAndMute,
     dismissCall: () => {
       release();
       store.setState((state) => ({ ...idle, inlineBars: state.inlineBars }));

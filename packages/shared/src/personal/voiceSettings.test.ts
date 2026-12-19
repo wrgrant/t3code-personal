@@ -120,4 +120,12 @@ describe("voice settings", () => {
       readVoiceSettings({ speakerLockSensitivity: "bogus" }, saved).speakerLockSensitivity,
     ).toBe("strict");
   });
+
+  it("defaults micMode to open, accepts push-to-talk, and ignores unknown values", () => {
+    expect(DEFAULT_VOICE_SETTINGS.micMode).toBe("open");
+    const saved = readVoiceSettings({ micMode: "push-to-talk" });
+    expect(saved.micMode).toBe("push-to-talk");
+    expect(readVoiceSettings({ engine: "local" }, saved).micMode).toBe("push-to-talk");
+    expect(readVoiceSettings({ micMode: "bogus" }, saved).micMode).toBe("push-to-talk");
+  });
 });

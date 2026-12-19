@@ -194,6 +194,7 @@ function setup(
     noLab?: boolean;
     pause?: () => number;
     cues?: () => boolean;
+    micMode?: () => "open" | "push-to-talk";
     warn?: (message: string, error: unknown) => void;
   } = {},
 ) {
@@ -207,6 +208,7 @@ function setup(
     engine: () => engine,
     ...(options.pause === undefined ? {} : { endOfTurnMs: options.pause }),
     ...(options.cues === undefined ? {} : { turnCues: options.cues }),
+    ...(options.micMode === undefined ? {} : { micMode: options.micMode }),
     ...(options.warn === undefined ? {} : { warn: options.warn }),
     now: () => 50_000,
     onLive: (callId) => lifecycle.push(`live:${callId}`),
@@ -1219,5 +1221,44 @@ describe("mute flushes and sends the current turn (W128)", () => {
     expect(fake.peerSent).toHaveLength(2);
 
     await controller.hangUp();
+  });
+});
+
+describe("push-to-talk and flushAndMute", () => {
+  it("starts muted when micMode is push-to-talk and unmutes/re-mutes cleanly", async () => {
+    const { store, fake, controller } = setup("codex", { micMode: () => "push-to-talk" });
+    await controller.startCall(thread);
+    assert.strictEqual(store.getState().phase, "live");
+    assert.strictEqual(store.getState().muted, true);
+    assert.deepStrictEqual(fake.enabled, [false]);
+
+    // Hold to talk with no speech captured: flushAndMute re-mutes without sending an empty commit.
+    controller.setMuted(false);
+    assert.strictEqual(store.getState().muted, false);
+    await controller.flushAndMute();
+    assert.strictEqual(store.getState().muted, true);
+    assert.deepStrictEqual(fake.peerSent, []);
+
+    // Hold to talk with speech captured: flushAndMute sends input_audio_buffer.commit and re-mutes.
+    controller.setMuted(false);
+    fake.speech?.(true);
+    await controller.flushAndMute();
+    assert.strictEqual(store.getState().muted, true);
+    assert.deepStrictEqual(fake.peerSent, [{ type: "input_audio_buffer.commit" }]);
+  });
+
+  it("flushes local utterance and sends end-turn while muting immediately", async () => {
+    const { store, fake, controller } = setup("local", { micMode: () => "push-to-talk" });
+    await controller.startCall(thread);
+    assert.strictEqual(store.getState().muted, true);
+
+    controller.setMuted(false);
+    fake.order.length = 0;
+    const flushing = controller.flushAndMute();
+    // UI and mic cut immediately before the flush resolves.
+    assert.strictEqual(store.getState().muted, true);
+    assert.strictEqual(fake.enabled.at(-1), false);
+    await flushing;
+    assert.deepStrictEqual(fake.order, ["flush", "/api/personal/voice/end-turn"]);
   });
 });

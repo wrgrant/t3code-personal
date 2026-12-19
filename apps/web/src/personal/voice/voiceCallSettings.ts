@@ -1,8 +1,11 @@
 import {
+  DEFAULT_MIC_MODE,
   DEFAULT_PAUSE_MS,
   PAUSE_CHOICES_MS,
   VOICE_CALL_ENGINES,
+  VOICE_MIC_MODES,
   type VoiceCallEngine,
+  type VoiceMicMode,
 } from "@t3tools/shared/personal/voiceCall";
 import {
   DEFAULT_WAITING_FEEDBACK,
@@ -23,12 +26,15 @@ import { createJSONStorage, persist } from "zustand/middleware";
  * with the phone (`VoiceSettingsSync`); this window's copy stands in when the server lacks the route.
  */
 export {
+  DEFAULT_MIC_MODE,
   DEFAULT_WAITING_FEEDBACK,
   SPEAKER_LOCK_SENSITIVITIES,
   VOICE_CALL_ENGINES,
+  VOICE_MIC_MODES,
   WAITING_FEEDBACK_MODES,
   type SpeakerLockSensitivity,
   type VoiceCallEngine,
+  type VoiceMicMode,
   type WaitingFeedbackMode,
 };
 
@@ -50,6 +56,8 @@ export const DEFAULT_SPEAKER_LOCK_SENSITIVITY: SpeakerLockSensitivity = "balance
 
 export interface VoiceCallSettings {
   readonly engine: VoiceCallEngine;
+  /** How the mic behaves on a call: open mic or push-to-talk; older saved settings lack it. */
+  readonly micMode?: VoiceMicMode;
   /** Silence that ends his turn, for every engine; older saved settings lack it. */
   readonly endOfTurnMs?: number;
   /** Waiting feedback mode on a local call (`"off" | "cues" | "reactions"`); older saved settings migrate from `turnCues`/`voiceReactions`. */
@@ -89,6 +97,7 @@ export const useVoiceCallSettings = create<VoiceCallSettings>()(
   persist(
     (): VoiceCallSettings => ({
       engine: "codex",
+      micMode: DEFAULT_MIC_MODE,
       endOfTurnMs: DEFAULT_END_OF_TURN_MS,
       waitingFeedback: DEFAULT_WAITING_FEEDBACK,
       ...waitingFeedbackToFlags(DEFAULT_WAITING_FEEDBACK),
